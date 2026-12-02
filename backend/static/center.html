@@ -135,8 +135,8 @@ select {
 
 </div>
 
-<!-- 支付弹窗：必须先选套餐再扫码，否则管理员收到钱也不知道该开多久。
-     弹窗里写明「套餐 + 金额 + 用户名」，用户付款时照着备注即可。 -->
+<!-- 支付弹窗：先选套餐再扫码，管理员核对到账后手动开通。
+     不要求用户填备注，弹窗只展示套餐和金额。 -->
 <div id="pay-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:100;align-items:center;justify-content:center;">
   <div class="card" style="width:340px;max-width:calc(100vw - 32px);margin:0;padding:22px;text-align:center;">
     <h2 id="pay-title" style="margin-bottom:6px;">扫码支付</h2>
@@ -258,15 +258,16 @@ function escHtml(s) {
 
 $("#btn-recharge").onclick = () => {
   const plan = PLANS[$("#recharge-plan").value] || { name: $("#recharge-plan").value, price: "" };
-  const user = $("#uc-username").textContent.trim();
   $("#pay-plan").textContent = `套餐：${plan.name} · ¥${plan.price}`;
-  $("#pay-tip").innerHTML =
-    `支付时请备注用户名 <b style="color:#e6e9ef">${escHtml(user)}</b> 和「${plan.name}」，<br>` +
-    `支付后联系管理员为您开通。`;
+  $("#pay-tip").textContent = "请扫码支付，支付后联系管理员开通。";
   $("#pay-modal").style.display = "flex";
 };
 
-$("#pay-close").onclick = () => { $("#pay-modal").style.display = "none"; };
+$("#pay-close").onclick = () => {
+  $("#pay-modal").style.display = "none";
+  // 关闭支付弹窗后回首页；首页默认就是「体彩」tab
+  location.href = "/";
+};
 
 // ── 页面心跳保活：页面开着就算在线 ──
 // 与首页同一套逻辑：每 10 分钟带 token 打一次 /api/auth/me，

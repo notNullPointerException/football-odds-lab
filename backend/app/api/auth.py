@@ -15,6 +15,7 @@ from loguru import logger
 
 from app.db.session import get_db
 from app.models.user import User
+from app.models.recharge_log import RechargeLog
 from app.core.redis_client import get_redis
 from app.core.rate_limit import hit, client_ip
 from app.services.audit_service import log_action
@@ -552,6 +553,12 @@ def activate_user(
     user.is_active = True
     if plan:
         _apply_plan(user, plan)
+        # 首页滚动条的数据源；手动开通也记一条
+        db.add(RechargeLog(
+            username=user.username,
+            plan=plan,
+            amount=PLANS[plan]["price"],
+        ))
     db.commit()
     if user.expires_at and user.role != "admin":
         set_user_expiry(user.id, user.expires_at)
@@ -633,7 +640,6 @@ def check_username(username: str, request: Request, db: Session = Depends(get_db
     return {"available": not exists, "username": username}
 
 
-from app.models.recharge_log import RechargeLog
 import random
 
 def _mask_username(name: str) -> str:
