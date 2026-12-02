@@ -4,7 +4,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes">
-<title>AI Football · 预测台</title>
+<title>AI Football · 体育分析</title>
 <style>
   :root{
     --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a3040;
@@ -119,18 +119,17 @@
   .days button.on{background:var(--panel2);color:var(--fg);border-color:var(--acc)}
   .days button b{color:var(--fg);font-weight:600}
   .days button.on b{color:var(--acc)}
-  /* 体彩表格：赔率小字、去水概率大字（看盘看的是概率） */
+  /* 赛事表格：参考数据小字、模型概率大字 */
   .odds{display:flex;gap:14px;flex-wrap:wrap}
   .odd{min-width:74px}
   .odd .o-raw{color:var(--dim2);font-size:11px;line-height:1.3}
   .odd .o-p{font-size:14px;font-weight:600;line-height:1.35}
   .odd .o-k{font-size:10px;color:var(--dim);letter-spacing:.5px}
-  /* 庄家盘列（胜负彩页）：故意比体彩那列【弱一档】——
-     体彩才是你真正能下的价，庄家盘是拿来对价的参照物。 */
+  /* 市场参考列（多场预测页）：仅作数据对照，不构成任何建议 */
   .odds.book .odd{min-width:62px}
   .odds.book .odd .o-p{font-size:13px;font-weight:500;color:var(--dim)}
   .bk{font-size:10px;color:var(--dim2);letter-spacing:.3px;margin-bottom:3px}
-  /* 水 = 庄家去水 − 体彩去水（百分点）。正 = 体彩把这一项赔率给高了 = 有价值。
+  /* 概率差（仅内部参考）
      字号压到最小：它是参照，不是结论（两边拉取时刻不同，1~2pp 是噪声）。 */
   .edge{font-size:11px;color:var(--dim2);margin-top:4px;letter-spacing:.3px}
   .edge b{font-weight:600;margin-right:6px}
@@ -406,11 +405,11 @@
 <body>
 
 <header>
-  <h1>AI Football · 预测台</h1>
+  <h1>AI Football · 分析台</h1><span class="hint" style="margin-left:12px;font-size:12px">仅供体育数据分析研究，不构成任何投注建议</span>
   <nav>
-    <button data-tab="jc" class="on">体彩</button>
-    <button data-tab="sfc">胜负14场</button>
-    <button data-tab="predict" id="tab-predict-btn" style="display:none;">预测比赛</button>
+    <button data-tab="jc" class="on">赛事分析</button>
+    <button data-tab="sfc">多场预测</button>
+    <button data-tab="predict" id="tab-predict-btn" style="display:none;">开始分析</button>
     <button data-tab="history">历史预测</button>
     <!-- admin button added dynamically for admin role -->
     <button id="btn-user-center">个人中心</button>
@@ -433,7 +432,7 @@
     <div class="hero">
       <div class="hero-k">JC Matchday Desk</div>
       <h2>单场竞彩：独立建模、双轨定价、赛后归因</h2>
-      <p class="lead">按停售时间与联赛排列在售场次，每场分别给出胜平负、让球与大小球概率；体彩官方去水盘、庄家锐盘与模型首选并排对照，让球线单独建模。停售前锁定预测，赛果出来后逐场回看。</p>
+      <p class="lead">按开赛时间与联赛排列近期赛事，每场分别给出胜平负、净胜球与进球数倾向概率。模型基于历史数据与特征工程给出分析结果，赛前锁定，赛后可回看。</p>
       <div class="hero-cta" data-hero-cta>
         <span class="txt" data-hero-cta-text>游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。</span>
         <a class="go" data-hero-cta-link href="/login.html?v=11#register">注册 / 开通会员</a>
@@ -454,7 +453,7 @@
     <div class="hero">
       <div class="hero-k">14-Match Pool Stack</div>
       <h2>一期 14 场，逐场建模，整期复盘</h2>
-      <p class="lead">同一期 14 场用同一套特征口径逐场给出胜平负概率，体彩官方盘与庄家去水盘并排对照。预测在赛前锁定存档，开奖后按模型头、市场侧与冷门分布逐期回看。</p>
+      <p class="lead">同一批次多场比赛用统一特征口径逐场给出胜平负概率。模型分析结果在赛前锁定存档，赛后可按模型表现回看。</p>
       <div class="hero-cta" data-hero-cta>
         <span class="txt" data-hero-cta-text>游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。</span>
         <a class="go" data-hero-cta-link href="/login.html?v=11#register">注册 / 开通会员</a>
@@ -466,7 +465,7 @@
       <button class="act" id="sfc-run"
         >预测 14 场比赛</button>
       <button class="act" id="sfc-archive" style="display:none;"
-        title="把本期 14 场 + 赛前预测快照存进库，开奖后在「历史」页的【分类=胜负14场】看复盘。打开本页时会自动存一次，这个按钮是手动补一炮">存档本期</button>
+        title="把本期 14 场 + 赛前预测快照存进库，开奖后在「历史」页的【分类=胜负14场】看复盘。打开本页时会自动存一次，这个按钮是手动补一炮">保存本期分析</button>
       <button class="act" id="sfc-refresh">刷新</button>
     </div>
     <div class="dl" id="sfc-dl">
@@ -484,7 +483,7 @@
     <div class="hero">
       <div class="hero-k">Match Prediction Stack</div>
       <h2>一场比赛，三层模型交叉验证</h2>
-      <p class="lead">球队近 5 / 10 场攻防、主客场分化、排名差，与伤停、首发、赔率去水一起进入特征工程；XGBoost 出胜平负与大小球，双泊松出比分，大模型补阵容与战意。三层结果并列，分歧不隐藏。</p>
+      <p class="lead">球队近 5 / 10 场攻防、主客场分化、排名差，与伤停、首发等信息一起进入特征工程；XGBoost 出胜平负与进球倾向，双泊松出比分分布，大模型补阵容与战意分析。三层结果并列展示。</p>
       <div class="hero-cta" data-hero-cta>
         <span class="txt" data-hero-cta-text>游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。</span>
         <a class="go" data-hero-cta-link href="/login.html?v=11#register">注册 / 开通会员</a>
@@ -495,7 +494,7 @@
       <input id="fid" type="number" placeholder="输入 fixture_id" autocomplete="off">
       <button class="act" id="run">开始预测</button>
     </div>
-    <div id="predict-out"><div class="empty">输入比赛 ID 或从体彩/胜负14场页点击「预测比赛」</div></div>
+    <div id="predict-out"><div class="empty">输入比赛 ID 或从赛事分析/多场预测页点击「开始分析」</div></div>
   </section>
 
   
@@ -507,7 +506,7 @@
       <select id="h-cat" title="竞彩=按场次的预测记录；胜负14场=按期号的一期一卡复盘（另一套接口 /api/sfc/issues）">
         <option value="">全部</option>
         <option value="jingzu">竞彩 jingzu</option>
-        <option value="sfc14">胜负14场</option>
+        <option value="sfc14">多场预测</option>
       </select>
       <label for="h-size">每页</label>
       <select id="h-size">
@@ -859,8 +858,8 @@ function resultBar(b, r) {
   if (["FT", "AET", "PEN", "AWD", "WO"].includes(st))
     return score
       ? `<span class="tag ${r.win_correct === 1 ? "ok" : r.win_correct === 0 ? "bad" : ""}">赛果 ${score}</span>
-         <span class="hint">胜平负 ${mark(r.win_correct)} · 大小球 ${mark(r.over25_correct)} ·
-           让球 ${mark(r.handicap_correct)} · 比分进前三 ${mark(r.top3_correct)}</span>`
+         <span class="hint">胜平负 ${mark(r.win_correct)} · 进球倾向 ${mark(r.over25_correct)} ·
+           净胜球 ${mark(r.handicap_correct)} · 比分进前三 ${mark(r.top3_correct)}</span>`
       : `<span class="tag ok">已结束 · 赛果待回填</span>`;
 
   if (["PST", "CANC", "ABD"].includes(st))
@@ -1012,7 +1011,7 @@ function renderRecord(d, opts = {}) {
           <span class="v num">${x.over25 ? `大 ${pct(x.over25.over)} / 小 ${pct(x.over25.under)}` : "–"}</span></div>
         <div class="row"><span class="k">预期进球 λ</span>
           <span class="v num">${x.lambda ? `${fnum(x.lambda.home)} / ${fnum(x.lambda.away)}` : "–"}</span></div>
-        <div class="row"><span class="k">模型让球</span><span class="v">${esc(x.handicap || "–")}</span></div>
+        <div class="row"><span class="k">模型净胜球</span><span class="v">${esc(x.handicap || "–")}</span></div>
         <div class="row" style="display:block"><span class="k">最可能比分 Top3</span>
           <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${top3 || '<span class="hint">–</span>'}</div></div>
       </div>
@@ -1024,7 +1023,7 @@ function renderRecord(d, opts = {}) {
           <div class="row"><span class="k">方向 / 信心</span>
             <span class="v">${esc(l.win || "–")} <span style="color:var(--acc)">${esc(l.win_pct || "")}</span></span></div>
           <div class="row"><span class="k">比分</span><span class="v num">${esc(l.score || "–")}</span></div>
-          <div class="row"><span class="k">让球 / 概率</span>
+          <div class="row"><span class="k">净胜球 / 概率</span>
             <span class="v">${esc(hcText(l))} <span style="color:var(--acc)">${esc(l.handicap_pct || "")}</span></span></div>
           <div class="row"><span class="k">大小球 / 概率</span>
             <span class="v">${esc(ouText(l))} <span style="color:var(--acc)">${esc(l.ou_pct || "")}</span></span></div>
@@ -1105,25 +1104,25 @@ async function loadJc(force) {
   const meta = $("#jc-meta");
   jc.inflight = true;
   $("#jc-refresh").disabled = true;
-  if (!jc.payload) out.innerHTML = `<div class="loading">正在拉取体彩实时盘口 …</div>`;
+  if (!jc.payload) out.innerHTML = `<div class="loading">正在拉取赛事数据 …</div>`;
 
   try {
     const res = await api(`/api/jc/matches${force ? "?refresh=true" : ""}`);
     const d = res.body || {};
     if (!d.days || !d.days.length) {
-      out.innerHTML = `<div class="empty">体彩当前没有挂出的场次</div>`;
+      out.innerHTML = `<div class="empty">当前没有可分析的赛事</div>`;
       $("#jc-days").innerHTML = "";      // 清掉上一次的销售日按钮，避免残留下可点
       $("#jc-dl").innerHTML = "";        // 同理，别让上批的截止时间挂在那里
-      meta.textContent = "体彩无数据";
+      meta.textContent = "暂无赛事数据";
       return;
     }
     jc.payload = d;
     jc.loaded = true;
 
-    const stale = d.stale ? " · ⚠ 体彩接口异常，显示上次缓存" :
+    const stale = d.stale ? " · ⚠ 赛事接口异常，显示上次缓存" :
                   d.cached ? " · 缓存" : "";
     meta.innerHTML =
-      `体彩开盘 · 共 <b class="num">${d.total_count}</b> 场 / ${d.days.length} 个销售日` +
+      `赛事列表 · 共 <b class="num">${d.total_count}</b> 场 / ${d.days.length} 个比赛日` +
       ` · 官方更新 ${esc(d.last_update || "–")}${stale}` +
       ` · 本页 ${res.ms}ms`;
 
@@ -1135,8 +1134,8 @@ async function loadJc(force) {
       meta.textContent = "连接中断";
       return;
     }
-    out.innerHTML = `<div class="err">体彩接口拉取失败\n${esc(e.message)}</div>`;
-    meta.textContent = "体彩接口异常";
+    out.innerHTML = `<div class="err">赛事数据拉取失败\n${esc(e.message)}</div>`;
+    meta.textContent = "赛事接口异常";
   } finally {
     jc.inflight = false;              // 提前 return 的路径也会走到这里，锁不会卡死
     $("#jc-refresh").disabled = false;
@@ -1277,7 +1276,7 @@ function renderJcMatches() {
   const out = $("#jc-out");
   const d = currentJcDay();
   if (!d) {
-    out.innerHTML = `<div class="empty">体彩当前没有挂出的场次</div>`;
+    out.innerHTML = `<div class="empty">当前没有可分析的赛事</div>`;
     paintJcDeadline();          // 无场次时这里会把截止条清空，不能留上一次的
     return;
   }
@@ -1303,9 +1302,9 @@ function renderJcMatches() {
           <span style="color:var(--dim2)">vs</span> ${esc(m.away)}</div>
         <div class="hint">${fmtDate(m.kickoff)}${upd ? ` · 更新 ${esc(upd.slice(11) || upd)}` : ""}</div>
       </td>
-      <td data-label="胜平负（去水）">${oddsCells(m.had, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]])}</td>
-      <td data-label="让球胜平负（去水）">${oddsCells(m.hhad, [["让胜","p_h","h"],["让平","p_d","d"],["让负","p_a","a"]])}${line}</td>
-      <td class="cell-act">${m.fixture_id ? `<button class="act small jc-predict" data-fid="${esc(m.fixture_id)}">预测比赛</button>` : "-"}</td>
+      <td data-label="胜平负概率">${oddsCells(m.had, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]])}</td>
+      <td data-label="让球胜平负概率">${oddsCells(m.hhad, [["让胜","p_h","h"],["让平","p_d","d"],["让负","p_a","a"]])}${line}</td>
+      <td class="cell-act">${m.fixture_id ? `<button class="act small jc-predict" data-fid="${esc(m.fixture_id)}">开始分析</button>` : "-"}</td>
     </tr>`;
   }).join("");
 
@@ -1318,7 +1317,7 @@ function renderJcMatches() {
       <table class="rtable">
         <thead><tr>
           <th>编号 / id</th><th>联赛</th><th>对阵 / 开球</th>
-          <th>胜平负（去水）</th><th>让球胜平负（去水）</th><th>预测</th>
+          <th>胜平负概率</th><th>让球胜平负概率</th><th>分析</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
@@ -1429,7 +1428,7 @@ async function loadSfc(force) {
     sfc.payload = d;
     sfc.loaded = true;
 
-    const stale = d.stale ? " · ⚠ 体彩接口异常，显示上次缓存" :
+    const stale = d.stale ? " · ⚠ 赛事接口异常，显示上次缓存" :
                   d.cached ? " · 缓存" : "";
     meta.innerHTML =
       `胜负彩 第 <b class="num">${esc(d.issue || "–")}</b> 期 · ` +
@@ -1565,9 +1564,9 @@ function renderSfcBody() {
           <span style="color:var(--dim2)">vs</span> ${esc(m.away)}</div>
         <div class="hint">${when}</div>
       </td>
-      <td data-label="体彩胜平负（去水）">${oddsCells(m.had, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]])}
+      <td data-label="模型胜平负">${oddsCells(m.had, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]])}
           ${edgeLine(m.had, m.book)}</td>
-      <td data-label="庄家盘（去水）">${bookCell(m.book)}</td>
+      <td data-label="市场参考">${bookCell(m.book)}</td>
       <td class="pd-cell" data-label="接口预测"${canFull ? ` data-full-cell="1"` : ""}>${pdCell}</td>
     </tr>`;
   }).join("");
@@ -1584,7 +1583,7 @@ function renderSfcBody() {
       <table class="rtable">
         <thead><tr>
           <th>场次 / id</th><th>联赛</th><th>对阵 / 开球</th>
-          <th>体彩胜平负（去水）</th><th>庄家盘（去水）</th>
+          <th>模型胜平负</th><th>市场参考</th>
           <th>接口预测</th>
         </tr></thead>
         <tbody>${rows}</tbody>
@@ -1660,7 +1659,7 @@ $("#sfc-out").addEventListener("click", ev => {
   if (m) toggleSfcFull(tr, m);
 });
 
-/* 存档本期。打开本页时【已经自动存过一次】了（后端 120 秒防抖），这个按钮是手动补一炮：
+/* 保存本期分析。打开本页时【已经自动存过一次】了（后端 120 秒防抖），这个按钮是手动补一炮：
    跑完 14 场预测之后想让快照记上刚跑的值，或者不放心自动那次有没有走到。
    🔴 赛前快照是【填空白、不覆盖】的：已经存过头的场次，再存不会把它改掉 ——
    所以"补一炮"补的是当初还没跑过预测的那些空位，不是把旧值刷成新值。 */
@@ -2030,7 +2029,7 @@ async function loadSfcHistory(seq) {
         ? `<div class="empty">本页没有数据 —— 当前共 ${total} 期、${pages} 页，
              请回到第 1~${pages} 页</div>`
         : `<div class="empty">还没有归档过任何一期胜负彩。<br>
-             存档是打开「胜负14场」页时自动做的（也可手动点「存档本期」）——
+             存档是打开「胜负14场」页时自动做的（也可手动点「保存本期分析」）——
              体彩上游只返回当前期，翻期之后这一期的对阵和赔率就再也取不回来了。</div>`;
       $("#h-total").textContent =
         total ? `共 ${total} 期 · 第 ${state.page}/${pages} 页` : "共 0 期";

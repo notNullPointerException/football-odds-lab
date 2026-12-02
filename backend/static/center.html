@@ -4,7 +4,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes">
-<title>个人中心 · AI Football</title>
+<title>个人中心 · 体育分析</title>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body {
@@ -123,20 +123,20 @@ select {
   </div>
 
   <div class="card" id="recharge-card" style="display:none;">
-    <h2>充值会员</h2>
+    <h2>开通分析服务</h2>
     <select id="recharge-plan">
       <option value="week">周卡 · ¥188</option>
       <option value="month">月卡 · ¥588</option>
       <option value="quarter">季卡 · ¥1488</option>
       <option value="year">年卡 · ¥4888</option>
     </select>
-    <button class="btn" id="btn-recharge">确认充值</button>
+    <button class="btn" id="btn-recharge">确认订阅</button>
   </div>
 
 </div>
 
-<!-- 支付弹窗：先选套餐再扫码，管理员核对到账后手动开通。
-     不要求用户填备注，弹窗只展示套餐和金额。 -->
+<!-- 支付弹窗：先选服务方案再扫码，管理员核对到账后手动开通。
+     不要求用户填备注，弹窗只展示服务方案和金额。 -->
 <div id="pay-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:100;align-items:center;justify-content:center;">
   <div class="card" style="width:340px;max-width:calc(100vw - 32px);margin:0;padding:22px;text-align:center;">
     <h2 id="pay-title" style="margin-bottom:6px;">扫码支付</h2>
@@ -200,7 +200,7 @@ async function loadTicker() {
     const r = await fetch("/api/auth/recharge-ticker");
     tickerData = await r.json() || [];
     if (!tickerData.length) {
-      $("#ticker-inner").textContent = "暂无充值动态";
+      $("#ticker-inner").textContent = "暂无订阅动态";
       return;
     }
     // 周卡优先，其次月卡，最后年卡；同类型内打乱
@@ -225,7 +225,7 @@ function showNextTicker() {
   const d = tickerData[tickerIndex % tickerData.length];
   const plans = {week:"周卡", month:"月卡", quarter:"季卡", year:"年卡"};
   const inner = $("#ticker-inner");
-  const fullText = `${d.username} 在 ${d.time} 充值了${plans[d.plan]||d.plan} ¥${d.amount}`;
+  const fullText = `${d.username} 在 ${d.time} 订阅了${plans[d.plan]||d.plan} ¥${d.amount}`;
   inner.textContent = fullText;
   inner.classList.remove("run");
   void inner.offsetWidth;
@@ -258,7 +258,7 @@ function escHtml(s) {
 
 $("#btn-recharge").onclick = () => {
   const plan = PLANS[$("#recharge-plan").value] || { name: $("#recharge-plan").value, price: "" };
-  $("#pay-plan").textContent = `套餐：${plan.name} · ¥${plan.price}`;
+  $("#pay-plan").textContent = `服务方案：${plan.name} · ¥${plan.price}`;
   $("#pay-tip").textContent = "请扫码支付，支付后联系管理员开通。";
   $("#pay-modal").style.display = "flex";
 };
