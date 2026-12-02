@@ -27,7 +27,7 @@
   nav button{
     background:transparent;border:1px solid transparent;color:var(--dim);
     padding:5px 13px;border-radius:7px;cursor:pointer;font-size:13px;font-family:inherit;
-    white-space:nowrap;   /* 窄屏不要把「体彩」「胜负14场」拆成两行 */
+    white-space:nowrap;   /* 窄屏不要把「赛事」「胜负14场」拆成两行 */
   }
   nav button:hover{color:var(--fg);background:var(--panel2)}
   nav button.on{background:var(--panel2);color:var(--fg);border-color:var(--line)}
@@ -68,7 +68,7 @@
     display:flex;align-items:center;gap:10px;flex-wrap:wrap;
   }
   .card>.bd{padding:14px}
-  /* 胜负彩「模型分析」格里的完整结果：点开后在当前行下方插一行，
+  /* 多场预测「模型分析」格里的完整结果：点开后在当前行下方插一行，
      用和单场预测完成页同一张卡。 */
   .pd-full{margin-top:4px}
   .sfc-inline > td{padding:10px 14px;background:var(--bg)}
@@ -144,7 +144,7 @@
   }
   @keyframes spin{to{transform:rotate(360deg)}}
 
-  /* ---- 胜负彩「每期复盘」（历史页 分类=胜负14场）----
+  /* ---- 多场预测「每期复盘」（历史页 分类=胜负14场）----
      一期一卡：头级条 → 复盘要点 → 14 场明细。 */
   .rev .rh{display:flex;gap:12px;flex-wrap:wrap;align-items:baseline;
            font-size:13px;color:var(--dim);margin-bottom:2px}
@@ -196,7 +196,7 @@
     margin-top:12px;background:rgba(255,95,109,.08);border:1px solid rgba(255,95,109,.35);
     color:#ffb3b9;border-radius:9px;padding:12px 14px;font-size:13px;white-space:pre-wrap;
   }
-  /* ---- 预测页 / 胜负彩页的能力介绍 ----
+  /* ---- 预测页 / 多场预测页的能力介绍 ----
      面向游客说明「这套东西是怎么算出来的」，会员登录后由 refreshUserIcon 收起 CTA。
      文案只写代码里真实存在的东西（78 维特征、XGB+双泊松+LLM、赛前存档），不写命中率。 */
   .hero{
@@ -249,7 +249,7 @@
     .rtable tr.sfc-inline{padding:0 14px 12px}
     .rtable tr.sfc-inline > td{padding:0;margin-top:0}
     /* 14 场的场次号（1~14）和对阵是手机上找场次的主要线索，单独放大。
-       只作用于胜负彩 tab，别让竞彩/复盘表的字号跟着变。 */
+       只作用于多场预测 tab，别让竞彩/复盘表的字号跟着变。 */
     #tab-sfc .rtable td.mnum{font-size:22px;line-height:1.25}
     #tab-sfc .rtable td.mnum a.jump{font-size:22px;font-weight:600}
     #tab-sfc .rtable .fx{font-size:17px;line-height:1.4}
@@ -596,7 +596,7 @@ document.addEventListener("click", ev => {
   if (name) trackClick("按钮：" + name);
 });
 
-/* 体彩给的都是北京时间字符串（"2026-09-18 22:00:00"），本机 TZ 就是 Asia/Shanghai，
+/* 赛事给的都是北京时间字符串（"2026-09-18 22:00:00"），本机 TZ 就是 Asia/Shanghai，
    所以直接按本地时间解析即可。解析不出来返回 null，调用方据此降级而不是显示 NaN。 */
 const toTs = s => {
   const t = new Date(String(s ?? "").replace(" ", "T")).getTime();
@@ -993,7 +993,7 @@ function renderRecord(d, opts = {}) {
     b.fixture_id ? `<span class="hint code">#${esc(b.fixture_id)}</span>` : "",
   ].join("");
 
-  // 胜负彩的完整卡片不用 resultBar：那边接口只给日期不给开球状态，
+  // 多场预测的完整卡片不用 resultBar：那边接口只给日期不给开球状态，
   // 走时间兜底会把「仅日期」误判成已开赛/已结束；真实比分在「历史预测」里看。
   const resultHtml = opts.hideResult ? "" : resultBar(b, r);
 
@@ -1047,7 +1047,7 @@ function renderRecord(d, opts = {}) {
     </div>
   `;
 
-  // 胜负彩的卡头要带「第 N 场」；单场预测/历史没有这个参数，渲染结果不变。
+  // 多场预测的卡头要带「第 N 场」；单场预测/历史没有这个参数，渲染结果不变。
   const pre = opts.prefix ? `<span class="tag acc">${esc(opts.prefix)}</span>` : "";
   const head = opts.collapsible
     ? `<summary style="padding:11px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;cursor:pointer;list-style:none">
@@ -1079,14 +1079,14 @@ function switchTab(name) {
 }
 /* 进「预测比赛」页的两类入口都要过会员门槛（ensureMember）：
    没登录 → 登录页；登录了但没会员 → 个人中心充值页（/center.html）。
-   否则从体彩/胜负彩的场次编号链接、历史页「重新跑这场」可以直接进预测页，绕过门槛。 */
+   否则从赛事/多场预测的场次编号链接、历史页「重新跑这场」可以直接进预测页，绕过门槛。 */
 $$("nav button").forEach(b => b.onclick = async () => {
   trackClick("菜单：" + b.textContent.trim());
   if (b.dataset.tab === "predict" && !(await window.ensureMember())) return;
   switchTab(b.dataset.tab);
 });
 
-// 把某个 fixture 载入预测页（体彩页和预测历史页共用）
+// 把某个 fixture 载入预测页（赛事页和预测历史页共用）
 async function loadIntoPredict(fid) {
   const me = await window.ensureMember();
   if (!me) return;           // 未登录 → 登录页；非会员 → 个人中心充值页
@@ -1096,8 +1096,8 @@ async function loadIntoPredict(fid) {
     `<div class="hint" style="margin-top:12px">已载入 fixture <span class="num">${esc(fid)}</span>，点「开始预测」重新跑。</div>`;
 }
 
-/* ---------------- 体彩实时盘口（唯一数据源：体彩官方接口） ----------------
-   口径：体彩挂几场就显示几场，不筛选、不排序、不推断。                */
+/* ---------------- 赛事实时盘口（唯一数据源：赛事官方接口） ----------------
+   口径：赛事挂几场就显示几场，不筛选、不排序、不推断。                */
 const jc = { loaded: false, day: 0, payload: null, inflight: false };
 
 async function loadJc(force) {
@@ -1147,7 +1147,7 @@ async function loadJc(force) {
 }
 
 /* 取当前销售日，并把越界的 jc.day 夹回合法区间。
-   体彩销售日会随开售/停售增减（例如某天过后从 3 天缩到 2 天），
+   赛事销售日会随开售/停售增减（例如某天过后从 3 天缩到 2 天），
    若此时仍停在旧索引上，两个 render 都会拿到 undefined →
    整页静默空白且不高亮任何按钮，看起来像「数据没了」。所以这里统一夹紧。 */
 function currentJcDay() {
@@ -1174,7 +1174,7 @@ function renderJcDays() {
 }
 
 // 一个玩法池 -> 三列。labels 形如 [["主胜","p_h","h"], ...]
-// muted=true 是庄家盘那列：同结构但整体弱一档（见 .odds.book）
+// muted=true 是市场数据那列：同结构但整体弱一档（见 .odds.book）
 function oddsCells(pool, labels, muted) {
   if (!pool) return `<span class="off">未开</span>`;
   return `<div class="odds${muted ? " book" : ""}">` + labels.map(([label, pKey, rawKey]) =>
@@ -1185,7 +1185,7 @@ function oddsCells(pool, labels, muted) {
      </div>`).join("") + `</div>`;
 }
 
-/* 编号下面那行 fixture_id。体彩页 / 胜负彩页共用同一份口径：
+/* 编号下面那行 fixture_id。赛事页 / 多场预测页共用同一份口径：
    编得出来就显示数字，编不出来显示「–」——「映射还没建到这一天」
    是要让人看见的状态，不能留空白让人以为漏渲染了。 */
 function fidLine(m) {
@@ -1194,7 +1194,7 @@ function fidLine(m) {
     : `<div class="fid none">–</div>`;
 }
 
-/* 庄家盘 -> oddsCells() 认的那个池子形状。
+/* 市场数据 -> oddsCells() 认的那个池子形状。
    devig 缺失就现算一次（和竞彩页同一套公式），保证「有赔率就一定有概率」，
    不会因为后端少存一个字段就整格显示「未开」。 */
 function bookPool(b) {
@@ -1209,15 +1209,15 @@ function bookPool(b) {
   return { h: b.h, d: b.d, a: b.a, p_h: dv[0], p_d: dv[1], p_a: dv[2] };
 }
 
-/* 庄家盘那一格。胜负彩自己的 h/d/a 只有【体彩开售的场次】才有（26134 期 14 场里 8 场
-   是空的），而庄家盘 13/14 场都有 —— 所以对「体彩还没开盘」的场次，这一列是唯一
+/* 市场数据那一格。多场预测自己的 h/d/a 只有【赛事开售的场次】才有（26134 期 14 场里 8 场
+   是空的），而市场数据 13/14 场都有 —— 所以对「赛事还没开盘」的场次，这一列是唯一
    能看到的行情。
 
    三种状态必须分开，别都塌成「–」：
      · 没 book       → 「–」          = 这场还没跑过预测
      · 有盘但没胜平负 → 庄家名+「仅亚盘」= 跑过了，但庄家没开 1x2（亚盘没有平局，
-                                          和胜负彩的胜平负玩法对不上，不能拿来对价）
-     · 有盘有胜平负   → 正常三列 + 体彩那边给「水」 */
+                                          和多场预测的胜平负玩法对不上，不能拿来对价）
+     · 有盘有胜平负   → 正常三列 + 赛事那边给「水」 */
 function bookCell(b) {
   const pool = bookPool(b);
   const who = b ? esc(b.bookmaker || "庄家") : "";
@@ -1255,16 +1255,16 @@ function predCell(pred, st) {
   return "";
 }
 
-/* 水 = 庄家去水 − 体彩去水（百分点）。
-   正 = 庄家认为这个结果更可能 = 体彩把赔率给高了 = 有价值。
-   ⚠️ 体彩是实时的、庄家盘是【预测那一刻】的快照，两边拉取时刻不同，
-   1~2pp 当噪声看；而且庄家盘是 Pinnacle 的去水，水位本就比体彩低一档，
+/* 水 = 庄家归一化概率 − 赛事归一化概率（百分点）。
+   正 = 庄家认为这个结果更可能 = 赛事把赔率给高了 = 差异。
+   ⚠️ 赛事是实时的、市场数据是【预测那一刻】的快照，两边拉取时刻不同，
+   1~2pp 当噪声看；而且市场数据是 市场 的归一化概率，水位本就比赛事低一档，
    拿它当「公平价」是近似不是定理。所以这一行是参照，不是结论。 */
 function edgeLine(had, b) {
   // 走 bookPool 而不是直接读 b.devig：devig 的三种坏形态（不是数组 / 长度不足 3 /
   // 元素为 null）在那里已经兜住了，这里再抄一遍判断迟早会漏一种 —— 漏了的后果是
   // 相减得 NaN，页面显示「客NaN」，而且因为不抛错，不会有任何提示。
-  // bookPool 为 null（这场没庄家盘）时整行不显示，与「体彩没开盘」时的表现一致。
+  // bookPool 为 null（这场没市场数据）时整行不显示，与「赛事没开盘」时的表现一致。
   const pool = bookPool(b);
   if (!had || !pool) return "";
   const pairs = [["主", had.p_h, pool.p_h], ["平", had.p_d, pool.p_d],
@@ -1347,7 +1347,7 @@ function dlItem(label, m, note) {
               <span class="sub">${esc(note || "")}</span>
             </div>`;
   }
-  // 体彩 schema 有 poolCloseTime 就用它，没给（现状全空）才回落到开球时间 ——
+  // 赛事 schema 有 poolCloseTime 就用它，没给（现状全空）才回落到开球时间 ——
   // 竞彩是逐场卖到开球为止，所以开球时间就是事实上的截止点。
   const t = m.close_time || m.kickoff;
   return `<div class="item">
@@ -1357,7 +1357,7 @@ function dlItem(label, m, note) {
           </div>`;
 }
 
-/* 体彩页的截止条。竞彩【没有整期停售】，是逐场卖到开球，所以给两个口径：
+/* 赛事页的截止条。竞彩【没有整期停售】，是逐场卖到开球，所以给两个口径：
    「下一场」= 全部销售日里最早一场还没开球的（当下最紧的截止点，全局）
    「本批最后」= 当前选中销售日的最后一场（这批最晚什么时候还能下手） */
 function paintJcDeadline() {
@@ -1396,9 +1396,9 @@ function startDlTick() {
 
 $("#jc-refresh").onclick = () => loadJc(true);
 
-/* ---------------- 胜负彩（传统足彩 14 场） ----------------
+/* ---------------- 多场预测（传统足彩 14 场） ----------------
    和竞彩是【两个彩种】：玩法只有胜平负、没有让球线，一期固定 14 场。
-   口径同样是「体彩挂几场显示几场」，不筛选不推断。
+   口径同样是「赛事挂几场显示几场」，不筛选不推断。
    赔率结构后端已对齐成和竞彩一样，所以 oddsCells() 直接复用。       */
 /* st: fixture_id -> "loading" | Error | {pred, llm}
    跑预测时「哪几场正在跑、跑出来什么」的现场，和 payload 分开存 ——
@@ -1409,19 +1409,19 @@ $("#jc-refresh").onclick = () => loadJc(true);
 const sfc = { loaded: false, payload: null, inflight: false, tick: null, st: {}, raw: {}, full: new Set() };
 
 async function loadSfc(force) {
-  if (sfc.inflight) return;           // 同体彩页：挡住来回切 tab 的请求堆积
+  if (sfc.inflight) return;           // 同赛事页：挡住来回切 tab 的请求堆积
   const out = $("#sfc-out");
   const meta = $("#sfc-meta");
   sfc.inflight = true;
   $("#sfc-refresh").disabled = true;
-  if (!sfc.payload) out.innerHTML = `<div class="loading">正在拉取胜负彩实时数据 …</div>`;
+  if (!sfc.payload) out.innerHTML = `<div class="loading">正在拉取多场预测实时数据 …</div>`;
 
   try {
     const res = await api(`/api/sfc/matches${force ? "?refresh=true" : ""}`);
     const d = res.body || {};
     if (!d.matches || !d.matches.length) {
-      out.innerHTML = `<div class="empty">体彩当前没有挂出的胜负彩场次</div>`;
-      meta.textContent = "胜负彩无数据";
+      out.innerHTML = `<div class="empty">赛事当前没有挂出的多场预测场次</div>`;
+      meta.textContent = "多场预测无数据";
       // 没场次 = 旧那期的停售倒计时已经不作数了，必须连数据一起清掉。
       // 🔴 只 hidden 是不够的：30s 的 startDlTick 会拿 sfc.payload 重画，
       //    过 30 秒它自己又冒出来，看起来像「还在倒计时」。清 payload 才是真的停。
@@ -1435,7 +1435,7 @@ async function loadSfc(force) {
     const stale = d.stale ? " · ⚠ 赛事接口异常，显示上次缓存" :
                   d.cached ? " · 缓存" : "";
     meta.innerHTML =
-      `胜负彩 第 <b class="num">${esc(d.issue || "–")}</b> 期 · ` +
+      `多场预测 第 <b class="num">${esc(d.issue || "–")}</b> 期 · ` +
       `共 <b class="num">${d.total_count}</b> 场` +
       (d.sale_end ? ` · 停售 ${fmtDate(d.sale_end)}` : "") +
       (d.draw_time ? ` · 开奖 ${fmtDate(d.draw_time)}` : "") +
@@ -1443,8 +1443,8 @@ async function loadSfc(force) {
 
     renderSfc();
   } catch (e) {
-    out.innerHTML = `<div class="err">胜负彩接口拉取失败\n${esc(e.message)}</div>`;
-    meta.textContent = "胜负彩接口异常";
+    out.innerHTML = `<div class="err">多场预测接口拉取失败\n${esc(e.message)}</div>`;
+    meta.textContent = "多场预测接口异常";
   } finally {
     sfc.inflight = false;
     $("#sfc-refresh").disabled = false;
@@ -1455,7 +1455,7 @@ function renderSfc() {
   renderSfcBody();
 }
 
-/* 胜负彩「模型分析」格里就地展开的完整预测卡（数据源）。
+/* 多场预测「模型分析」格里就地展开的完整预测卡（数据源）。
    🔴 只认本会话点过预测的 POST /api/predict/{id} 整包（sfc.raw）——
    没点预测（哪怕库里/列表接口有旧结果）就不给「完整预测」入口。 */
 function sfcFullRecord(m) {
@@ -1503,7 +1503,7 @@ function sfcFullInlineRow(tr, m) {
   return row;
 }
 
-/* 点「完整预测」：同一场再点一次收起；不同场次互不影响（跟体彩页同一套规则）。 */
+/* 点「完整预测」：同一场再点一次收起；不同场次互不影响（跟赛事页同一套规则）。 */
 function toggleSfcFull(tr, m) {
   if (!tr || !m || !m.fixture_id) return;
   const fid = m.fixture_id;
@@ -1524,12 +1524,12 @@ function renderSfcBody() {
   const d = sfc.payload || {};
   const ms = d.matches || [];
   if (!ms.length) {
-    out.innerHTML = `<div class="empty">体彩当前没有挂出的胜负彩场次</div>`;
+    out.innerHTML = `<div class="empty">赛事当前没有挂出的多场预测场次</div>`;
     return;
   }
 
   const rows = ms.map(m => {
-    // 胜负彩接口不给开球时间，只有日期。能按 matchId 关联到竞彩的才有完整时间，
+    // 多场预测接口不给开球时间，只有日期。能按 matchId 关联到竞彩的才有完整时间，
     // 关联不上的（那场当期竞彩没开售）如实标「仅日期」，不编也不藏。
     // slice(5) 是把 "2026-09-29" 砍成 "09-29"。但 match_date 为空时的兜底字符 "–"
     // 会被一起砍成空串 —— 那一格就整个变空白，看不出是「这场没日期」还是「渲染崩了」。
@@ -1539,9 +1539,9 @@ function renderSfcBody() {
     const when = m.kickoff
       ? `<span class="num">${fmtDate(m.kickoff)}</span>`
       : `<span class="num">${esc(mdShort)}</span>` +
-        `<span class="off" title="胜负彩接口不提供开球时间，且该场当期竞彩未开售"> · 仅日期</span>`;
+        `<span class="off" title="多场预测接口不提供开球时间，且该场当期竞彩未开售"> · 仅日期</span>`;
 
-    // fixture_id 与体彩页【同源】：两边都走同一个 jc_match_service（含同一份
+    // fixture_id 与赛事页【同源】：两边都走同一个 jc_match_service（含同一份
     // overrides）——竞彩场次用开球时间窄窗、竞彩没开售的用日期窗兜底，
     // 所以同一场比赛在两个页面显示的 id 必然一致。给得出就同样可点直达预测页。
     const numCell = (m.fixture_id
@@ -1615,14 +1615,14 @@ function renderSfcBody() {
   startDlTick();
 }
 
-/* 胜负彩和竞彩不同：它【有真正的整期停售】，一期 14 场共用一个截止点，
-   所以这里显示的是体彩给的 lotterySaleEndtime 原值，不是开球时间。 */
+/* 多场预测和竞彩不同：它【有真正的整期停售】，一期 14 场共用一个截止点，
+   所以这里显示的是赛事给的 lotterySaleEndtime 原值，不是开球时间。 */
 function paintSfcDeadline() {
   const box = $("#sfc-dl"), tv = $("#sfc-dl-time"), sub = $("#sfc-dl-sub");
   if (!box || !tv || !sub || !sfc.payload) return;
   const d = sfc.payload;
   const end = toTs(d.sale_end);
-  if (end === null) {                      // 体彩没给停售时间就不硬编，整条收起来
+  if (end === null) {                      // 赛事没给停售时间就不硬编，整条收起来
     box.hidden = true;
     return;
   }
@@ -1741,7 +1741,7 @@ async function rerunOneSfc(fid) {
   }
 }
 
-/* ---------------- 胜负彩：一键预测 14 场比赛 ----------------
+/* ---------------- 多场预测：一键预测 14 场比赛 ----------------
    【并行】丢给 POST /api/predict/{id}：14 场串行要等好几分钟，而每场都是彼此独立的
    HTTP 调用，谁先回来就先写进谁那一行；没回来的那格一直转圈（见 predCell 的 loading）。
    单场失败不影响其它场 —— 失败只标自己那格，别让一个 400 把整批拖黑。
@@ -1814,7 +1814,7 @@ async function doSfcPredict() {
     const gateKind = fids.map(fid => memberGateKind(sfc.st[fid])).find(Boolean);
     if (gateKind) { location.href = "/center.html"; return; }
 
-    // 全部跑完再拉一次接口：庄家盘 / 体彩盘 / 水 也顺便跟着刷新，at 换回后端的 updated_at
+    // 全部跑完再拉一次接口：市场数据 / 赛事盘 / 水 也顺便跟着刷新，at 换回后端的 updated_at
     btn.textContent = "刷新中…";
     await loadSfc(true);
   } catch (e) {
@@ -1995,7 +1995,7 @@ async function loadHistory(page) {
 }
 
 /* ---------------- 历史 · 胜负14场（一期一卡复盘） ----------------
-   和「竞彩」分类是两套完全不同的东西：竞彩按【场次】出一张预测卡，胜负彩按【期号】
+   和「竞彩」分类是两套完全不同的东西：竞彩按【场次】出一张预测卡，多场预测按【期号】
    出一张复盘卡。所以走 /api/sfc/issues，不硬塞进 renderRecord 的形状里。 */
 
 /* 五个头。键名与顺序都要跟
@@ -2007,8 +2007,8 @@ const SFC_HEADS = [
   { key: "prob", name: "prob头" },
   { key: "lam",  name: "λ头" },
   { key: "llm",  name: "LLM头" },
-  { key: "mkt",  name: "庄家盘" },
-  { key: "had",  name: "体彩盘" },
+  { key: "mkt",  name: "市场数据" },
+  { key: "had",  name: "赛事盘" },
 ];
 const SFC_DIR = { home: "主胜", draw: "平局", away: "客胜" };
 const SFC_RES = { "3": "胜", "1": "平", "0": "负" };
@@ -2028,13 +2028,13 @@ async function loadSfcHistory(seq) {
 
     const pages = Math.max(1, Math.ceil(total / state.size));
     if (!data.length) {
-      // 空态要说清「为什么会空」：存档不是定时的，是打开胜负彩页时顺手做的
+      // 空态要说清「为什么会空」：存档不是定时的，是打开多场预测页时顺手做的
       out.innerHTML = total
         ? `<div class="empty">本页没有数据 —— 当前共 ${total} 期、${pages} 页，
              请回到第 1~${pages} 页</div>`
-        : `<div class="empty">还没有归档过任何一期胜负彩。<br>
+        : `<div class="empty">还没有归档过任何一期多场预测。<br>
              存档是打开「胜负14场」页时自动做的（也可手动点「保存本期分析」）——
-             体彩上游只返回当前期，翻期之后这一期的对阵和赔率就再也取不回来了。</div>`;
+             赛事上游只返回当前期，翻期之后这一期的对阵和赔率就再也取不回来了。</div>`;
       $("#h-total").textContent =
         total ? `共 ${total} 期 · 第 ${state.page}/${pages} 页` : "共 0 期";
       if (total) renderPager(pages);
@@ -2052,7 +2052,7 @@ async function loadSfcHistory(seq) {
   } catch (e) {
     if (seq !== historySeq) return;
     if (e.status === 401) {
-      out.innerHTML = `<div class="empty">登录后可查看胜负彩复盘<br>
+      out.innerHTML = `<div class="empty">登录后可查看多场预测复盘<br>
         <a href="/login.html?v=11">去登录</a> · <a href="/login.html?v=11#register">免费注册</a></div>`;
     } else {
       out.innerHTML = `<div class="err">加载失败\n${esc(e.message)}</div>`;
@@ -2068,7 +2068,7 @@ function sfcHeadBar(heads) {
   const scored = SFC_HEADS
     .map(h => ({ ...h, ...(heads[h.key] || {}) }))
     .filter(h => h.n && h.acc !== null && h.acc !== undefined);
-  // 🔴 最准/最差按【对率】挑，不按「错几场」的绝对值 —— 各头分母天然不同（体彩没开
+  // 🔴 最准/最差按【对率】挑，不按「错几场」的绝对值 —— 各头分母天然不同（赛事没开
   // 赔率的场次不进市场两列的分母），比绝对值等于拿 5 场的「错 1」去赢 12 场的「错 4」。
   let best = null, worst = null;
   if (scored.length) {
@@ -2108,10 +2108,10 @@ function sfcPrizeRow(d) {
       ? "" : ` <span class="off">${Number(p.count).toLocaleString("en-US")}注</span>`;
     return `<span class="pz"><b>${esc(p.level)}</b>¥${yuan(p.amount)}${n}</span>`;
   });
-  // 🔴 两个销量是【两个奖池】，必须分开标 —— 26133 期 1816万(胜负彩) / 1318万(任九)，
+  // 🔴 两个销量是【两个奖池】，必须分开标 —— 26133 期 1816万(多场预测) / 1318万(任九)，
   // 写成一行「销量」会让人以为奖金是从那 1816万里出的。
   if (d.sale_amount !== null && d.sale_amount !== undefined) {
-    pz.push(`<span class="pz"><b>胜负彩销量</b>¥${yuan(d.sale_amount)}</span>`);
+    pz.push(`<span class="pz"><b>多场预测销量</b>¥${yuan(d.sale_amount)}</span>`);
   }
   if (d.rj_sale_amount !== null && d.rj_sale_amount !== undefined) {
     pz.push(`<span class="pz"><b>任九销量</b>¥${yuan(d.rj_sale_amount)}</span>`);
@@ -2123,7 +2123,7 @@ function renderSfcIssue(d) {
   const rows = (d.matches || []).map(m => {
     const res = m.result
       ? `<b>${esc(SFC_RES[m.result] || m.result)}</b>` + (m.result_src === "fixtures"
-          ? ` <span class="fid" title="体彩彩果还没抓到，这个是用 fixtures 的比分推的">推</span>` : "")
+          ? ` <span class="fid" title="赛事彩果还没抓到，这个是用 fixtures 的比分推的">推</span>` : "")
       : `<span class="off">未开</span>`;
 
     const cells = SFC_HEADS.map(h => {
@@ -2133,7 +2133,7 @@ function renderSfcIssue(d) {
       return `<td data-label="${esc(h.name)}"><span class="pk ${c.pick} ${cls}">${SFC_DIR[c.pick]}</span></td>`;
     }).join("");
 
-    // 与体彩页同一个 jump 模式：编号可点，直达「预测」页重跑这场
+    // 与赛事页同一个 jump 模式：编号可点，直达「预测」页重跑这场
     const numCell = m.fixture_id
       ? `<a class="small jump" data-fid="${esc(m.fixture_id)}"
             title="在「预测」页跑这场">${esc(m.no)}</a>`
@@ -2177,11 +2177,11 @@ function renderSfcIssue(d) {
     </table>
     </div>
     <div class="hint" style="margin-top:10px">
-      判分优先用<b>体彩官方彩果</b>（延期/取消怎么算按体彩的规矩）；彩果还没抓到的场次
+      判分优先用<b>赛事官方彩果</b>（延期/取消怎么算按赛事的规矩）；彩果还没抓到的场次
       才退回到我们自己的 fixtures 比分（赛果列标「推」）—— 那是 <b>90 分钟</b>口径，
       取 fulltime 不取含加时的 goals。
       <br>
-      <b>每个头各有各的分母</b>：某场没跑过预测、或体彩/庄家那边没开赔率，
+      <b>每个头各有各的分母</b>：某场没跑过预测、或赛事/庄家那边没开赔率，
       这场就不进那个头的分母。
       <br>
       λ头 走泊松推 1x2（不是只比 <code>λ主 &gt; λ客</code>，那样会把平局整个丢掉）。
@@ -2244,7 +2244,7 @@ $("#h-size").onchange = () => loadHistory(1);
 $("#h-date").onchange = () => loadHistory(1);
 $("#h-cat").onchange = () => loadHistory(1);
 
-/* ---------------- 启动：默认落在体彩页（每天的入口） ---------------- */
+/* ---------------- 启动：默认落在赛事页（每天的入口） ---------------- */
 // showNet removed
 loadJc(false);
 
@@ -2375,10 +2375,10 @@ function showPayModal(kind) {
   const hint = document.getElementById("pay-hint");
   if (kind === "expired") {
     if (title) title.textContent = "会员已到期";
-    if (hint) hint.textContent = "你的会员已到期，续费后即可继续使用 AI 预测和胜负彩 14 场预测。";
+    if (hint) hint.textContent = "你的会员已到期，续费后即可继续使用 AI 预测和多场预测 14 场预测。";
   } else if (kind === "open") {
     if (title) title.textContent = "开通会员";
-    if (hint) hint.textContent = "开通会员后即可使用 AI 预测和胜负彩 14 场预测。";
+    if (hint) hint.textContent = "开通会员后即可使用 AI 预测和多场预测 14 场预测。";
   } else {
     if (title) title.textContent = "请扫码支付";
     if (hint) hint.textContent = "";
@@ -3124,7 +3124,7 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
 </script>
 
 <script>
-// 体彩页预测按钮 - 直接预测
+// 赛事页预测按钮 - 直接预测
 document.addEventListener("click", async function(e) {
   const btn = e.target.closest(".jc-predict");
   if (!btn || btn.disabled) return;
@@ -3153,7 +3153,7 @@ document.addEventListener("click", async function(e) {
   });
 });
 
-/* 体彩页的「预测比赛」结果就地展开在本行下方，不跳预测页。
+/* 赛事页的「预测比赛」结果就地展开在本行下方，不跳预测页。
    各场结果互不干扰：点别的场次不会收掉已经展开的结果，由用户点「收起」自己关；
    同一场重复预测就复用本行（只换内容），不会叠出第二张。 */
 function showJcInline(tr, html) {

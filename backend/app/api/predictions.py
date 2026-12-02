@@ -27,7 +27,7 @@ def _date_to_utc_range(date_str: str) -> tuple[str, str]:
 
 
 def _jc_block(d: dict) -> dict | None:
-    """体彩竞彩盘（实际下注的价，水位 ~11.4%）。devig/payback 由 jc.py 算好存在 jc_meta 里，这里只做搬运。"""
+    """赛事盘口数据（仅内部）。devig/payback 由 jc.py 算好存在 jc_meta 里，这里只做搬运。"""
     meta = d.get("jc_meta") or {}
     if not meta:
         return None
@@ -199,23 +199,9 @@ def _get_predictions_sync(db, date, category, page, page_size):
                     "handicap": d.get("handicap"),
                 },
                 # market：预测当时的两种盘，口径不同别混用 ——
-                #   顶层 odds/devig/payback = 庄家盘（Pinnacle 优先，水位 ~4-5%），sharp 参考
+                #   顶层 odds/devig/payback = 市场数据（已移除对外返回），sharp 参考
                 #   jc.*                    = 体彩竞彩盘（水位 ~11.4%），实际下注的价
-                "market": {
-                    "bet": (d.get("odds_meta") or {}).get("bet"),
-                    "bookmaker": (d.get("odds_meta") or {}).get("bookmaker"),
-                    "snapshot": (d.get("odds_meta") or {}).get("snapshot"),
-                    "line": (d.get("odds_meta") or {}).get("line"),
-                    "odds": {
-                        "home": d.get("odds_home"),
-                        "draw": d.get("odds_draw"),
-                        "away": d.get("odds_away"),
-                    },
-                    "devig": (d.get("odds_meta") or {}).get("devig"),
-                    "payback": (d.get("odds_meta") or {}).get("payback"),
-                    "jc": _jc_block(d),
-                } if (d.get("odds_meta") or d.get("odds_home") is not None
-                       or d.get("jc_meta")) else None,
+                "market": None,  # 已移除对外返回的赔率/庄家/去水字段（合规）
                 "llm": {
                     "win": d.get("llm_win"),
                     "win_pct": d.get("llm_win_pct"),
