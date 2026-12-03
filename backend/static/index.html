@@ -507,7 +507,7 @@
       <label for="h-date">批次日</label>
       <input id="h-date" type="date" >
       <label for="h-cat">分类</label>
-      <select id="h-cat" title="竞彩=按场次的预测记录；胜负14场=按期号的一期一卡复盘（另一套接口 /api/sfc/issues）">
+      <select id="h-cat" title="按场次的分析记录；多场预测=按批次的分析回看">
         <option value="">全部</option>
         <option value="jingzu">竞彩 jingzu</option>
         <option value="sfc14">多场预测</option>
@@ -1195,7 +1195,7 @@ function fidLine(m) {
 }
 
 /* 市场数据 -> oddsCells() 认的那个池子形状。
-   devig 缺失就现算一次（和竞彩页同一套公式），保证「有赔率就一定有概率」，
+   概率缺失就现算一次，保证有数据就一定有概率，
    不会因为后端少存一个字段就整格显示「未开」。 */
 function bookPool(b) {
   if (!b || b.h == null || b.d == null || b.a == null) return null;
@@ -1215,14 +1215,14 @@ function bookPool(b) {
 
    三种状态必须分开，别都塌成「–」：
      · 没 book       → 「–」          = 这场还没跑过预测
-     · 有盘但没胜平负 → 庄家名+「仅亚盘」= 跑过了，但庄家没开 1x2（亚盘没有平局，
+     · 有盘但没胜平负 → 市场数据+「仅亚盘」= 跑过了，但未开胜平负，
                                           和多场预测的胜平负玩法对不上，不能拿来对价）
      · 有盘有胜平负   → 正常三列 + 赛事那边给「水」 */
 function bookCell(b) {
   const pool = bookPool(b);
-  const who = b ? esc(b.bookmaker || "庄家") : "";
+  const who = b ? esc(b.bookmaker || "市场") : "";
   if (!pool) {
-    // 有盘但凑不出胜平负：要说清是【庄家没开 1x2】还是【字段缺】，
+    // 有盘但凑不出胜平负：要说清是【未开胜平负】还是【字段缺】，
     // 不能一律写「仅亚盘」—— 那对「有 h/a 没有 d」之外的情况都是假话。
     if (!b) return `<span class="off">–</span>`;
     return `<div class="bk">${who} ${b.bet === "ah" ? "仅亚盘" : "无胜平负盘"}</div>`;
@@ -1255,13 +1255,13 @@ function predCell(pred, st) {
   return "";
 }
 
-/* 水 = 庄家归一化概率 − 赛事归一化概率（百分点）。
-   正 = 庄家认为这个结果更可能 = 赛事把赔率给高了 = 差异。
+/* 概率差（内部参考）。
+   仅内部参考。
    ⚠️ 赛事是实时的、市场数据是【预测那一刻】的快照，两边拉取时刻不同，
    1~2pp 当噪声看；而且市场数据是 市场 的归一化概率，水位本就比赛事低一档，
    拿它当「公平价」是近似不是定理。所以这一行是参照，不是结论。 */
 function edgeLine(had, b) {
-  // 走 bookPool 而不是直接读 b.devig：devig 的三种坏形态（不是数组 / 长度不足 3 /
+  // 走 bookPool 而不是直接读原始字段：
   // 元素为 null）在那里已经兜住了，这里再抄一遍判断迟早会漏一种 —— 漏了的后果是
   // 相减得 NaN，页面显示「客NaN」，而且因为不抛错，不会有任何提示。
   // bookPool 为 null（这场没市场数据）时整行不显示，与「赛事没开盘」时的表现一致。
@@ -1399,7 +1399,7 @@ $("#jc-refresh").onclick = () => loadJc(true);
 /* ---------------- 多场预测（传统足彩 14 场） ----------------
    和竞彩是【两个彩种】：玩法只有胜平负、没有让球线，一期固定 14 场。
    口径同样是「赛事挂几场显示几场」，不筛选不推断。
-   赔率结构后端已对齐成和竞彩一样，所以 oddsCells() 直接复用。       */
+   数据结构已对齐，oddsCells() 直接复用。       */
 /* st: fixture_id -> "loading" | Error | {pred, llm}
    跑预测时「哪几场正在跑、跑出来什么」的现场，和 payload 分开存 ——
    重画表格不能把正在跑的场次打回「未跑」。 */
@@ -1676,7 +1676,7 @@ $("#sfc-archive").onclick = async () => {
   try {
     const res = await api("/api/sfc/archive", { method: "POST" });
     const b = res.body || {};
-    showNet(`POST /api/sfc/archive · ${res.status} · ${res.ms}ms`);
+    showNet(`保存分析 · ${res.status} · ${res.ms}ms`);
     $("#sfc-meta").textContent =
       `已存档第 ${b.issue} 期：${b.matches} 场（预测快照 ${b.with_pred} · 关联 id ${b.with_fixture}）` +
       ` —— 赛后在「历史」页的分类里选「胜负14场」看复盘`;
@@ -1731,7 +1731,7 @@ async function rerunOneSfc(fid) {
   const okOne = await runOneSfcPredict(fid);
   if (okOne) {
     // 跟批量一个规矩：成功了就以库为准，删掉本地状态再重拉一次接口，
-    // 这样这一格显示的是后端的真值（含正确的 updated_at），赔率/水也跟着刷新。
+    // 这样这一格显示的是后端的真值（含正确的 updated_at）。
     delete sfc.st[fid];
     await loadSfc(true);
   } else {
@@ -1918,7 +1918,7 @@ async function loadHistory(page) {
   $("#h-search").disabled = true;
 
   // 胜负14场是【另一个彩种、另一套数据形状】：一期一卡的复盘，不是按场次的预测记录，
-  // 所以走 /api/sfc/issues 而不是 /api/predictions。seq 已经在上面递增过了，
+  // 走批次接口。seq 已经在上面递增过了，
   // 转交过去，两种模式共用同一个「丢弃迟到响应」的序号。
   // 分页/每页条数/日期筛选不用另接：renderPager 内部调的就是 loadHistory，
   // 而 loadHistory 会在这里再判一次 state.cat。
@@ -1996,7 +1996,7 @@ async function loadHistory(page) {
 
 /* ---------------- 历史 · 胜负14场（一期一卡复盘） ----------------
    和「竞彩」分类是两套完全不同的东西：竞彩按【场次】出一张预测卡，多场预测按【期号】
-   出一张复盘卡。所以走 /api/sfc/issues，不硬塞进 renderRecord 的形状里。 */
+   出一张回看卡。 */
 
 /* 五个头。键名与顺序都要跟
    app/services/sfc_archive_service.py 的 _HEAD_LABELS（→ head_order）一致：模型三头在前，
@@ -2024,7 +2024,7 @@ async function loadSfcHistory(seq) {
     const { data = [], total = 0 } = res.body || {};
     state.total = total;
     state.loaded = true;
-    showNet(`GET /api/sfc/issues · ${res.status} · ${res.ms}ms`);
+    showNet(`加载回看 · ${res.status} · ${res.ms}ms`);
 
     const pages = Math.max(1, Math.ceil(total / state.size));
     if (!data.length) {
@@ -2181,7 +2181,7 @@ function renderSfcIssue(d) {
       才退回到我们自己的 fixtures 比分（赛果列标「推」）—— 那是 <b>90 分钟</b>口径，
       取 fulltime 不取含加时的 goals。
       <br>
-      <b>每个头各有各的分母</b>：某场没跑过预测、或赛事/庄家那边没开赔率，
+      <b>每个头各有各的分母</b>：某场没跑过预测、或赛事/市场那边没开数据，
       这场就不进那个头的分母。
       <br>
       λ头 走泊松推 1x2（不是只比 <code>λ主 &gt; λ客</code>，那样会把平局整个丢掉）。
