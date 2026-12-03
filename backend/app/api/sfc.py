@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""胜负彩（传统足彩「14 场胜负游戏」）实时数据 —— 只读代理。
+"""多场预测（传统足彩「14 场胜负游戏」）实时数据 —— 只读代理。
 
-为什么单开一个端点：胜负彩和竞彩是【两个彩种】，接口 / 玩法 / 结构全不同。
+为什么单开一个端点：多场预测和竞彩是【两个彩种】，接口 / 玩法 / 结构全不同。
   · 竞彩   getMatchCalculatorV1.qry   玩法 had（胜平负）+ hhad（让球胜平负），一次给 3 个销售日
-  · 胜负彩 getFootBallMatchV1.qry     玩法【只有胜平负】，一期固定 14 场，按【期号】卖
+  · 多场预测 getFootBallMatchV1.qry     玩法【只有胜平负】，一期固定 14 场，按【期号】卖
 
-⚠️ 胜负彩接口【只给比赛日期、不给开球时间】（字段 startTime 形如 "2026-09-19"）。
-竞彩的 matchId 与胜负彩的 infohubMatchId 是同一个 id，所以用它把开球时间关联过来。
+⚠️ 多场预测接口【只给比赛日期、不给开球时间】（字段 startTime 形如 "2026-09-19"）。
+竞彩的 matchId 与多场预测的 infohubMatchId 是同一个 id，所以用它把开球时间关联过来。
 关联不上的场次（那一场竞彩当期没开售）就只显示日期 —— 这是数据源本身的缺口，
-不是 bug，也不能靠队名猜（胜负彩写「布里斯」而竞彩写「布城」，猜不准）。
+不是 bug，也不能靠队名猜（多场预测写「布里斯」而竞彩写「布城」，猜不准）。
 """
 import asyncio
 import json
@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from loguru import logger
 from sqlalchemy import text
 
-# 去水公式(_parse_pool→_devig)、HTTP 打点、竞彩 URL 都和竞彩页共用同一份，
+# 归一化公式(_parse_pool→_devig)、HTTP 打点、竞彩 URL 都和竞彩页共用同一份，
 # 避免两个页面各算一套数字；fixture_id 也共用同一个解析 service，
 # 保证同一场比赛在两个页面上显示出来的 id 永远一致。
 from app.api.auth import require_admin, require_login_or_local
@@ -33,7 +33,7 @@ router = APIRouter()
 _SFC_URL = ("https://webapi.sporttery.cn/gateway/lottery/getFootBallMatchV1.qry"
             "?param=90,0&isFix=0&pcOrWap=1")
 
-# 15s 内存缓存，防手抖连点打爆体彩接口（与竞彩页同口径）
+# 15s 内存缓存，防手抖连点打爆赛事接口（与竞彩页同口径）
 _CACHE_TTL = 15.0
 _cache: dict = {"at": 0.0, "payload": None}
 
@@ -43,29 +43,29 @@ _cache: dict = {"at": 0.0, "payload": None}
 _ARCHIVE_TTL = 120.0
 _archived: dict = {"issue": None, "at": 0.0}
 
-# 胜负彩的彩果记法：3=主胜 1=平 0=客胜
+# 多场预测的赛果记法：3=主胜 1=平 0=客胜
 _RESULT_LABEL = {"3": "胜", "1": "平", "0": "负"}
 
-# T（本期总票数）的来源说明 —— 开奖后是本期真值，开奖前只能拿近 5 期中位销量估。
+# T（本期总票数）的来源说明 —— 赛后后是本期真值，赛后前只能拿近 5 期中位销量估。
 # 标注出来是为了让「T = 销量/2」这句话在两种情况下都能自己解释清楚。
-_T_LABEL = {"own": "本期销量/2（已开奖，真值）",
+_T_LABEL = {"own": "本期销量/2（已赛后，真值）",
             "median5": "近 5 期中位销量推算的总票数"}
 
-# P（每场去水概率）用的是哪套盘 —— 必须先体彩，体彩不齐才整体回退庄家。
-# 🔴 两套盘的去水概率【不等】（devig 是「方法, 公司」配对问题），所以来源必须露在
+# P（每场归一化概率）用的是哪套盘 —— 必须先赛事，赛事不齐才整体回退庄家。
+# 🔴 两套盘的归一化概率【不等】（devig 是「方法, 公司」配对问题），所以来源必须露在
 #    报告面上：读者要能一眼看出这份报告跟别期不是一个口径。
-_ODDS_SRC = {"jc": "体彩竞彩", "pinnacle": "庄家Pinnacle(体彩不齐,整体回退)"}
+_ODDS_SRC = {"jc": "赛事竞彩", "pinnacle": "庄家市场(赛事不齐,整体回退)"}
 
 
 def _name(s) -> str:
-    """体彩对两字队名做【视觉对齐填充】（"拜  仁"、"蒙  扎"），中间空格是排版不是名字。"""
+    """赛事对两字队名做【视觉对齐填充】（"拜  仁"、"蒙  扎"），中间空格是排版不是名字。"""
     return re.sub(r"\s+", "", s or "")
 
 
 def _int(v):
     """安全转 int。
 
-    实测体彩的 matchId 正常情况下是数字，但不保证；直接 int() 的话，
+    实测赛事的 matchId 正常情况下是数字，但不保证；直接 int() 的话，
     一个非数字 id 会抛 ValueError 一路冒到 _build_payload，
     结果是【整页 502 / 退回旧缓存】—— 一个坏字段炸掉一整页。
     转不动就当没有这个 id，降级成本只是这一场少个开球时间而已。
@@ -77,7 +77,7 @@ def _int(v):
 
 
 def _had(h, d, a):
-    """胜负彩的赔率是平铺的 h/d/a，不像竞彩那样包在 pool 里。
+    """多场预测的赔率是平铺的 h/d/a，不像竞彩那样包在 pool 里。
 
     三个都空 = 该场没开赔率（实测 14 场里有 5 场是这样）→ 返回 None，
     前端据此显示「未开」。走 _parse_pool 是为了让输出结构与竞彩页完全一致，
@@ -94,25 +94,25 @@ def _jc_link_map(sfc_matches: list) -> list:
     entry = {"kickoff": "YYYY-MM-DD HH:MM:SS"|None, "fixture_id": int|None, "fixture_match": str}
 
     🔴 为什么是【按序的列表】而不是 `{matchId: entry}` 这种字典：
-    胜负彩的 `infohubMatchId` 是【外部给的、不受我们约束】的字段，实测既有 0 值
+    多场预测的 `infohubMatchId` 是【外部给的、不受我们约束】的字段，实测既有 0 值
     （多场共用），也可能重复。字典按 mid 索引时，两场共用一个 mid 会落到**同一个
     entry 对象**上 —— 第二场看到「已经有 fixture_id 了」就跳过自己的解析，
-    **直接继承另一场比赛的 id**，页面、可点链接、庄家盘全跟着贴错，而且零日志。
+    **直接继承另一场比赛的 id**，页面、可点链接、市场数据全跟着贴错，而且零日志。
     按序返回让每一场拿到**自己那份** dict，从根上不存在共享。别改回字典。
 
     两条路填 id：
-      · ① 竞彩关联 —— 胜负彩的 infohubMatchId 就是竞彩的 matchId，靠它把
-        【开球时间】和 fixture_id 一起关联过来（胜负彩接口自己只给日期）。
+      · ① 竞彩关联 —— 多场预测的 infohubMatchId 就是竞彩的 matchId，靠它把
+        【开球时间】和 fixture_id 一起关联过来（多场预测接口自己只给日期）。
         走和竞彩页【完全同一个】jc_match_service，连 overrides 都是同一个文件，
         所以同一场比赛两个页面显示出来的 id 必然一致。
-      · ② 胜负彩日期窗兜底 —— 竞彩当期**压根没开售**的那几场（实测 26134 期 14 场里
+      · ② 多场预测日期窗兜底 —— 竞彩当期**压根没开售**的那几场（实测 26134 期 14 场里
         有 8 场），① 永远给不出 id。这些走 resolve_by_day（理由里写「当日」以示区别）。
 
     ⚠️ ② **只在 ① 失败时才用，永不覆盖 ①** —— 日期窗有 150+ 个候选，是①的几百倍宽，
     闸门全靠 MIN_SCORE + MARGIN 两道；能走窄窗就必须走窄窗。
 
     单独 try + 更短超时：这些都是【附加信息】，拉不到就退化成只显示日期 / 编不出 id，
-    绝不能因为关联失败把整个胜负彩页拖挂或让它超时翻倍。
+    绝不能因为关联失败把整个多场预测页拖挂或让它超时翻倍。
     """
     entries = [{"kickoff": None, "fixture_id": None, "fixture_match": None}
                for _ in sfc_matches]
@@ -127,13 +127,13 @@ def _jc_link_map(sfc_matches: list) -> list:
             data = _http_json(_JC_URL, timeout=8)
             days = (data.get("value") or {}).get("matchInfoList") or []
         except Exception as e:
-            logger.warning(f"胜负彩关联竞彩失败(降级为仅日期/无 fixture_id): {type(e).__name__}: {e}")
+            logger.warning(f"多场预测关联竞彩失败(降级为仅日期/无 fixture_id): {type(e).__name__}: {e}")
 
         # 🔴 resolve_batch 读的是【规范化字段】(home / away / kickoff / match_num)，
-        # 而 subMatchList 是体彩原始结构(homeTeamAbbName / matchDate+matchTime / matchNumStr)——
+        # 而 subMatchList 是赛事原始结构(homeTeamAbbName / matchDate+matchTime / matchNumStr)——
         # 把原始 dict 直接传进去，四个字段一个都取不到，会把每场都【静默】判成「无从匹配」。
         # 症状很有欺骗性：kickoff 照常解析出来(那是上面直接拼的)，fixture_id 却全是 None，
-        # 理由还写着「体彩没给开球时间」—— 自相矛盾，但不会报错，所以一直没人发现。
+        # 理由还写着「赛事没给开球时间」—— 自相矛盾，但不会报错，所以一直没人发现。
         # jc.py 是先建规范化副本再传，这里必须同样处理，否则两个页面的 id 对不上。
         resolved: dict = {}
         for day in days:
@@ -191,7 +191,7 @@ def _jc_link_map(sfc_matches: list) -> list:
                 e["fixture_id"] = r["fixture_id"]
                 e["fixture_match"] = r["how"]
     except Exception as e:
-        logger.warning(f"胜负彩解析 fixture_id 失败(降级为无 id): {type(e).__name__}: {e}")
+        logger.warning(f"多场预测解析 fixture_id 失败(降级为无 id): {type(e).__name__}: {e}")
     finally:
         if db is not None:
             db.close()
@@ -200,26 +200,26 @@ def _jc_link_map(sfc_matches: list) -> list:
 
 
 def _pred_rows(fixture_ids: list) -> dict:
-    """fixture_id -> {"book": 庄家盘, "pred": 模型头, "llm": LLM 头}。
+    """fixture_id -> {"book": 市场数据, "pred": 模型头, "llm": LLM 头}。
 
     三块都出自 **predictions 表同一行**，字段名刻意和 `/api/predictions` 的
     `market` / `xgb` / `llm` 三个块保持一致 —— 前端因此能用**同一套渲染函数**
     画「首屏读到的」和「刚跑完写回的」两种来源，不会出现两处数字对不上。
 
-      · book —— 庄家盘（Pinnacle 优先），给「体彩 vs 庄家」对照
+      · book —— 市场数据（市场 优先），给「赛事 vs 庄家」对照
       · pred —— 模型头：prob(1x2) / lambda / top3 / handicap / model_group
       · llm  —— LLM 头：方向、信心、比分
 
     `pred` 为 None = 这场**还没跑过预测**（页面显示「未跑」，这是要让人看见的状态，
     不是错误）；`llm` 单独给，是因为 L 头可能整块为空而不影响 prob 头有值。
 
-    为什么胜负彩页要显示庄家盘：胜负彩自己的 `h/d/a` 只有**体彩开售了的那几场**才有
-    （实测 26134 期 14 场里 8 场为空），而庄家盘 14/14 场都有。两个去水概率一相减
-    才是「这场体彩给的水有多少」—— 这正是拿这页挑场次要看的数字。
+    为什么多场预测页要显示市场数据：多场预测自己的 `h/d/a` 只有**赛事开售了的那几场**才有
+    （实测 26134 期 14 场里 8 场为空），而市场数据 14/14 场都有。两个归一化概率一相减
+    才是「这场赛事给的水有多少」—— 这正是拿这页挑场次要看的数字。
 
     （predictions 的主键就是 fixture_id，一表一场，不用去重也不用担心互相覆盖。）
 
-    ⚠️ 两边**拉取时刻不同**（体彩实时浮动，庄家盘是预测那一刻的快照），
+    ⚠️ 两边**拉取时刻不同**（赛事实时浮动，市场数据是预测那一刻的快照），
     差 1~2pp 是噪声不是信号。
 
     ⚠️ `snapshot` 是【查 /odds 时用的那个日期参数】，也就是**开球的 UTC 日期**，
@@ -227,7 +227,7 @@ def _pred_rows(fixture_ids: list) -> dict:
     前端别把它当「这是哪天的价」显示 —— 想要抓取时刻得另存字段，现在没有。
 
     整体 try + 失败兜底：这是**附加列**，DB 出问题就整列显示「–」，
-    绝不能因为它把胜负彩页拖挂 —— 页面的主体是体彩实时数据。
+    绝不能因为它把多场预测页拖挂 —— 页面的主体是赛事实时数据。
     """
     out: dict = {}
     ids = [i for i in dict.fromkeys(fixture_ids) if i]
@@ -254,10 +254,10 @@ def _pred_rows(fixture_ids: list) -> dict:
             try:
                 out[r["fixture_id"]] = _one_row(r)
             except Exception as e:
-                logger.warning(f"胜负彩取预测行 fixture={r['fixture_id']} 失败: "
+                logger.warning(f"多场预测取预测行 fixture={r['fixture_id']} 失败: "
                                f"{type(e).__name__}: {e}")
     except Exception as e:
-        logger.warning(f"胜负彩挂预测/庄家盘失败(降级为不显示): {type(e).__name__}: {e}")
+        logger.warning(f"多场预测挂预测/市场数据失败(降级为不显示): {type(e).__name__}: {e}")
     finally:
         if db is not None:
             db.close()
@@ -318,7 +318,7 @@ def _one_row(r) -> dict:
             # 预测时刻，给人看「这是什么时候跑的」；created_at 是首次预测，
             # 反而看不出重跑过没有，所以这里用 updated_at。
             # 类型不保证（DB 改了列型就会变字符串）→ 转不动就留 None，别让它抛：
-            # 抛出去是被逐行 try 接住，那一整场连庄家盘一起没了。
+            # 抛出去是被逐行 try 接住，那一整场连市场数据一起没了。
             "at": _fmt_at(r["updated_at"]),
         }
     # 伤停/首发跟 llm 那三个输出不是一回事：它是喂进 prompt 的实时情报，LLM 跑挂了也照样
@@ -335,11 +335,11 @@ def _one_row(r) -> dict:
 def _build_payload() -> dict:
     data = _http_json(_SFC_URL)
     if data.get("success") is False:
-        raise RuntimeError(f"体彩返回错误 {data.get('errorCode')}: {data.get('errorMessage')}")
+        raise RuntimeError(f"赛事返回错误 {data.get('errorCode')}: {data.get('errorMessage')}")
 
     val = data.get("value") or {}
     s = val.get("sfcMatch") or {}
-    # ⚠️ matchList 为空是【合法状态】（本期已停售 / 已开奖 / 未开售），不是错误。
+    # ⚠️ matchList 为空是【合法状态】（本期已停售 / 已赛后 / 未开售），不是错误。
     # 和竞彩页同一个教训：空 ≠ 拉取失败 —— 不能抛错弹红字，也不能拿旧一期冒充。
     matches_raw = s.get("matchList") or []
 
@@ -369,7 +369,7 @@ def _build_payload() -> dict:
             # 为什么编不出来 —— 与竞彩页同一个字段名、同一个来源
             "fixture_match": info.get("fixture_match") if info else None,
             "had": _had(m.get("h"), m.get("d"), m.get("a")),
-            # 庄家盘（Pinnacle 优先）。没预测过 / 赔率没拉到就是 None，
+            # 市场数据（市场 优先）。没预测过 / 赔率没拉到就是 None，
             # 前端显示「–」——「这场预测还没跑」是要让人看见的状态，不是错误。
             "book": rec.get("book"),
             # 接口预测的结果。字段名与 /api/predictions 的 xgb / llm 块一致，
@@ -401,8 +401,8 @@ def _build_payload() -> dict:
 def _archive_best_effort(payload: dict, force: bool = False) -> dict | None:
     """把当前这期落库。**旁路**：任何异常都只记日志后返回 None，绝不影响页面。
 
-    存档为什么要绑在"看一眼"上：上游只给当前期，停售/开奖/翻期之后这 14 场的
-    对阵、赔率、彩果全没了 —— 用户不会为了复盘去跑 CLI，所以打开页面就是唯一的
+    存档为什么要绑在"看一眼"上：上游只给当前期，停售/赛后/翻期之后这 14 场的
+    对阵、赔率、赛果全没了 —— 用户不会为了复盘去跑 CLI，所以打开页面就是唯一的
     存档时机。这也是不装定时器的代价，见 service 模块头的说明。
     """
     issue = str((payload or {}).get("issue") or "").strip()
@@ -416,14 +416,14 @@ def _archive_best_effort(payload: dict, force: bool = False) -> dict | None:
         _archived.update(issue=issue, at=time.time())
         return r
     except Exception as e:
-        logger.warning(f"胜负彩存档失败(不影响页面显示): {type(e).__name__}: {e}")
+        logger.warning(f"多场预测存档失败(不影响页面显示): {type(e).__name__}: {e}")
         return None
 
 
 @router.get("/sfc/matches")
 async def sfc_matches(request: Request, refresh: bool = False):
-    """胜负彩（14 场胜负游戏）实时场次 + 胜平负赔率（去水）。与体彩官网保持一致。"""
-    # refresh=true 会绕过 15s 缓存直接打体彩上游；按 IP 限速，防脚本反复穿透缓存。
+    """多场预测（14 场胜负游戏）实时场次 + 胜平负赔率（归一化）。与赛事官网保持一致。"""
+    # refresh=true 会绕过 15s 缓存直接打赛事上游；按 IP 限速，防脚本反复穿透缓存。
     if refresh and not hit(f"sfc:refresh:ip:{client_ip(request)}", 10, 60):
         raise HTTPException(status_code=429, detail="刷新过于频繁，请稍后再试")
     now = time.time()
@@ -433,10 +433,10 @@ async def sfc_matches(request: Request, refresh: bool = False):
         try:
             payload = await asyncio.to_thread(_build_payload)
         except Exception as e:
-            logger.error(f"胜负彩接口拉取失败: {type(e).__name__}: {e}")
+            logger.error(f"多场预测接口拉取失败: {type(e).__name__}: {e}")
             # 拉不到时退回上一次结果，避免页面直接空白
             if _cache["payload"] is None:
-                raise HTTPException(status_code=502, detail=f"胜负彩接口拉取失败：{e}")
+                raise HTTPException(status_code=502, detail=f"多场预测接口拉取失败：{e}")
             payload = _cache["payload"]
             flags = {"cached": True, "stale": True, "error": f"{type(e).__name__}: {e}"}
         else:
@@ -460,8 +460,8 @@ async def sfc_archive_now(_admin=Depends(require_admin)):
     try:
         payload = await asyncio.to_thread(_build_payload)
     except Exception as e:
-        logger.error(f"胜负彩存档拉取失败: {type(e).__name__}: {e}")
-        raise HTTPException(status_code=502, detail=f"胜负彩接口拉取失败：{e}")
+        logger.error(f"多场预测存档拉取失败: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=502, detail=f"多场预测接口拉取失败：{e}")
 
     _cache.update(at=time.time(), payload=payload)
     r = await asyncio.to_thread(_archive_best_effort, payload, True)
@@ -475,7 +475,7 @@ async def sfc_archive_now(_admin=Depends(require_admin)):
 async def sfc_issues(request: Request, page: int = 1, page_size: int = 20,
                      date: str | None = None,
                      _user=Depends(require_login_or_local)):
-    """归档过的每期胜负彩 + 每期复盘（每个头错几场 / 错在哪）。给「历史」页的分类下拉用。
+    """归档过的每期多场预测 + 每期复盘（每个头错几场 / 错在哪）。给「历史」页的分类下拉用。
 
     顺带存档当前期：能看到历史页的这一刻，当前期的数据还在手上 —— 存档的成本是
     一次 14 行 upsert，比"下期开始这期就没了"便宜太多。拉不到只警告，不影响读历史。
@@ -492,7 +492,7 @@ async def sfc_issues(request: Request, page: int = 1, page_size: int = 20,
             payload = await asyncio.to_thread(_build_payload)
             _cache.update(at=now, payload=payload)
         except Exception as e:
-            logger.warning(f"看胜负彩历史时顺手存档失败(不影响读历史): {type(e).__name__}: {e}")
+            logger.warning(f"看多场预测历史时顺手存档失败(不影响读历史): {type(e).__name__}: {e}")
         else:
             await asyncio.to_thread(_archive_best_effort, payload)
     else:
@@ -532,18 +532,18 @@ def _render_check(d: dict) -> str:
     CALIB = sfc_check_service.CALIB_K
     L = []
     L.append("=" * 68)
-    L.append(f" 胜负彩下注前校验   期 {d.get('issue')}   停售 {d.get('sale_end')}")
+    L.append(f" 多场预测下注前校验   期 {d.get('issue')}   停售 {d.get('sale_end')}")
     L.append("=" * 68)
     m = d.get("metrics") or {}
-    # 🔴 必须印出【用的是哪套盘】: 体彩齐全时用体彩, 不齐则整体回退庄家 Pinnacle。
-    #    两套盘的去水概率不等(devig 是「方法,公司」配对问题), 闷掉来源 = 让读者
+    # 🔴 必须印出【用的是哪套盘】: 赛事齐全时用赛事, 不齐则整体回退庄家 市场。
+    #    两套盘的归一化概率不等(devig 是「方法,公司」配对问题), 闷掉来源 = 让读者
     #    以为所有报告都是同一个口径。
     L.append(f" 赔率覆盖 {m.get('odds_coverage')}/14 [{_ODDS_SRC.get(m.get('odds_src'), '?')}]"
              f"   胆 {m.get('bold_count')} 场   "
-             f"已开奖 {m.get('drawn_count')}/14   抽水 {(m.get('vig') or 0) * 100:.2f}%")
+             f"已赛后 {m.get('drawn_count')}/14   抽水 {(m.get('vig') or 0) * 100:.2f}%")
     if m.get("odds_src") == "pinnacle":
-        L.append(" ⚠️ 体彩本期不齐 -> 已【整体】改用庄家 Pinnacle 去水。"
-                 "不得与体彩口径的期次直接比数。")
+        L.append(" ⚠️ 赛事本期不齐 -> 已【整体】改用庄家 市场 归一化。"
+                 "不得与赛事口径的期次直接比数。")
 
     # [3] 的实测数字随 [3] 那节一起出 —— 这是唯一算钱的地方，别让它飘到报告末尾
     roi_lines = []
@@ -602,30 +602,30 @@ def _render_check(d: dict) -> str:
     L.append("  判不了：这期冷不冷（期级自相关 R^2=0.16%）/ 该选哪 14 场 / 主任为什么选这些比赛。")
     L.append("  下注前：结论记进 tools/bet_journal.py；主推唯一，赛前不中途改标。")
     # 🔴 只有这一行，【不带任何号】：一个逐场吐 3/1/0 的块就是选号建议，
-    #    而 X-2 写的是「本接口只做体检和算钱，不产出选号建议」。出票走独立端点。
-    L.append(f"  复式单测算（只算钱，不给建议）：GET /api/sfc/ticket"
+    #    而 X-2 写的是「本接口只做体检和算钱，不产出选号建议」。生成分析走独立端点。
+    L.append(f"  批量分析测算（只算钱，不给建议）：GET /api/sfc/ticket"
              f"{('?issue=' + str(d['issue'])) if d.get('issue') else ''}")
     return "\n".join(L)
 
 
 def _render_ticket(d: dict) -> str:
-    """复式单测算的可读报告。
+    """批量分析测算的可读报告。
 
     🔴 表头一律 ASCII：中英混排按【字符数】补齐会错位（中文占 2 列但只算 1 个字符），
        中文说明放表头下面的图例行，不放进列头。
     """
     L = []
     L.append("=" * 80)
-    L.append(f" 胜负彩复式单测算   期 {d.get('issue')}   停售 {d.get('sale_end')}")
+    L.append(f" 多场预测批量分析测算   期 {d.get('issue')}   停售 {d.get('sale_end')}")
     L.append("=" * 80)
     L.append(_wrap(d.get("note") or ""))
     L.append(f" T = {_T_LABEL.get(d.get('T_source'), '?')}"
              f" = {d.get('T') or 0:,.0f} 注（单注 2 元）")
-    L.append(f" 去水用盘 = {_ODDS_SRC.get(d.get('odds_src'), '?')}"
+    L.append(f" 归一化用盘 = {_ODDS_SRC.get(d.get('odds_src'), '?')}"
              f"（{d.get('odds_coverage')}/14 场）")
     if d.get("odds_src") == "pinnacle":
-        L.append(_wrap("⚠️ 体彩本期不齐（停售即撤盘，历史期常态），已【整体】改用庄家 "
-                       "Pinnacle 去水。两套盘的去水概率不等，本页数字不得与体彩口径的期次直接比。"))
+        L.append(_wrap("⚠️ 赛事本期不齐（停售即撤盘，历史期常态），已【整体】改用庄家 "
+                       "市场 归一化。两套盘的归一化概率不等，本页数字不得与赛事口径的期次直接比。"))
     for v in (d.get("basis") or {}).values():
         L.append(_wrap("口径：" + v))
     if d.get("odds_missing"):
@@ -646,7 +646,7 @@ def _render_ticket(d: dict) -> str:
                  f"{t['roi_model_lo'] * 100:>8.1f}~{t['roi_model_hi'] * 100:<6.1f}"
                  f"{t['roi_calib_lo'] * 100:>8.1f}~{t['roi_calib_hi'] * 100:<6.1f}")
     L.append(_wrap("列义：budget 预算(元) / notes 注数 / cost 成本(元) / E[hit] 期望命中场数"
-                   " / P(all) 全中概率 / actual 真实彩果命中 / ROI 区间取 a=1.2~1.5",
+                   " / P(all) 全中概率 / actual 真实赛果命中 / ROI 区间取 a=1.2~1.5",
                    indent=6))
     L.append("")
     L.append("  票面（1..14 场；一场写 1 个号=单挑，2 个号=双选，3 个号=全包）：")
@@ -712,7 +712,7 @@ async def sfc_check(request: Request, issue: str | None = None, format: str = "j
 @router.get("/sfc/ticket")
 async def sfc_ticket(request: Request, issue: str | None = None,
                      budget: float | None = None, format: str = "text"):
-    """复式单测算：给定预算，本期买到什么票面、成本多少、期望回报率多少。
+    """批量分析测算：给定预算，本期买到什么票面、成本多少、期望回报率多少。
 
     🔴 为什么是【独立端点】而不是塞进 /sfc/check：X-2 表里的原文是「本接口只做体检和
        算钱，不产出选号建议」，一个逐场吐 3/1/0 的块就是选号建议。分开则两条都成立。
@@ -728,7 +728,7 @@ async def sfc_ticket(request: Request, issue: str | None = None,
     if format == "text":
         from fastapi.responses import PlainTextResponse
         if d.get("error"):
-            return PlainTextResponse(f"复式单测算失败：{d['error']}", status_code=404)
+            return PlainTextResponse(f"批量分析测算失败：{d['error']}", status_code=404)
         return PlainTextResponse(_render_ticket(d))
     if d.get("error"):
         raise HTTPException(status_code=404, detail=d["error"])

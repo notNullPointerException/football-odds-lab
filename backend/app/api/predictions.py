@@ -90,7 +90,7 @@ async def get_predictions(
 ):
     """历史预测列表（登录后可看；本机脚本直连仍放行）。
 
-    🔴 不要求会员：历史是「已开奖的复盘」，属于注册用户的浏览权益；
+    🔴 不要求会员：历史是「已赛后的复盘」，属于注册用户的浏览权益；
     真正付费的是【对未开赛场次跑新预测】。但必须挡掉公网匿名全量抓取 ——
     这里含 llm_deep_report / 伤停 / 首发原文 / 两套盘，等于整份付费分析。
     本机 tools/*.py 走 127.0.0.1 直连，没有 CF/XFF 头，继续免 token。
@@ -200,8 +200,8 @@ def _get_predictions_sync(db, date, category, page, page_size):
                 },
                 # market：预测当时的两种盘，口径不同别混用 ——
                 #   顶层 odds/devig/payback = 市场数据（已移除对外返回），sharp 参考
-                #   jc.*                    = 体彩竞彩盘（水位 ~11.4%），实际下注的价
-                "market": None,  # 已移除对外返回的赔率/庄家/去水字段（合规）
+                #   jc.*                    = 赛事竞彩盘（水位 ~11.4%），参考数据
+                "market": None,  # 已移除对外返回的赔率/庄家/归一化字段（合规）
                 "llm": {
                     "win": d.get("llm_win"),
                     "win_pct": d.get("llm_win_pct"),
