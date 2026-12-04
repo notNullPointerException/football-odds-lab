@@ -20,6 +20,7 @@ import urllib.request
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
 
+from app.core.config import settings
 from app.core.rate_limit import client_ip, hit
 from app.db.session import SessionLocal
 from app.services import jc_match_service
@@ -34,13 +35,23 @@ _CACHE_TTL = 15.0
 _cache: dict = {"at": 0.0, "payload": None}
 
 
+def _opener():
+    """境外部署时走大陆中转；SPORTTERY_PROXY 为空则与原来完全一致（走直连）。"""
+    proxy = (settings.sporttery_proxy or "").strip()
+    if not proxy:
+        return urllib.request.build_opener()
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+    )
+
+
 def _http_json(url: str, timeout: int = 20) -> dict:
     """打赛事 webapi。必须带 UA + Referer，裸请求会被挡。"""
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0",
         "Referer": "https://www.sporttery.cn/",
     })
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _opener().open(req, timeout=timeout) as r:
         return json.loads(r.read().decode())
 
 

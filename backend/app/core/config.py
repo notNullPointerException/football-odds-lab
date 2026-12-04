@@ -1,9 +1,47 @@
+import os
+import subprocess
+from pathlib import Path
 from urllib.parse import quote_plus
 
 from pydantic_settings import BaseSettings
 
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+def _detect_env() -> str:
+    """test / master。
+
+    显式 APP_ENV 优先；否则看当前 git 分支：master → master，其他 → test。
+    香港服务器没有 .git，由 systemd 固定 APP_ENV=master。
+    """
+    forced = os.getenv("APP_ENV", "").strip().lower()
+    if forced in {"test", "master"}:
+        return forced
+    try:
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=_BACKEND_DIR,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+        ).strip()
+    except Exception:
+        branch = ""
+    return "master" if branch == "master" else "test"
+
+
+_APP_ENV = _detect_env()
+_ENV_FILES = tuple(
+    str(path)
+    for path in (_BACKEND_DIR / ".env", _BACKEND_DIR / f".env.{_APP_ENV}")
+    if path.exists()
+)
+
 
 class Settings(BaseSettings):
+    # 当前生效的配置档：test / master
+    app_env: str = _APP_ENV
+
     # 数据库
     db_host: str = "localhost"
     db_port: int = 3306
@@ -19,10 +57,19 @@ class Settings(BaseSettings):
     api_football_key: str = ""
     api_football_base_url: str = ""
 
+    # 体彩 webapi 对海外 IP 返 567（EdgeOne WAF），只有大陆出口能取数。
+    # 部署到香港时填大陆中转，如 http://1.2.3.4:3128；留空 = 直连（本机/大陆机行为不变）。
+    # ⚠️ 只作用于 webapi.sporttery.cn 的请求，别设全局 HTTPS_PROXY ——
+    #    那会把 DeepSeek / API-Football 也绕进大陆，平白增加延迟和故障点。
+    sporttery_proxy: str = ""
+
     # DeepSeek
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com/v1"
     deepseek_model: str = "deepseek-chat"
+
+    # 定时任务总开关：维护/双机并行验证时设 false，避免两套调度同时跑（重复烧 LLM、抢写库）
+    scheduler_enabled: bool = True
 
     # 缓存
     cache_ttl: int = 3600
@@ -48,7 +95,8 @@ class Settings(BaseSettings):
         )
 
     class Config:
-        env_file = ".env"
+        # 先读 .env（公共/兜底），再用 .env.test 或 .env.master 覆盖
+        env_file = _ENV_FILES
         env_file_encoding = "utf-8"
         extra = "ignore"
 
