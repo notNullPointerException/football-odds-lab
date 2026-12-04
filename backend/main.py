@@ -20,7 +20,7 @@ from app.api.jc import router as jc_router
 from app.api.sfc import router as sfc_router
 from app.api.auth import router as auth_router, touch_token, get_user_id_from_token
 from app.api.audit import router as audit_router
-from app.api.cs import router as cs_router
+from app.core.config import settings
 from app.core.rate_limit import client_ip
 from app.services.audit_service import log_action, sanitize_query
 from app.services.scheduler import init_scheduler, shutdown_scheduler
@@ -52,16 +52,20 @@ async def lifespan(app: FastAPI):
         ThreadPoolExecutor(max_workers=_THREAD_WORKERS, thread_name_prefix="worker"))
     logger.info(f"线程池 worker 数 = {_THREAD_WORKERS}（asyncio.to_thread 用）")
 
-    logger.info("正在注册定时任务...")
-    init_scheduler()
+    if settings.scheduler_enabled:
+        logger.info("正在注册定时任务...")
+        init_scheduler()
+    else:
+        logger.info("SCHEDULER_ENABLED=false，跳过定时任务")
 
     try:
         yield
     except BaseException:
         pass
     finally:
-        await shutdown_scheduler()
-        logger.info("定时任务已取消")
+        if settings.scheduler_enabled:
+            await shutdown_scheduler()
+            logger.info("定时任务已取消")
 
 
 app = FastAPI(
@@ -176,7 +180,6 @@ app.include_router(jc_router, prefix="/api", tags=["JC"])
 app.include_router(sfc_router, prefix="/api", tags=["SFC"])
 app.include_router(auth_router, prefix="/api/auth", tags=["Auth"])
 app.include_router(audit_router, prefix="/api", tags=["Audit"])
-app.include_router(cs_router, prefix="/api", tags=["CS"])
 
 
 @app.get("/api/health")

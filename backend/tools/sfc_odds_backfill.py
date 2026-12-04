@@ -50,6 +50,7 @@ sys.path.insert(0, ".")
 
 from sqlalchemy import text  # noqa: E402
 
+from app.core.config import settings  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 from app.services.sfc_archive_service import ensure_tables  # noqa: E402
 
@@ -63,6 +64,16 @@ _CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jc_history_ca
 _FIRST_YEAR, _FIRST_MONTH = 2014, 12
 
 
+def _opener():
+    """境外部署时走大陆中转；SPORTTERY_PROXY 为空则与原来完全一致（走直连）。"""
+    proxy = (settings.sporttery_proxy or "").strip()
+    if not proxy:
+        return urllib.request.build_opener()
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+    )
+
+
 def _http_json(url: str, timeout: int = 25, retries: int = 3) -> dict:
     last = None
     for i in range(retries):
@@ -71,7 +82,7 @@ def _http_json(url: str, timeout: int = 25, retries: int = 3) -> dict:
                 "User-Agent": "Mozilla/5.0",
                 "Referer": "https://www.sporttery.cn/",
             })
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with _opener().open(req, timeout=timeout) as r:
                 return json.loads(r.read().decode())
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
             last = e

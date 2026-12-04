@@ -35,6 +35,7 @@ from decimal import Decimal, InvalidOperation
 from loguru import logger
 from sqlalchemy import text
 
+from app.core.config import settings
 from app.db.session import SessionLocal
 from app.services.sfc_archive_service import _dt, ensure_tables
 
@@ -53,6 +54,16 @@ _DEFAULT_PAGES = 1
 _DEFAULT_PAGE_SIZE = 30
 
 
+def _opener():
+    """境外部署时走大陆中转；SPORTTERY_PROXY 为空则与原来完全一致（走直连）。"""
+    proxy = (settings.sporttery_proxy or "").strip()
+    if not proxy:
+        return urllib.request.build_opener()
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+    )
+
+
 def _http_json(url: str, timeout: int = 25, retries: int = 3) -> dict:
     """带重试的取数。比 app/api/jc.py 那个同名的强 —— 无人值守的任务不能一撞就死。"""
     last = None
@@ -62,7 +73,7 @@ def _http_json(url: str, timeout: int = 25, retries: int = 3) -> dict:
                 "User-Agent": "Mozilla/5.0",
                 "Referer": "https://www.sporttery.cn/",
             })
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with _opener().open(req, timeout=timeout) as r:
                 return json.loads(r.read().decode())
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
             last = e
