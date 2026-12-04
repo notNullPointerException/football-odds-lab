@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes">
+<title>关于与条款 · AI Football</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a3040;
+    --fg:#e6e9ef; --dim:#8b93a5; --dim2:#5d6678;
+    --acc:#4a9eff; --ok:#2ecc71; --bad:#ff5f6d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.7 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+  header{position:sticky;top:0;z-index:20;background:rgba(15,17,21,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:12px 18px;display:flex;align-items:center;gap:12px}
+  header a{color:var(--acc);text-decoration:none;font-weight:600}
+  .wrap{display:flex;max-width:1100px;margin:0 auto;min-height:calc(100vh - 50px)}
+  .side{width:200px;padding:20px 12px;border-right:1px solid var(--line);flex-shrink:0}
+  .side h3{margin:0 0 14px;font-size:14px;color:var(--dim)}
+  .side a{display:block;padding:8px 12px;border-radius:8px;color:var(--fg);text-decoration:none;margin-bottom:4px;font-size:13px}
+  .side a:hover{background:var(--panel2)}
+  .side a.on{background:#1a3a2a;color:#2ecc71}
+  main{flex:1;padding:28px 32px;max-width:720px}
+  main h1{font-size:20px;margin:0 0 8px}
+  main .sub{color:var(--dim);margin-bottom:20px}
+  main h2{font-size:16px;margin:24px 0 10px;border-bottom:1px solid var(--line);padding-bottom:6px}
+  main p,main li{color:var(--fg);margin:8px 0}
+  main ul{padding-left:20px}
+  footer{text-align:center;padding:20px;color:var(--dim2);font-size:12px;border-top:1px solid var(--line)}
+  @media(max-width:700px){
+    .wrap{flex-direction:column}
+    .side{width:100%;border-right:none;border-bottom:1px solid var(--line);padding:12px}
+    .side a{display:inline-block;margin-right:6px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <a href="/">← 返回分析台</a>
+  <span style="color:var(--dim)">关于与条款</span>
+</header>
+<div class="wrap">
+  <aside class="side">
+    <h3>关于与条款</h3>
+    <a href="#about" class="on">关于我们</a>
+    <a href="#contact">联系我们</a>
+    <a href="#privacy">隐私政策</a>
+    <a href="#terms">服务条款</a>
+    <a href="#member">会员服务协议</a>
+    <a href="#api">API 服务条款</a>
+  </aside>
+  <main>
+    <section id="about">
+      <h1>关于我们</h1>
+      <p class="sub">了解本平台在做什么。</p>
+      <h2>平台定位</h2>
+      <p>本平台是一个专注于足球赛事数据分析的研究工具。我们使用机器学习模型（XGBoost、Poisson 分布等）对历史比赛数据进行特征工程和概率建模，为用户提供赛前分析参考。</p>
+      <h2>核心能力</h2>
+      <ul>
+        <li>基于历史赛程、球队状态、伤停等信息的特征工程</li>
+        <li>胜平负概率、进球倾向、比分分布等多维度输出</li>
+        <li>赛后回看与模型表现统计</li>
+      </ul>
+      <p>本平台仅供体育数据分析与模型研究，不提供任何投注建议、彩票销售或博彩服务。</p>
+    </section>
+
+    <section id="contact">
+      <h1>联系我们</h1>
+      <p class="sub">咨询、合作与反馈。</p>
+      <h2>联系方式</h2>
+      <p>如需产品咨询、商务合作，或使用中遇到问题，请通过以下方式联系：</p>
+      <ul>
+        <li>客服入口：登录后点击页面右下角客服按钮，可建立会话留言</li>
+        <li>工作时间：9:00 - 21:00</li>
+      </ul>
+      <p>我们会在工作时间内尽快回复。</p>
+    </section>
+
+    <section id="privacy">
+      <h1>隐私政策</h1>
+      <p class="sub">说明我们如何收集、使用与保护您的个人信息。</p>
+      <h2>1. 引言</h2>
+      <p>欢迎使用本平台。我们致力于保护用户的隐私和个人信息安全。本隐私政策说明我们如何收集、使用、保护以及在何种情况下分享用户信息。</p>
+      <h2>2. 信息收集</h2>
+      <p><b>注册信息</b>：用户注册时需提供用户名和密码。我们不会向第三方披露这些信息，除非得到用户明确许可或根据法律法规要求。</p>
+      <p><b>使用信息</b>：为改善服务，我们可能记录用户的操作日志（访问页面、功能使用、时间等），用于统计分析与安全审计。</p>
+      <p><b>支付信息</b>：如您购买会员服务，支付通过第三方支付平台完成。我们仅记录订单号、服务类型、金额、支付状态等必要信息，不获取或保存您的银行卡号、支付密码等支付凭证。</p>
+      <h2>3. 信息使用</h2>
+      <ul>
+        <li>提供、维护和改进服务</li>
+        <li>处理会员订阅与售后</li>
+        <li>识别和防范异常使用</li>
+        <li>向用户发送服务相关通知</li>
+      </ul>
+      <h2>4. 信息分享</h2>
+      <p>除以下情况外，我们不会与任何第三方分享您的个人信息：根据法律法规要求；保护本平台、其他用户或公众的权利、财产或安全；获得您的同意。</p>
+      <h2>5. 信息安全</h2>
+      <p>我们采用行业标准的安全措施保护用户信息。互联网上没有任何安全措施是完全不可破解的，因此我们无法保证绝对安全。</p>
+      <h2>6. 用户权利</h2>
+      <p>用户可以查看、更正自己的个人信息。如有疑问，请通过客服入口联系我们。</p>
+      <h2>7. 政策更改</h2>
+      <p>本隐私政策可能会不时更新。我们会在本页面公布更改，并更新生效日期。</p>
+    </section>
+
+    <section id="terms">
+      <h1>服务条款</h1>
+      <p class="sub">使用本平台服务前，请阅读并同意以下条款。</p>
+      <h2>1. 接受条款</h2>
+      <p>通过访问和使用本平台服务，您确认已阅读、理解并同意受本服务条款约束。如果您不同意这些条款，请勿使用本平台。</p>
+      <h2>2. 服务说明</h2>
+      <p>本平台提供足球赛事数据分析与模型研究服务。所有分析结果仅供参考，不构成任何投注建议、投资建议或彩票销售服务。</p>
+      <h2>3. 用户责任</h2>
+      <ul>
+        <li>妥善保管账号密码，不得转让或出借</li>
+        <li>不得利用本平台从事任何违法违规活动</li>
+        <li>不得对本平台进行逆向工程、爬取或干扰正常运行</li>
+      </ul>
+      <h2>4. 免责声明</h2>
+      <p>分析结果基于历史数据和模型计算，存在不确定性。用户应自行判断，本平台不对任何因使用分析结果而产生的损失承担责任。</p>
+      <h2>5. 条款修改</h2>
+      <p>我们保留随时修改本条款的权利。修改后的条款将在本页面公布，继续使用即视为接受。</p>
+    </section>
+
+    <section id="member">
+      <h1>会员服务协议</h1>
+      <p class="sub">开通会员服务前，请阅读本协议。</p>
+      <h2>1. 服务内容</h2>
+      <p>会员服务包括但不限于：解锁完整分析功能、查看历史分析记录、使用客服会话等。具体权益以页面展示为准。</p>
+      <h2>2. 订阅与费用</h2>
+      <p>会员服务按周、月、年等周期订阅，费用以页面标价为准。支付成功后由管理员确认开通。</p>
+      <h2>3. 有效期</h2>
+      <p>会员有效期自开通之日起计算。到期后相关功能将受限，续费后可恢复。</p>
+      <h2>4. 退款</h2>
+      <p>因数字服务特性，已开通的会员服务原则上不支持退款。如因平台原因无法提供服务，可联系客服协商处理。</p>
+      <h2>5. 违规处理</h2>
+      <p>如发现账号存在异常使用、共享账号等行为，我们有权暂停或终止服务，且不予退款。</p>
+    </section>
+
+    <section id="api">
+      <h1>API 服务条款</h1>
+      <p class="sub">使用本平台 API 接口的相关约定。</p>
+      <h2>1. 接口使用</h2>
+      <p>本平台 API 仅供已授权的会员或合作方使用。未经授权不得调用、转发或商业化使用接口数据。</p>
+      <h2>2. 调用限制</h2>
+      <p>为保障服务稳定，我们对接口调用频率设有限制。超出限制的请求将被拒绝。</p>
+      <h2>3. 数据用途</h2>
+      <p>通过 API 获取的数据仅供个人研究或已授权的用途，不得用于任何违法违规活动，不得转售或公开分发。</p>
+      <h2>4. 变更与终止</h2>
+      <p>我们保留随时调整、暂停或终止 API 服务的权利，并会提前通知已授权用户。</p>
+    </section>
+  </main>
+</div>
+<footer>本平台仅供体育数据分析与模型研究，不提供任何投注建议或彩票销售服务。</footer>
+<script>
+// 高亮当前锚点
+document.querySelectorAll('.side a').forEach(a => {
+  a.onclick = function() {
+    document.querySelectorAll('.side a').forEach(x => x.classList.remove('on'));
+    this.classList.add('on');
+  };
+});
+if (location.hash) {
+  const el = document.querySelector('.side a[href="' + location.hash + '"]');
+  if (el) { document.querySelectorAll('.side a').forEach(x => x.classList.remove('on')); el.classList.add('on'); }
+}
+</script>
+</body>
+</html>
