@@ -317,6 +317,57 @@
   button.eye .eye-off{display:none}
   button.eye.on .eye-on{display:none}
   button.eye.on .eye-off{display:block}
+
+/* 客服浮动按钮 */
+#cs-btn {
+  position: fixed;
+  right: 20px;
+  bottom: 80px;
+  width: 52px;
+  height: 52px;
+  background: #4a9eff;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(74,158,255,.4);
+  z-index: 9999;
+  transition: transform .2s;
+}
+#cs-btn:hover { transform: scale(1.08); }
+#cs-btn svg { width: 26px; height: 26px; fill: #fff; }
+#cs-modal {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,.5);
+  z-index: 10000;
+  align-items: center;
+  justify-content: center;
+}
+#cs-modal .box {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 24px;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+#cs-modal h3 { margin: 0 0 16px; font-size: 16px; }
+#cs-modal p { color: var(--dim); font-size: 13px; margin: 8px 0; }
+#cs-modal .close {
+  margin-top: 16px;
+  background: var(--acc);
+  border: none;
+  color: #04121f;
+  padding: 8px 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
 </style>
 
 <script>
@@ -2584,6 +2635,57 @@ setInterval(loadTicker, 5 * 60 * 1000);
   0% { transform: translateX(100%); }
   100% { transform: translateX(-100%); }
 }
+
+/* 客服浮动按钮 */
+#cs-btn {
+  position: fixed;
+  right: 20px;
+  bottom: 80px;
+  width: 52px;
+  height: 52px;
+  background: #4a9eff;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(74,158,255,.4);
+  z-index: 9999;
+  transition: transform .2s;
+}
+#cs-btn:hover { transform: scale(1.08); }
+#cs-btn svg { width: 26px; height: 26px; fill: #fff; }
+#cs-modal {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,.5);
+  z-index: 10000;
+  align-items: center;
+  justify-content: center;
+}
+#cs-modal .box {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 24px;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+}
+#cs-modal h3 { margin: 0 0 16px; font-size: 16px; }
+#cs-modal p { color: var(--dim); font-size: 13px; margin: 8px 0; }
+#cs-modal .close {
+  margin-top: 16px;
+  background: var(--acc);
+  border: none;
+  color: #04121f;
+  padding: 8px 24px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
 </style>
 
     <img id="alipay-qr" src="/alipay-qr.png?v=2" alt="支付宝收款码" style="width:220px;height:220px;background:#333;border-radius:8px;">
@@ -3393,6 +3495,28 @@ function showModal(msg, opts = {}) {
 }
 </script>
 
+
+
+<!-- 客服浮动按钮 -->
+<div id="cs-btn" title="联系客服">
+  <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/></svg>
+</div>
+<div id="cs-modal">
+  <div class="box">
+    <h3>联系客服</h3>
+    <p>如有问题请联系管理员</p>
+    <p>工作时间：9:00 - 21:00</p>
+    <button class="close" onclick="document.getElementById('cs-modal').style.display='none'">关闭</button>
+  </div>
+</div>
+<script>
+document.getElementById('cs-btn').onclick = function() {
+  document.getElementById('cs-modal').style.display = 'flex';
+};
+document.getElementById('cs-modal').onclick = function(e) {
+  if (e.target === this) this.style.display = 'none';
+};
+</script>
 
 </body>
 </html>

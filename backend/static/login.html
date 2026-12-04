@@ -594,5 +594,11 @@ document.addEventListener("keydown", e => {
   点击页面播放音乐
 </div>
 
+
+<div id="cs-btn" title="联系客服" style="position:fixed;right:20px;bottom:80px;width:52px;height:52px;background:#4a9eff;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 12px rgba(74,158,255,.4);z-index:9999;">
+  <svg viewBox="0 0 24 24" style="width:26px;height:26px;fill:#fff"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/></svg>
+</div>
+<script>document.getElementById("cs-btn").onclick=function(){alert("如有问题请联系管理员\n工作时间：9:00 - 21:00");};</script>
+
 </body>
 </html>
