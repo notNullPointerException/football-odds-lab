@@ -207,6 +207,12 @@ input:focus { border-color: #4a9eff; }
   /* iOS 聚焦 <16px 的输入框会自动放大页面；按手机规格提到 16px */
   input { font-size: 16px; }
 }
+@media (max-width: 360px) {
+  /* 极窄机型：验证码图原生 160x56，会把输入框挤到放不下「验证码」占位符 */
+  .captcha-row { gap: 8px; }
+  .captcha-row img { height: 50px; width: auto; max-width: 145px; }
+  .captcha-row input { min-width: 0; }
+}
 </style>
 </head>
 <body>
@@ -285,6 +291,12 @@ input:focus { border-color: #4a9eff; }
     </div>
     <button class="btn" id="btn-register">注册</button>
     <p class="msg" id="reg-msg"></p>
+  </div>
+
+  <!-- 放在卡片里：body 是 flex 容器，放 body 末尾会变成第二个 flex item，
+       把手机端卡片挤窄（390px 下 380 -> 290）并偏到左边 -->
+  <div style="margin-top:16px;text-align:center;">
+    <a href="/legal.html" style="color:#8b93a5;font-size:12px;text-decoration:none;">关于与条款</a>
   </div>
 </div>
 
@@ -598,8 +610,6 @@ document.addEventListener("keydown", e => {
 <div id="cs-btn" title="联系客服" style="position:fixed;right:20px;bottom:80px;width:52px;height:52px;background:#4a9eff;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 12px rgba(74,158,255,.4);z-index:9999;">
   <svg viewBox="0 0 24 24" style="width:26px;height:26px;fill:#fff"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/></svg>
 </div>
-<script>document.getElementById("cs-btn").onclick=function(){alert("如有问题请联系管理员\n工作时间：9:00 - 21:00");};</script>
-
-<div style="text-align:center;padding:12px;"><a href="/legal.html" style="color:#8b93a5;font-size:12px;text-decoration:none;">关于与条款</a></div>
+<script>document.getElementById("cs-btn").onclick=function(){alert("如需帮助请联系：contact@zq168ai.com\n登录后可使用站内客服留言");};</script>
 </body>
 </html>

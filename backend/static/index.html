@@ -31,6 +31,8 @@
   }
   nav button:hover{color:var(--fg);background:var(--panel2)}
   nav button.on{background:var(--panel2);color:var(--fg);border-color:var(--line)}
+  nav .navlink{padding:6px 10px;color:var(--dim);text-decoration:none;font-size:13px;border-radius:6px}
+  nav .navlink:hover{color:var(--fg);background:var(--panel2)}
   main{max-width:1180px;margin:0 auto;padding:18px}
   .bar{
     display:flex;align-items:center;gap:10px;flex-wrap:wrap;
@@ -221,6 +223,10 @@
     .hero h2{font-size:17px}
     .hero-cta .go{margin-left:0;width:100%;text-align:center}
   }
+  /* 标题栏的合规小字：桌面跟在标题后面，手机上单独一行、超宽省略（全文在「关于」页） */
+  .hdr-hint{margin-left:12px;font-size:12px}
+  /* 状态栏长短两版：桌面显示完整口径，手机只留「共 N 场 · 更新 HH:MM」 */
+  .m-short{display:none}
   /* ---- 手机端（<=720px）：宽表改成竖向卡片 ----
      这些表在 390px 视口下要 480px 宽，而 .card 是 overflow:hidden ——
      右边「预测 / 模型分析」那一列会被直接裁掉，页面本身又不横向滚动，
@@ -255,6 +261,95 @@
     #tab-sfc .rtable .fx{font-size:17px;line-height:1.4}
     /* iOS 聚焦 <16px 的输入框会自动放大页面，按手机规格提到 16px 避免误触 */
     input[type=number],input[type=date],input[type=text],input[type=password],select{font-size:16px}
+
+    /* ---- 体彩页手机首屏：只留核心三样「下一场截止 / 日期 / 比赛列表」 ----
+       介绍卡是营销文案 + 注册 CTA，手机上没有就少一块；合规全文在「关于」页，
+       标题栏仍保留一行小字。状态栏、截止条、日期按钮全部压成紧凑单行。 */
+    #tab-jc .hero{display:none}
+    #tab-jc .bar{padding:8px 10px;gap:8px;border-radius:8px}
+    #jc-meta{flex:1;min-width:0;font-size:11px;line-height:1.4;
+             white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #jc-meta .m-full{display:none}
+    #jc-meta .m-short{display:inline}
+    #jc-refresh{padding:5px 12px;font-size:12px;flex:0 0 auto}
+    #jc-dl{gap:14px;padding:8px 12px;margin:8px 0 2px}
+    #jc-dl .item{flex:1;min-width:0}
+    #jc-dl .k{font-size:10px}
+    #jc-dl .v{font-size:20px}
+    #jc-dl .sub{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #jc-days{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;
+             margin:8px 0 2px;padding-bottom:2px}
+    #jc-days button{flex:0 0 auto;padding:6px 12px;font-size:12.5px}
+
+    /* ---- 体彩比赛卡片压紧：一场比赛约 200px，首屏能看 2~3 场 ----
+       行标题（编号/联赛/对阵/胜平负/让球）在手机上去掉——内容本身能看懂，
+       三路概率自带「主胜/平/客胜」「让胜/让平/让负」小标题，让球行另有让球线。 */
+    #tab-jc .rtable tr{padding:10px 12px}
+    #tab-jc .rtable td{margin-top:6px}
+    #tab-jc .rtable td[data-label]::before{display:none}
+    #tab-jc .rtable td.mnum{display:inline-block;margin:0 10px 0 0}
+    #tab-jc .rtable td.mnum .fid{display:inline;margin-left:6px}
+    #tab-jc .rtable td:nth-child(2){display:inline-block;margin:0}
+    #tab-jc .rtable .odds{flex-wrap:wrap;gap:6px 10px}
+    #tab-jc .rtable .odd{display:flex;align-items:baseline;gap:3px;
+                         flex:1 1 92px;min-width:92px;white-space:nowrap}
+    #tab-jc .rtable .odd .o-p{font-size:14px}
+    #tab-jc .rtable .odd .o-raw{font-size:10px}
+    #tab-jc .rtable td.cell-act{margin-top:10px}
+    #tab-jc .rtable td.cell-act .act{padding:8px 12px}
+
+    /* ---- 胜负14场手机首屏：与体彩页同口径 ----
+       介绍卡（营销文案 + 注册 CTA）收起；状态条一行只留期号/场次；
+       停售条与比赛卡压紧，桌面端完全不受影响。 */
+    #tab-sfc .hero{display:none}
+    #tab-sfc .bar{padding:8px 10px;gap:8px;border-radius:8px}
+    #sfc-meta{flex:1 1 0;min-width:0;font-size:11px;line-height:1.4;
+              white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #sfc-meta .m-full{display:none}
+    #sfc-meta .m-short{display:inline}
+    #sfc-run,#sfc-refresh{padding:5px 10px;font-size:12px;flex:0 0 auto}
+    #sfc-dl{padding:8px 12px;margin:8px 0 2px}
+    #sfc-dl .k{font-size:10px}
+    #sfc-dl .v{font-size:20px}
+    #sfc-dl .sub{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+    /* 卡片压紧：编号+联赛同一行，去掉每格的行标题；三路概率压成一行。
+       只作用于真实比赛行（tr[data-fid]），不碰就地展开的完整预测行。 */
+    #tab-sfc .rtable tbody tr[data-fid]{padding:10px 12px}
+    #tab-sfc .rtable tbody tr[data-fid] td{margin-top:6px}
+    #tab-sfc .rtable tbody tr[data-fid] td[data-label]::before{display:none}
+    #tab-sfc .rtable tbody tr[data-fid] td.mnum{font-size:18px;line-height:1.3;
+                                               display:inline-block;margin:0 8px 0 0}
+    #tab-sfc .rtable tbody tr[data-fid] td.mnum a.jump{font-size:18px}
+    #tab-sfc .rtable tbody tr[data-fid] td.mnum .fid{display:inline;margin-left:6px}
+    #tab-sfc .rtable tbody tr[data-fid] td:nth-child(2){display:inline-block;margin:0}
+    #tab-sfc .rtable tbody tr[data-fid] .fx{font-size:16px;line-height:1.35}
+    #tab-sfc .rtable tbody tr[data-fid] td:nth-child(3) .hint{font-size:11px}
+    #tab-sfc .rtable tbody tr[data-fid] .odds{flex-wrap:wrap;gap:6px 10px}
+    #tab-sfc .rtable tbody tr[data-fid] .odd{display:flex;align-items:baseline;gap:3px;
+                                            flex:1 1 92px;min-width:92px;white-space:nowrap}
+    #tab-sfc .rtable tbody tr[data-fid] .odd .o-p{font-size:14px}
+    #tab-sfc .rtable tbody tr[data-fid] .odd .o-raw{font-size:10px}
+    #tab-sfc .rtable tbody tr[data-fid] .odds.book .odd .o-p{font-size:12px}
+    #tab-sfc .rtable tbody tr[data-fid] .bk{margin-bottom:2px}
+    #tab-sfc .rtable tbody tr[data-fid] .edge{margin-top:2px}
+    #tab-sfc .rtable tbody tr[data-fid] td.pd-cell{margin-top:8px}
+    #tab-sfc .rtable tbody tr[data-fid] td.pd-cell:empty{display:none}
+    /* 完全没市场数据的「–」在手机上只是噪声，整格收起；有盘但没开胜平负的仍显示 */
+    #tab-sfc .rtable tbody tr[data-fid] td.bk-cell{display:none}
+    /* 编不出 fixture_id 的场次，分析格只有一个「–」，首行已标明，整格收起 */
+    #tab-sfc .rtable tbody tr[data-fid] td.pd-none{display:none}
+
+    /* ---- 历史预测筛选条：手机上 6 个控件按 flex 换行会「标签和控件分居两行」 ----
+       4 列网格：批次日/分类一行，每页/按钮一行；桌面布局不变。 */
+    #tab-history .bar{display:grid;grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr);
+                      gap:8px;padding:10px;border-radius:8px}
+    #tab-history .bar label{font-size:12px;text-align:center}
+    #tab-history .bar input,#tab-history .bar select{width:100%;min-width:0}
+    #tab-history #h-size{grid-column:2}
+    #tab-history #h-search{grid-column:3;padding:7px 10px}
+    #tab-history #h-reset{grid-column:4;justify-self:start;padding:7px 14px}
+    #tab-history #h-total{grid-column:1/-1;font-size:12px;line-height:1.4}
   }
   @media(max-width:480px){
     /* 手机上导航会折成 2~3 行；再 sticky 就等于永久占掉 1/4 屏幕，改成随页面滚走 */
@@ -262,7 +357,15 @@
     h1{font-size:14px}
     nav{gap:2px}
     nav button{padding:6px 8px;font-size:12.5px}
+    nav .navlink{padding:6px 8px;font-size:12.5px}
     main{padding:14px}
+    /* 合规小字单独一行，11px 刚好放得下；更窄机型省略，全文见「关于」页 */
+    .hdr-hint{width:100%;margin-left:0;font-size:11px;
+              white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  }
+  @media(max-width:360px){
+    /* 320px 下 5 个导航项会把「关于」挤到第二行，各自收紧 4px 正好一行放下 */
+    nav button,nav .navlink{padding:6px 6px}
   }
   /* 隧道/网关瞬断时的兜底页：盖住整页，探测 /api/health，恢复后自动刷新 */
   #tunnel-fallback{
@@ -382,14 +485,14 @@
     const icon = document.getElementById("btn-user-icon");
     if (icon) {
       icon.onclick = () => {
-        location.href = "/login.html?v=11";
+        location.href = "/login.html?v=12";
       };
     }
     // 个人中心里的登录按钮也跳独立页
     const ucLogin = document.getElementById("uc-to-login");
-    if (ucLogin) ucLogin.onclick = () => location.href = "/login.html?v=11";
+    if (ucLogin) ucLogin.onclick = () => location.href = "/login.html?v=12";
     const ucReg = document.getElementById("uc-to-register");
-    if (ucReg) ucReg.onclick = () => location.href = "/login.html?v=11#register";
+    if (ucReg) ucReg.onclick = () => location.href = "/login.html?v=12#register";
   });
 })();
 </script>
@@ -398,7 +501,7 @@
 <script>
 // 会话失效检查：页面加载时 + 接口 401 时跳转登录页
 (function(){
-  const LOGIN = "/login.html?v=11";
+  const LOGIN = "/login.html?v=12";
   async function checkSession() {
     const token = localStorage.getItem("token");
     if (!token) return false;
@@ -454,13 +557,8 @@
 
 </head>
 <body>
-<div id="disclaimer-bar" style="background:#1a1d24;border-bottom:1px solid #2a3040;padding:8px 16px;font-size:12px;color:#8b93a5;text-align:center;">
-  本站仅提供体育赛事数据分析与模型研究服务，不涉及任何彩票销售、投注建议或博彩活动。分析结果仅供参考，不构成投资或投注依据。
-</div>
-
-
 <header>
-  <h1>AI Football · 分析台</h1><span class="hint" style="margin-left:12px;font-size:12px">仅供体育数据分析与模型研究，不提供任何投注建议、彩票销售或博彩服务</span>
+  <h1>AI Football · 分析台</h1><span class="hint hdr-hint">仅供体育数据分析与模型研究，不提供任何投注建议、彩票销售或博彩服务</span>
   <nav>
     <button data-tab="jc" class="on">赛事分析</button>
     <button data-tab="sfc">多场预测</button>
@@ -468,7 +566,7 @@
     <button data-tab="history">历史预测</button>
     <!-- admin button added dynamically for admin role -->
     <button id="btn-user-center">个人中心</button>
-    <a href="/legal.html" style="padding:6px 10px;color:var(--dim);text-decoration:none;font-size:13px;border-radius:6px;">关于</a>
+    <a class="navlink" href="/legal.html">关于</a>
   </nav>
   <span class="hint" id="net" style="display:none"></span>
   <div id="user-icon-area" style="margin-left:12px;position:relative;">
@@ -487,11 +585,11 @@
   <section id="tab-jc">
     <div class="hero">
       <div class="hero-k">JC Matchday Desk</div>
-      <h2>单场竞彩：独立建模、双轨定价、赛后归因</h2>
       <p class="lead">按开赛时间与联赛排列近期赛事，每场分别给出胜平负、净胜球与进球数倾向概率。模型基于历史数据与特征工程给出分析结果，赛前锁定，赛后可回看。</p>
+      <p class="hint" style="margin:12px 0 0;line-height:1.7">本站仅提供体育赛事数据分析与模型研究服务，不涉及任何彩票销售、投注建议或博彩活动。分析结果仅供参考，不构成投资或投注依据。</p>
       <div class="hero-cta" data-hero-cta>
         <span class="txt" data-hero-cta-text>游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。</span>
-        <a class="go" data-hero-cta-link href="/login.html?v=11#register">注册 / 开通会员</a>
+        <a class="go" data-hero-cta-link href="/login.html?v=12#register">注册 / 开通会员</a>
       </div>
     </div>
     <div class="bar">
@@ -512,7 +610,7 @@
       <p class="lead">同一批次多场比赛用统一特征口径逐场给出胜平负概率。模型分析结果在赛前锁定存档，赛后可按模型表现回看。</p>
       <div class="hero-cta" data-hero-cta>
         <span class="txt" data-hero-cta-text>游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。</span>
-        <a class="go" data-hero-cta-link href="/login.html?v=11#register">注册 / 开通会员</a>
+        <a class="go" data-hero-cta-link href="/login.html?v=12#register">注册 / 开通会员</a>
       </div>
     </div>
     <div class="bar">
@@ -542,7 +640,7 @@
       <p class="lead">球队近 5 / 10 场攻防、主客场分化、排名差，与伤停、首发等信息一起进入特征工程；XGBoost 出胜平负与进球倾向，双泊松出比分分布，大模型补阵容与战意分析。三层结果并列展示。</p>
       <div class="hero-cta" data-hero-cta>
         <span class="txt" data-hero-cta-text>游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。</span>
-        <a class="go" data-hero-cta-link href="/login.html?v=11#register">注册 / 开通会员</a>
+        <a class="go" data-hero-cta-link href="/login.html?v=12#register">注册 / 开通会员</a>
       </div>
     </div>
     <div class="bar">
@@ -1177,10 +1275,14 @@ async function loadJc(force) {
 
     const stale = d.stale ? " · ⚠ 赛事接口异常，显示上次缓存" :
                   d.cached ? " · 缓存" : "";
+    // 手机那行只留「共 N 场 · 更新 HH:MM」，完整口径给桌面（见 .m-full/.m-short）
+    const upd = d.last_update ? (String(d.last_update).slice(11, 16) || String(d.last_update)) : "–";
+    const shortStale = (d.stale || d.cached) ? " · 缓存" : "";
     meta.innerHTML =
-      `赛事列表 · 共 <b class="num">${d.total_count}</b> 场 / ${d.days.length} 个比赛日` +
+      `<span class="m-full">赛事列表 · 共 <b class="num">${d.total_count}</b> 场 / ${d.days.length} 个比赛日` +
       ` · 官方更新 ${esc(d.last_update || "–")}${stale}` +
-      ` · 本页 ${res.ms}ms`;
+      ` · 本页 ${res.ms}ms</span>` +
+      `<span class="m-short">共 <b class="num">${d.total_count}</b> 场 · 更新 ${esc(upd)}${shortStale}</span>`;
 
     renderJcDays();
     renderJcMatches();
@@ -1486,12 +1588,16 @@ async function loadSfc(force) {
 
     const stale = d.stale ? " · ⚠ 赛事接口异常，显示上次缓存" :
                   d.cached ? " · 缓存" : "";
+    // 手机那行只留「第 N 期 · 共 M 场」，停售时间由下面红色截止条承担
+    const shortStale = (d.stale || d.cached) ? " · 缓存" : "";
     meta.innerHTML =
-      `多场预测 第 <b class="num">${esc(d.issue || "–")}</b> 期 · ` +
+      `<span class="m-full">多场预测 第 <b class="num">${esc(d.issue || "–")}</b> 期 · ` +
       `共 <b class="num">${d.total_count}</b> 场` +
       (d.sale_end ? ` · 停售 ${fmtDate(d.sale_end)}` : "") +
       (d.draw_time ? ` · 开奖 ${fmtDate(d.draw_time)}` : "") +
-      `${stale} · 本页 ${res.ms}ms`;
+      `${stale} · 本页 ${res.ms}ms</span>` +
+      `<span class="m-short">第 <b class="num">${esc(d.issue || "–")}</b> 期 · ` +
+      `<b class="num">${d.total_count}</b> 场${shortStale}</span>`;
 
     renderSfc();
   } catch (e) {
@@ -1622,8 +1728,8 @@ function renderSfcBody() {
       </td>
       <td data-label="模型胜平负">${oddsCells(m.had, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]])}
           ${edgeLine(m.had, m.book)}</td>
-      <td data-label="数据对照">${bookCell(m.book)}</td>
-      <td class="pd-cell" data-label="模型分析"${canFull ? ` data-full-cell="1"` : ""}>${pdCell}</td>
+      <td data-label="数据对照"${m.book ? "" : ' class="bk-cell"'}>${bookCell(m.book)}</td>
+      <td class="pd-cell${m.fixture_id ? "" : " pd-none"}" data-label="模型分析"${canFull ? ` data-full-cell="1"` : ""}>${pdCell}</td>
     </tr>`;
   }).join("");
 
@@ -1747,7 +1853,7 @@ $("#sfc-archive").onclick = async () => {
 async function runOneSfcPredict(fid) {
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=11";
+    location.href = "/login.html?v=12";
     return false;
   }
   const at = "跑于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
@@ -1807,7 +1913,7 @@ async function runSfcPredict() {
   // 未登录提示，不跳转
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=11";
+    location.href = "/login.html?v=12";
     return;
   }
   // 先弹窗提示
@@ -2031,7 +2137,7 @@ async function loadHistory(page) {
     // 401=没登录（历史现在要求登录，免费注册即可看）；403=没会员（如后续收紧）
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看预测记录<br>
-        <a href="/login.html?v=11">去登录</a> · <a href="/login.html?v=11#register">免费注册</a></div>`;
+        <a href="/login.html?v=12">去登录</a> · <a href="/login.html?v=12#register">免费注册</a></div>`;
     } else if (e.status === 403) {
       out.innerHTML = `<div class="empty">开通会员后可查看预测记录<br>
         <a href="/center.html">去个人中心开通</a></div>`;
@@ -2105,7 +2211,7 @@ async function loadSfcHistory(seq) {
     if (seq !== historySeq) return;
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看多场预测复盘<br>
-        <a href="/login.html?v=11">去登录</a> · <a href="/login.html?v=11#register">免费注册</a></div>`;
+        <a href="/login.html?v=12">去登录</a> · <a href="/login.html?v=12#register">免费注册</a></div>`;
     } else {
       out.innerHTML = `<div class="err">加载失败\n${esc(e.message)}</div>`;
     }
@@ -2418,7 +2524,7 @@ window.checkAuth = async function checkAuth() {
   return null;
 }
 function requireLogin() {
-  location.href = "/login.html?v=11";
+  location.href = "/login.html?v=12";
   return false;
 }
 /* kind: "expired" = 开过会员但已到期，需续费；"open" = 从未开通；空 = 通用支付框 */
@@ -2533,15 +2639,15 @@ document.getElementById("btn-close-login").onclick = () => {
   document.getElementById("login-modal").style.display = "none";
 };
 document.getElementById("btn-login").onclick = () => {
-  location.href = "/login.html?v=11";
+  location.href = "/login.html?v=12";
 };
 // login-page 那套没有配套的登录逻辑（登录要验证码），登录按钮统一指到 /login.html。
 // 注意：#login-page 的 DOM 在这段脚本之后才解析，必须用事件委托，不能直接 getElementById
 document.addEventListener("click", ev => {
-  if (ev.target.closest("#btn-do-login")) location.href = "/login.html?v=11";
+  if (ev.target.closest("#btn-do-login")) location.href = "/login.html?v=12";
 });
 document.getElementById("btn-register").onclick = () => {
-  location.href = "/login.html?v=11#register";
+  location.href = "/login.html?v=12#register";
 };
 
 // 拦截需要登录的按钮
@@ -2923,7 +3029,7 @@ async function refreshUserIcon() {
       if (a) { a.textContent = "开通会员"; a.href = "/center.html"; }
       if (txt) txt.textContent = "已登录；开通会员后即可运行完整预测、保存赛前快照并查看赛后复盘。";
     } else {
-      if (a) { a.textContent = "注册 / 开通会员"; a.href = "/login.html?v=11#register"; }
+      if (a) { a.textContent = "注册 / 开通会员"; a.href = "/login.html?v=12#register"; }
       if (txt) txt.textContent = "游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。";
     }
   });
@@ -2946,7 +3052,7 @@ document.getElementById("dd-center")?.addEventListener("click", () => {
 });
 document.getElementById("dd-logout")?.addEventListener("click", () => {
   localStorage.removeItem("token");
-  location.href = "/login.html?v=11";
+  location.href = "/login.html?v=12";
 });
 
 // 确保个人中心按钮可点
@@ -3137,7 +3243,7 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
   if(logout){
     logout.onclick = function(){
       localStorage.removeItem("token");
-      location.href = "/login.html?v=11";
+      location.href = "/login.html?v=12";
     };
   }
 })();
@@ -3159,7 +3265,7 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
       try {
         if(token) await fetch("/api/auth/logout", {method:"POST", headers:{Authorization:"Bearer "+token}});
       } catch(e) {}
-      location.href = "/login.html?v=11";
+      location.href = "/login.html?v=12";
     };
   }
   // 手机端：退出按钮跟「个人中心」同一行、放它右边；PC 端留在原来的 user-icon-area。
@@ -3236,7 +3342,7 @@ document.addEventListener("click", async function(e) {
   btn.dataset.busy = "1";
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=11";
+    location.href = "/login.html?v=12";
     return;
   }
   // 检查会员状态
@@ -3543,7 +3649,7 @@ function showModal(msg, opts = {}) {
 
   btn.onclick = async function() {
     const token = localStorage.getItem("token");
-    if (!token) { location.href = "/login.html"; return; }
+    if (!token) { location.href = "/login.html?v=12"; return; }
     modal.style.display = "flex";
     const r = await fetch("/api/cs/session", {
       method: "POST",

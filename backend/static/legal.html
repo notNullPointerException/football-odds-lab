@@ -22,11 +22,15 @@
   .side a:hover{background:var(--panel2)}
   .side a.on{background:#1a3a2a;color:#2ecc71}
   main{flex:1;padding:28px 32px;max-width:720px}
+  main section{scroll-margin-top:64px}   /* sticky header 不遮住锚点标题 */
+  main section+section{margin-top:34px;padding-top:26px;border-top:1px solid var(--line)}
   main h1{font-size:20px;margin:0 0 8px}
   main .sub{color:var(--dim);margin-bottom:20px}
   main h2{font-size:16px;margin:24px 0 10px;border-bottom:1px solid var(--line);padding-bottom:6px}
   main p,main li{color:var(--fg);margin:8px 0}
   main ul{padding-left:20px}
+  main a{color:var(--acc);text-decoration:none}
+  main a:hover{text-decoration:underline}
   footer{text-align:center;padding:20px;color:var(--dim2);font-size:12px;border-top:1px solid var(--line)}
   @media(max-width:700px){
     .wrap{flex-direction:column}
@@ -48,7 +52,6 @@
     <a href="#privacy">隐私政策</a>
     <a href="#terms">服务条款</a>
     <a href="#member">会员服务协议</a>
-    <a href="#api">API 服务条款</a>
   </aside>
   <main>
     <section id="about">
@@ -71,21 +74,21 @@
       <h2>联系方式</h2>
       <p>如需产品咨询、商务合作，或使用中遇到问题，请通过以下方式联系：</p>
       <ul>
-        <li>客服入口：登录后点击页面右下角客服按钮，可建立会话留言</li>
-        <li>工作时间：9:00 - 21:00</li>
+        <li>邮箱：<a href="mailto:contact@zq168ai.com">contact@zq168ai.com</a></li>
+        <li>客服入口：登录后在分析台页面右下角点击客服按钮，可建立会话留言</li>
       </ul>
-      <p>我们会在工作时间内尽快回复。</p>
+      <p>客服为留言制，我们会尽快回复。</p>
     </section>
 
     <section id="privacy">
       <h1>隐私政策</h1>
-      <p class="sub">说明我们如何收集、使用与保护您的个人信息。</p>
+      <p class="sub">说明我们如何收集、使用与保护您的个人信息。最后更新：2026-12-04</p>
       <h2>1. 引言</h2>
       <p>欢迎使用本平台。我们致力于保护用户的隐私和个人信息安全。本隐私政策说明我们如何收集、使用、保护以及在何种情况下分享用户信息。</p>
       <h2>2. 信息收集</h2>
       <p><b>注册信息</b>：用户注册时需提供用户名和密码。我们不会向第三方披露这些信息，除非得到用户明确许可或根据法律法规要求。</p>
       <p><b>使用信息</b>：为改善服务，我们可能记录用户的操作日志（访问页面、功能使用、时间等），用于统计分析与安全审计。</p>
-      <p><b>支付信息</b>：如您购买会员服务，支付通过第三方支付平台完成。我们仅记录订单号、服务类型、金额、支付状态等必要信息，不获取或保存您的银行卡号、支付密码等支付凭证。</p>
+      <p><b>支付信息</b>：如您购买会员服务，支付通过第三方支付平台完成。我们仅记录服务类型、金额、开通时间等必要信息，不获取或保存您的银行卡号、支付密码等支付凭证。</p>
       <h2>3. 信息使用</h2>
       <ul>
         <li>提供、维护和改进服务</li>
@@ -98,14 +101,14 @@
       <h2>5. 信息安全</h2>
       <p>我们采用行业标准的安全措施保护用户信息。互联网上没有任何安全措施是完全不可破解的，因此我们无法保证绝对安全。</p>
       <h2>6. 用户权利</h2>
-      <p>用户可以查看、更正自己的个人信息。如有疑问，请通过客服入口联系我们。</p>
+      <p>如需查询或更正账号信息，请通过客服入口联系我们协助处理。</p>
       <h2>7. 政策更改</h2>
       <p>本隐私政策可能会不时更新。我们会在本页面公布更改，并更新生效日期。</p>
     </section>
 
     <section id="terms">
       <h1>服务条款</h1>
-      <p class="sub">使用本平台服务前，请阅读并同意以下条款。</p>
+      <p class="sub">使用本平台服务前，请阅读并同意以下条款。最后更新：2026-12-04</p>
       <h2>1. 接受条款</h2>
       <p>通过访问和使用本平台服务，您确认已阅读、理解并同意受本服务条款约束。如果您不同意这些条款，请勿使用本平台。</p>
       <h2>2. 服务说明</h2>
@@ -124,11 +127,11 @@
 
     <section id="member">
       <h1>会员服务协议</h1>
-      <p class="sub">开通会员服务前，请阅读本协议。</p>
+      <p class="sub">开通会员服务前，请阅读本协议。最后更新：2026-12-04</p>
       <h2>1. 服务内容</h2>
-      <p>会员服务包括但不限于：解锁完整分析功能、查看历史分析记录、使用客服会话等。具体权益以页面展示为准。</p>
+      <p>会员服务包括但不限于：解锁完整分析功能、查看历史分析记录等。具体权益以页面展示为准。</p>
       <h2>2. 订阅与费用</h2>
-      <p>会员服务按周、月、年等周期订阅，费用以页面标价为准。支付成功后由管理员确认开通。</p>
+      <p>会员服务按周、月、季、年等周期订阅，费用以页面标价为准。支付成功后由管理员确认开通。</p>
       <h2>3. 有效期</h2>
       <p>会员有效期自开通之日起计算。到期后相关功能将受限，续费后可恢复。</p>
       <h2>4. 退款</h2>
@@ -137,18 +140,6 @@
       <p>如发现账号存在异常使用、共享账号等行为，我们有权暂停或终止服务，且不予退款。</p>
     </section>
 
-    <section id="api">
-      <h1>API 服务条款</h1>
-      <p class="sub">使用本平台 API 接口的相关约定。</p>
-      <h2>1. 接口使用</h2>
-      <p>本平台 API 仅供已授权的会员或合作方使用。未经授权不得调用、转发或商业化使用接口数据。</p>
-      <h2>2. 调用限制</h2>
-      <p>为保障服务稳定，我们对接口调用频率设有限制。超出限制的请求将被拒绝。</p>
-      <h2>3. 数据用途</h2>
-      <p>通过 API 获取的数据仅供个人研究或已授权的用途，不得用于任何违法违规活动，不得转售或公开分发。</p>
-      <h2>4. 变更与终止</h2>
-      <p>我们保留随时调整、暂停或终止 API 服务的权利，并会提前通知已授权用户。</p>
-    </section>
   </main>
 </div>
 <footer>本平台仅供体育数据分析与模型研究，不提供任何投注建议或彩票销售服务。</footer>

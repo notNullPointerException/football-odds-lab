@@ -9,7 +9,9 @@ class Fixture(Base):
     __tablename__ = "fixtures"
 
     id = Column(Integer, primary_key=True, autoincrement=False, comment="比赛 ID (来自 API)")
-    date = Column(DateTime, nullable=True, comment="比赛日期时间 (UTC)")
+    # index=True：jc_match_service 逐场按时间窗查候选，没有索引会全表扫描 14 万行
+    # （实测 2026-12-04：41 场共 4.27s；加索引后 102ms/次 -> 0.2ms/次）
+    date = Column(DateTime, nullable=True, index=True, comment="比赛日期时间 (UTC)")
     timestamp = Column(Integer, nullable=True, comment="比赛时间戳")
     timezone = Column(String(50), nullable=True, comment="时区")
     referee = Column(String(255), nullable=True, comment="裁判")
