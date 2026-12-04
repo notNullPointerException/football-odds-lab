@@ -3501,21 +3501,76 @@ function showModal(msg, opts = {}) {
 <div id="cs-btn" title="联系客服">
   <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/></svg>
 </div>
-<div id="cs-modal">
-  <div class="box">
-    <h3>联系客服</h3>
-    <p>如有问题请联系管理员</p>
-    <p>工作时间：9:00 - 21:00</p>
-    <button class="close" onclick="document.getElementById('cs-modal').style.display='none'">关闭</button>
+<div id="cs-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10000;align-items:center;justify-content:center;">
+  <div style="background:var(--panel);border:1px solid var(--line);border-radius:12px;width:380px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;height:480px;">
+    <div style="padding:14px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;">
+      <b>客服会话</b>
+      <span onclick="document.getElementById('cs-modal').style.display='none'" style="cursor:pointer;color:var(--dim);">✕</span>
+    </div>
+    <div id="cs-msgs" style="flex:1;overflow-y:auto;padding:12px;font-size:13px;"></div>
+    <div style="padding:10px;border-top:1px solid var(--line);display:flex;gap:8px;">
+      <input id="cs-input" type="text" placeholder="输入消息..." style="flex:1;background:var(--bg);border:1px solid var(--line);color:var(--fg);padding:8px;border-radius:6px;">
+      <button id="cs-send" class="act" style="padding:8px 14px;">发送</button>
+    </div>
   </div>
 </div>
 <script>
-document.getElementById('cs-btn').onclick = function() {
-  document.getElementById('cs-modal').style.display = 'flex';
-};
-document.getElementById('cs-modal').onclick = function(e) {
-  if (e.target === this) this.style.display = 'none';
-};
+(function() {
+  let csSessionId = null;
+  const btn = document.getElementById("cs-btn");
+  const modal = document.getElementById("cs-modal");
+  const msgsEl = document.getElementById("cs-msgs");
+  const input = document.getElementById("cs-input");
+  const sendBtn = document.getElementById("cs-send");
+
+  async function loadMsgs() {
+    if (!csSessionId) return;
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    const r = await fetch("/api/cs/messages?session_id=" + csSessionId, {
+      headers: { Authorization: "Bearer " + token }
+    });
+    if (!r.ok) return;
+    const list = await r.json();
+    msgsEl.innerHTML = list.map(m =>
+      `<div style="margin:6px 0;text-align:${m.sender==="user"?"right":"left"}">
+        <span style="display:inline-block;background:${m.sender==="user"?"#4a9eff":"#2a3040"};color:#fff;padding:6px 10px;border-radius:8px;max-width:80%">${m.content}</span>
+      </div>`
+    ).join("");
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+  }
+
+  btn.onclick = async function() {
+    const token = localStorage.getItem("token");
+    if (!token) { location.href = "/login.html"; return; }
+    modal.style.display = "flex";
+    const r = await fetch("/api/cs/session", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token }
+    });
+    if (r.ok) {
+      const d = await r.json();
+      csSessionId = d.session_id;
+      loadMsgs();
+    }
+  };
+
+  sendBtn.onclick = async function() {
+    const text = input.value.trim();
+    if (!text || !csSessionId) return;
+    const token = localStorage.getItem("token");
+    const r = await fetch("/api/cs/message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({ content: text, session_id: csSessionId })
+    });
+    if (r.ok) {
+      input.value = "";
+      loadMsgs();
+    }
+  };
+  input.onkeydown = function(e) { if (e.key === "Enter") sendBtn.click(); };
+})();
 </script>
 
 </body>

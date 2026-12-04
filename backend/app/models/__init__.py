@@ -5,3 +5,5 @@ from app.models.standing import Standing
 from app.models.fixture import Fixture, FixtureEvent, FixtureLineup, FixtureStatistic, FixturePlayerStat
 
 from app.models.menu import Menu, role_menus
+
+from app.models.cs_session import CsSession, CsMessage
