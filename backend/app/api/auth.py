@@ -17,6 +17,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.models.recharge_log import RechargeLog
 from app.core.redis_client import get_redis
+from app.core.presence import mark_online
 from app.core.rate_limit import hit, client_ip
 from app.services.audit_service import log_action
 
@@ -273,6 +274,7 @@ def get_current_user(
     # 这里不再重复 touch，避免每个已登录请求多打一次 Redis。
     # ⚠️ 这里【不判会员到期】：到期只是失去预测权限，登录/浏览照常。
     # 会员门槛放在 require_member 里，只挡付费功能。
+    mark_online(user.id)   # 客服在线状态（内部 20 秒节流）
     return user
 
 
@@ -390,7 +392,11 @@ def get_captcha(request: Request):
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return Response(content=buf.getvalue(), media_type="image/png",
-                    headers={"X-Captcha-Id": cid, "Access-Control-Expose-Headers": "X-Captcha-Id"})
+                    headers={"X-Captcha-Id": cid,
+                             "Access-Control-Expose-Headers": "X-Captcha-Id",
+                             # 验证码是一次性的，一秒钟都不能缓存：
+                             # 缓存命中 = 图/键对不上，提交必报「验证码错误」
+                             "Cache-Control": "no-store, max-age=0"})
 
 
 # 内存验证码兜底（Redis 不可用时）
@@ -597,6 +603,10 @@ class ResetPasswordIn(BaseModel):
     password: str = Field(default="", max_length=64)
 
 
+class RoleIn(BaseModel):
+    role: str = Field(pattern="^(admin|user)$")
+
+
 @router.post("/admin/users/{user_id}/reset-password")
 def admin_reset_password(
     user_id: int,
@@ -625,6 +635,47 @@ def admin_reset_password(
     db.commit()
     revoke_user_tokens(user.id)
     return {"id": user.id, "username": user.username, "password": pwd}
+
+
+@router.post("/admin/users/{user_id}/role")
+def admin_set_user_role(
+    user_id: int,
+    body: RoleIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """设置 / 取消管理员。
+
+    - 所有 role=admin 的账号与内置 admin 拥有同样的后台权限；
+    - 但只有内置 admin 账号（username == "admin"）能改别人的角色；
+    - 内置 admin 自己的角色永远不允许改，避免把自己锁死。
+    """
+    if admin.username != "admin":
+        raise HTTPException(403, "只有内置 admin 账号可以设置管理员")
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(404, "用户不存在")
+    if user.username == "admin":
+        raise HTTPException(400, "内置 admin 账号的角色不允许修改")
+    if user.role == body.role:
+        return {"id": user.id, "username": user.username,
+                "role": user.role, "changed": False}
+    user.role = body.role
+    db.commit()
+    if body.role != "admin":
+        # 取消管理员后立刻踢下线，避免旧会话继续带着后台页面操作
+        revoke_user_tokens(user.id)
+    log_action(
+        user_id=admin.id, username=admin.username, action_type="admin",
+        action=("设为管理员" if body.role == "admin" else "取消管理员")
+               + f"：{user.username}",
+        method="POST", path=f"/api/auth/admin/users/{user.id}/role",
+        status_code=200, ip=client_ip(request),
+        ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
+    )
+    return {"id": user.id, "username": user.username,
+            "role": user.role, "changed": True}
 
 
 @router.get("/check-username")

@@ -20,6 +20,7 @@ from app.api.jc import router as jc_router
 from app.api.sfc import router as sfc_router
 from app.api.auth import router as auth_router, touch_token, get_user_id_from_token
 from app.api.audit import router as audit_router
+from app.api.cs import router as cs_router
 from app.core.config import settings
 from app.core.rate_limit import client_ip
 from app.services.audit_service import log_action, sanitize_query
@@ -180,6 +181,7 @@ app.include_router(jc_router, prefix="/api", tags=["JC"])
 app.include_router(sfc_router, prefix="/api", tags=["SFC"])
 app.include_router(auth_router, prefix="/api/auth", tags=["Auth"])
 app.include_router(audit_router, prefix="/api", tags=["Audit"])
+app.include_router(cs_router, prefix="/api", tags=["CS"])
 
 
 @app.get("/api/health")

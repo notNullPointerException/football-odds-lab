@@ -7,3 +7,4 @@ from app.models.fixture import Fixture, FixtureEvent, FixtureLineup, FixtureStat
 from app.models.menu import Menu, role_menus
 
 from app.models.cs_session import CsSession, CsMessage
+from app.models.cs_rating import CsRating

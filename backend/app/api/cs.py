@@ -1,17 +1,82 @@
 """客服会话接口"""
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
-from app.api.auth import require_login, require_admin
+from app.api.auth import require_login, require_admin, is_member
+from app.core.presence import online_user_ids
 from app.db.session import get_db
 from app.models.user import User
 from app.models.cs_session import CsSession, CsMessage
+from app.models.cs_rating import CsRating
 
 router = APIRouter()
+
+# 只在用户第一次进这个客服会话时发这一条提示；之后一律由人工回复，不再自动应答。
+WELCOME = "您好，请直接留言，客服看到后会尽快回复。"
+
+# 会员主动结束会话时写入的系统提示（sender=system）。
+# 老数据里这条是 sender=bot；判断「待回复」时两种都按会话事件处理。
+CLOSE_NOTICE = "本次会话已结束，感谢您的咨询。"
+
+# 3 分钟只在前端关窗（停止轮询、省资源），服务端会话保持进行中：
+# 用户再打开会接回同一段会话，历史不会因为关窗而断掉。
+# 服务端只在长时间没人用后归档；归档不删除消息，待回复标记也继续保留。
+CS_ARCHIVE_HOURS = 24
+
+# 聊天框上方的快捷问题：只有用户主动点才给对应提示，不接普通消息的自动回复。
+FAQ_ANSWERS = {
+    "open": "【会员开通】登录后进入「个人中心」，选择套餐并扫码支付；支付后在这里留言或联系管理员，管理员核对到账后会为你开通。",
+    "price": "【价格】周卡 ¥188 / 月卡 ¥588 / 季卡 ¥1488 / 年卡 ¥4888。可在「个人中心」选择套餐扫码支付。",
+    "pay": "【支付方式】目前支持支付宝扫码支付（个人中心 → 选择套餐 → 扫码）。支付后请在这里留言，管理员核对到账后会为你开通。",
+    "how": "【使用方法】首页可在「体彩」和「胜负14场」之间切换；点场次查看分析，胜负14场可点「跑14场预测」。预测功能需要会员。",
+}
+
+
+def _archive_idle_sessions(db: Session, user_id: Optional[int] = None) -> None:
+    """把长时间没有新消息的进行中会话归档（closed）。
+
+    归档只影响联系人的「进行中」状态，不删消息、也不清待回复：
+    如果最后一条仍是用户留言，列表会继续红点提醒，直到客服回复或手动删除。
+    """
+    cutoff = datetime.utcnow() - timedelta(hours=CS_ARCHIVE_HOURS)
+    q = db.query(CsSession).filter(
+        CsSession.status == "open",
+        or_(CsSession.updated_at == None, CsSession.updated_at < cutoff),  # noqa: E711
+    )
+    if user_id is not None:
+        q = q.filter(CsSession.user_id == user_id)
+    if q.update({CsSession.status: "closed"}, synchronize_session=False):
+        db.commit()
+
+
+def _new_session(db: Session, user: User) -> CsSession:
+    sess = CsSession(user_id=user.id, username=user.username)
+    db.add(sess)
+    db.flush()   # 先拿到 id，但不提前 commit：调用方可能还持有用户行锁
+    db.add(CsMessage(session_id=sess.id, sender="bot", content=WELCOME))
+    db.commit()
+    db.refresh(sess)
+    return sess
+
+
+def _ensure_open_session(db: Session, user: User) -> CsSession:
+    """返回该用户进行中的会话；没有才新建。
+
+    先锁用户行，把同一用户的「查-建」串行化：否则同时打开客服窗
+    （或并发发消息）会一次建出多个 open 会话，联系人和未读数都会重复计。
+    """
+    db.query(User.id).filter(User.id == user.id).with_for_update().first()
+    sess = (db.query(CsSession)
+            .filter(CsSession.user_id == user.id, CsSession.status == "open")
+            .order_by(CsSession.updated_at.desc(), CsSession.id.desc())
+            .with_for_update()
+            .first())
+    return sess or _new_session(db, user)
 
 
 class MsgIn(BaseModel):
@@ -19,18 +84,28 @@ class MsgIn(BaseModel):
     session_id: Optional[int] = None
 
 
+class CloseIn(BaseModel):
+    session_id: Optional[int] = None
+
+
+class RatingIn(BaseModel):
+    session_id: int
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(default="", max_length=500)
+
+
+class FaqIn(BaseModel):
+    key: str
+    session_id: Optional[int] = None
+
+
 @router.post("/cs/session")
 def get_or_create_session(user: User = Depends(require_login), db: Session = Depends(get_db)):
-    """获取或创建当前用户的客服会话"""
-    sess = db.query(CsSession).filter(
-        CsSession.user_id == user.id,
-        CsSession.status == "open"
-    ).order_by(CsSession.created_at.desc()).first()
-    if not sess:
-        sess = CsSession(user_id=user.id, username=user.username)
-        db.add(sess)
-        db.commit()
-        db.refresh(sess)
+    """获取或创建当前用户的客服会话；关窗不换会话，长时间没消息才归档。"""
+    _archive_idle_sessions(db, user.id)
+    sess = _ensure_open_session(db, user)
+    # 走到这里可能仍握着用户行锁，显式提交释放
+    db.commit()
     return {"session_id": sess.id, "username": sess.username, "status": sess.status}
 
 
@@ -48,33 +123,452 @@ def list_messages(session_id: int, user: User = Depends(require_login), db: Sess
 
 @router.post("/cs/message")
 def send_message(body: MsgIn, user: User = Depends(require_login), db: Session = Depends(get_db)):
-    """发送消息"""
+    """发送消息；用户端会话被主动结束或长时间归档后，再发会换新会话。"""
+    sender = "admin" if user.role == "admin" else "user"
+    if body.session_id:
+        sess = db.query(CsSession).filter(CsSession.id == body.session_id).first()
+        if not sess:
+            # 管理员删除了这段记录：会员那边不用报错，直接开一个新会话接着聊
+            if sender == "admin":
+                raise HTTPException(404, "会话不存在")
+            sess = _ensure_open_session(db, user)
+        if user.role != "admin" and sess.user_id != user.id:
+            raise HTTPException(403, "无权发送")
+        if sender == "admin" and sess.status != "open":
+            # 客服主动联系：该用户若已有进行中的新会话，就发到新会话；
+            # 否则重新激活这段历史会话，用户下次打开就能看到。
+            alt = db.query(CsSession).filter(
+                CsSession.user_id == sess.user_id,
+                CsSession.status == "open",
+                CsSession.id != sess.id,
+            ).order_by(CsSession.updated_at.desc(), CsSession.id.desc()).first()
+            if alt:
+                sess = alt
+            else:
+                sess.status = "open"
+                sess.updated_at = datetime.utcnow()
+                db.commit()
+        idle_archived = (sender == "user" and sess.status == "open" and sess.updated_at
+                         and datetime.utcnow() - sess.updated_at
+                         > timedelta(hours=CS_ARCHIVE_HOURS))
+        if sender == "user" and (sess.status != "open" or idle_archived):
+            # 已主动结束/长时间归档：旧会话关闭，接回其他进行中的会话或新开一段。
+            # 单纯关窗不再换会话（前端 3 分钟只是停止轮询），下次打开接回原会话。
+            sess.status = "closed"
+            db.commit()
+            sess = _ensure_open_session(db, user)
+    else:
+        _archive_idle_sessions(db, user.id)
+        sess = _ensure_open_session(db, user)
+    msg = CsMessage(session_id=sess.id, sender=sender, content=body.content)
+    db.add(msg)
+    sess.updated_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True, "message_id": msg.id, "session_id": sess.id,
+            "status": sess.status}
+
+
+@router.post("/cs/faq")
+def send_faq(body: FaqIn, user: User = Depends(require_login), db: Session = Depends(get_db)):
+    """用户点快捷问题时，把对应提示作为「提示」消息写进会话（不做通用自动回复）。"""
+    answer = FAQ_ANSWERS.get(body.key)
+    if not answer:
+        raise HTTPException(400, "未知问题")
     if body.session_id:
         sess = db.query(CsSession).filter(CsSession.id == body.session_id).first()
         if not sess:
             raise HTTPException(404, "会话不存在")
         if user.role != "admin" and sess.user_id != user.id:
-            raise HTTPException(403, "无权发送")
+            raise HTTPException(403, "无权操作")
+        idle_archived = (sess.status == "open" and sess.updated_at
+                         and datetime.utcnow() - sess.updated_at
+                         > timedelta(hours=CS_ARCHIVE_HOURS))
+        if sess.status != "open" or idle_archived:
+            sess.status = "closed"
+            db.commit()
+            sess = _ensure_open_session(db, user)
+    else:
+        _archive_idle_sessions(db, user.id)
+        sess = _ensure_open_session(db, user)
+    db.add(CsMessage(session_id=sess.id, sender="bot", content=answer))
+    sess.updated_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True, "session_id": sess.id, "answer": answer}
+
+
+@router.post("/cs/close")
+def close_session(body: CloseIn, user: User = Depends(require_login), db: Session = Depends(get_db)):
+    """会员主动结束会话；结束后可以评价客服。"""
+    if body.session_id:
+        sess = db.query(CsSession).filter(CsSession.id == body.session_id).first()
+        if not sess:
+            raise HTTPException(404, "会话不存在")
+        if user.role != "admin" and sess.user_id != user.id:
+            raise HTTPException(403, "无权操作")
     else:
         sess = db.query(CsSession).filter(
             CsSession.user_id == user.id,
-            CsSession.status == "open"
+            CsSession.status == "open",
         ).order_by(CsSession.created_at.desc()).first()
         if not sess:
-            sess = CsSession(user_id=user.id, username=user.username)
-            db.add(sess)
-            db.commit()
-            db.refresh(sess)
-    sender = "admin" if user.role == "admin" else "user"
-    msg = CsMessage(session_id=sess.id, sender=sender, content=body.content)
-    db.add(msg)
-    sess.updated_at = datetime.utcnow()
+            return {"ok": True, "session_id": None}
+    if sess.status != "closed":
+        sess.status = "closed"
+        sess.updated_at = datetime.utcnow()
+        # 用 system 而不是 bot：bot 是欢迎语/快捷问题提示，不该把「待回复」顶掉；
+        # system 表示会话事件，显式结束后管理端就不再亮红点。
+        db.add(CsMessage(session_id=sess.id, sender="system",
+                         content=CLOSE_NOTICE))
+        db.commit()
+    return {"ok": True, "session_id": sess.id}
+
+
+@router.post("/cs/rating")
+def submit_rating(body: RatingIn, user: User = Depends(require_login),
+                  db: Session = Depends(get_db)):
+    """会员给本次客服服务打分（1~5 星，可附选填评价）。"""
+    sess = db.query(CsSession).filter(CsSession.id == body.session_id).first()
+    if not sess:
+        raise HTTPException(404, "会话不存在")
+    if sess.user_id != user.id:
+        raise HTTPException(403, "无权评价")
+    if sess.status != "closed":
+        raise HTTPException(400, "请先结束会话再评价")
+    rating = db.query(CsRating).filter(CsRating.session_id == sess.id).first()
+    if rating:
+        rating.rating = body.rating
+        rating.comment = body.comment
+        rating.created_at = datetime.utcnow()
+    else:
+        db.add(CsRating(session_id=sess.id, user_id=user.id,
+                        username=user.username, rating=body.rating,
+                        comment=body.comment))
     db.commit()
-    return {"ok": True, "message_id": msg.id, "session_id": sess.id}
+    return {"ok": True, "session_id": sess.id, "rating": body.rating}
+
+
+@router.get("/cs/ratings")
+def list_ratings(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """管理员查看最近的客服评价。"""
+    rows = db.query(CsRating).order_by(CsRating.id.desc()).limit(100).all()
+    return [{
+        "id": r.id,
+        "session_id": r.session_id,
+        "username": r.username,
+        "rating": r.rating,
+        "comment": r.comment or "",
+        "created_at": r.created_at.isoformat(),
+    } for r in rows]
+
+
+@router.get("/cs/ratings/unread")
+def ratings_unread(after_id: int = 0, user: User = Depends(require_admin),
+                   db: Session = Depends(get_db)):
+    """评价角标：id > after_id 的评价条数。点了「评价」以后前端才推进 after_id。"""
+    count, max_id = (
+        db.query(func.count(CsRating.id), func.max(CsRating.id))
+        .filter(CsRating.id > after_id)
+        .one()
+    )
+    return {"count": int(count or 0), "max_id": int(max_id or 0)}
+
+
+@router.get("/cs/contacts")
+def list_contacts(user: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """工作台联系人：一个用户只出现一次，历史会话合并显示。"""
+    _archive_idle_sessions(db)
+    # 500 个用户可能各有多次会话；按最近活跃抓足够多的会话再归并
+    sessions = db.query(CsSession).order_by(
+        CsSession.updated_at.desc(), CsSession.id.desc()
+    ).limit(5000).all()
+    if not sessions:
+        return []
+
+    last_id_by_sess = dict(
+        db.query(CsMessage.session_id, func.max(CsMessage.id))
+        .group_by(CsMessage.session_id).all()
+    )
+    last_user = dict(
+        db.query(CsMessage.session_id, func.max(CsMessage.id))
+        .filter(CsMessage.sender == "user")
+        .group_by(CsMessage.session_id).all()
+    )
+    last_admin = dict(
+        db.query(CsMessage.session_id, func.max(CsMessage.id))
+        .filter(CsMessage.sender == "admin")
+        .group_by(CsMessage.session_id).all()
+    )
+    last_ids = list(last_id_by_sess.values())
+    lasts = {
+        m.session_id: m
+        for m in db.query(CsMessage).filter(CsMessage.id.in_(last_ids)).all()
+    } if last_ids else {}
+    # 「待回复」看最后一条“会话事件”：用户/客服/系统结束提示。
+    # 普通 bot 提示（欢迎语、快捷问题答案）不算事件，不能把用户留言顶掉。
+    last_event = dict(
+        db.query(CsMessage.session_id, func.max(CsMessage.id))
+        .filter(or_(
+            CsMessage.sender.in_(["user", "admin", "system"]),
+            and_(CsMessage.sender == "bot", CsMessage.content == CLOSE_NOTICE),  # 兼容老数据
+        ))
+        .group_by(CsMessage.session_id).all()
+    )
+    event_ids = list(last_event.values())
+    events = {
+        m.id: m
+        for m in db.query(CsMessage).filter(CsMessage.id.in_(event_ids)).all()
+    } if event_ids else {}
+    # 按用户归并；只保留有真实对话（用户或客服发过言）的会话
+    groups = {}
+    for s in sessions:
+        if last_user.get(s.id) or last_admin.get(s.id):
+            groups.setdefault(s.user_id, []).append(s)
+
+    # 在线/会员状态（在线来自 Redis TTL，会员以 DB expires_at 为准）
+    contact_uids = list(groups.keys())
+    users_by_id = {
+        u.id: u for u in db.query(User).filter(User.id.in_(contact_uids)).all()
+    } if contact_uids else {}
+    online_ids = online_user_ids(contact_uids)
+
+    # 未读数一次聚合算完（按会话分组），避免 500 个在线用户时每个联系人一次查询
+    all_session_ids = [s.id for sess in groups.values() for s in sess]
+    unread_by_sess = {}
+    if all_session_ids:
+        la = (
+            db.query(CsMessage.session_id.label("sid"),
+                     func.max(CsMessage.id).label("mid"))
+            .filter(CsMessage.sender == "admin")
+            .group_by(CsMessage.session_id)
+            .subquery()
+        )
+        unread_by_sess = dict(
+            db.query(CsMessage.session_id, func.count(CsMessage.id))
+            .outerjoin(la, la.c.sid == CsMessage.session_id)
+            .filter(
+                CsMessage.sender == "user",
+                CsMessage.session_id.in_(all_session_ids),
+                CsMessage.id > func.coalesce(la.c.mid, 0),
+            )
+            .group_by(CsMessage.session_id)
+            .all()
+        )
+
+    def sess_ts(s):
+        return s.updated_at or s.created_at or datetime.utcnow()
+
+    out = []
+    for uid, sess in groups.items():
+        open_sess = [s for s in sess if s.status == "open"]
+        status = "open" if open_sess else "closed"
+        current = max(open_sess or sess, key=sess_ts)
+        last_sess = max(sess, key=lambda s: last_id_by_sess.get(s.id) or 0)
+        last = lasts.get(last_sess.id)
+        # 联系人按用户合并，看整段对话最后一条事件：
+        # 用户留言 → 待回复；客服回复/主动结束 → 已处理。
+        # 显式结束会写 system 提示；超时归档不动消息，未回复会保留到有人回。
+        ev_sess = max(sess, key=lambda s: last_event.get(s.id) or 0)
+        ev_mid = last_event.get(ev_sess.id)
+        ev = events.get(ev_mid) if ev_mid else None
+        waiting = bool(ev and ev.sender == "user")
+        # 只统计自身最后事件仍是用户留言的会话：用户主动结束的旧会话
+        # （最后事件是 system）不再贡献红点，归档保留的未回复仍会算进来。
+        waiting_sids = {
+            sid for sid, mid in last_event.items()
+            if events.get(mid) and events[mid].sender == "user"
+        }
+        unread = sum(unread_by_sess.get(s.id, 0)
+                     for s in sess if s.id in waiting_sids) if waiting else 0
+        u = users_by_id.get(uid)
+        out.append({
+            "user_id": uid,
+            "username": current.username,
+            "status": status,
+            "session_id": current.id,
+            "session_count": len(sess),
+            "updated_at": (last.created_at if last else sess_ts(current)).isoformat(),
+            "last_sender": last.sender if last else None,
+            "last_content": (last.content[:80] if last else ""),
+            "waiting": waiting,
+            "unread": unread,
+            "online": uid in online_ids,
+            "role": u.role if u else "user",
+            "member": bool(u and is_member(u)),
+        })
+
+    out.sort(key=lambda c: c["updated_at"], reverse=True)
+    # 待回复优先 → 进行中 → 已结束；同档内保持最近消息时间倒序
+    out.sort(key=lambda c: (0 if c["waiting"] else 1,
+                            0 if c["status"] == "open" else 1))
+    return out
+
+
+def _history_rows(db: Session, user_id: int, after_id: int = 0):
+    sessions = db.query(CsSession).filter(CsSession.user_id == user_id).all()
+    if not sessions:
+        return []
+    sids = [s.id for s in sessions]
+    q = db.query(CsMessage).filter(CsMessage.session_id.in_(sids))
+    if after_id:
+        q = q.filter(CsMessage.id > after_id)
+    msgs = q.order_by(CsMessage.id).all()
+    return [{
+        "id": m.id,
+        "session_id": m.session_id,
+        "sender": m.sender,
+        "content": m.content,
+        "created_at": m.created_at.isoformat(),
+    } for m in msgs]
+
+
+@router.get("/cs/history")
+def list_history(user_id: int, user: User = Depends(require_admin),
+                 db: Session = Depends(get_db)):
+    """管理员查看某个用户的全部历史消息（跨多次会话合并）。"""
+    return _history_rows(db, user_id)
+
+
+@router.delete("/cs/history")
+def delete_history(user_id: int, user: User = Depends(require_admin),
+                   db: Session = Depends(get_db)):
+    """管理员删除某个用户的全部客服记录：会话、消息、评价。
+
+    联系人按 user_id 归并，删的就是与这个用户的整段客服记录；
+    用户之后再留言会重新建新会话、重新出现在联系人列表。
+    """
+    sess_ids = [row[0] for row in db.query(CsSession.id).filter(
+        CsSession.user_id == user_id).all()]
+    msgs = 0
+    if sess_ids:
+        msgs = db.query(CsMessage).filter(
+            CsMessage.session_id.in_(sess_ids)).delete(synchronize_session=False)
+        db.query(CsRating).filter(
+            CsRating.session_id.in_(sess_ids)).delete(synchronize_session=False)
+        db.query(CsSession).filter(
+            CsSession.user_id == user_id).delete(synchronize_session=False)
+    db.commit()
+    return {"ok": True, "deleted_sessions": len(sess_ids), "deleted_messages": msgs}
+
+
+@router.get("/cs/my-history")
+def my_history(after_id: int = 0, user: User = Depends(require_login),
+               db: Session = Depends(get_db)):
+    """会员查看自己的全部历史消息；轮询时带 after_id 只拉增量。"""
+    return _history_rows(db, user.id, after_id)
+
+
+@router.get("/cs/my-unread")
+def my_unread(after: int = 0, user: User = Depends(require_login),
+              db: Session = Depends(get_db)):
+    """会员在客服窗关闭时轮询：最近一条已读之后，客服又发了几条。"""
+    n = db.query(func.count(CsMessage.id)).join(
+        CsSession, CsSession.id == CsMessage.session_id
+    ).filter(
+        CsSession.user_id == user.id,
+        CsMessage.sender == "admin",
+        CsMessage.id > after,
+    ).scalar() or 0
+    return {"count": n}
+
+
+@router.get("/cs/service-status")
+def service_status(user: User = Depends(require_login),
+                   db: Session = Depends(get_db)):
+    """会员端查看是否有客服在线（只看最近活跃，不代表承诺秒回）。"""
+    admin_ids = [row[0] for row in db.query(User.id).filter(
+        User.role == "admin", User.is_active == True).all()]
+    online = online_user_ids(admin_ids)
+    return {"online": bool(online), "count": len(online)}
 
 
 @router.get("/cs/sessions")
 def list_sessions(user: User = Depends(require_admin), db: Session = Depends(get_db)):
-    """管理员查看所有会话"""
-    sessions = db.query(CsSession).order_by(CsSession.updated_at.desc()).limit(100).all()
-    return [{"id": s.id, "username": s.username, "status": s.status, "updated_at": s.updated_at.isoformat()} for s in sessions]
+    """管理员查看会话记录：待回复/进行中的排前面，已结束/归档的也保留。"""
+    _archive_idle_sessions(db)
+    sessions = db.query(CsSession).order_by(
+        (CsSession.status == "open").desc(),   # 进行中优先，其次按最近更新
+        CsSession.updated_at.desc(),
+    ).limit(200).all()
+
+    # 每个会话最后一条消息 / 最后一条用户消息 / 最后一条管理员回复，各一条聚合查询
+    last_id_by_sess = dict(
+        db.query(CsMessage.session_id, func.max(CsMessage.id))
+        .group_by(CsMessage.session_id).all()
+    )
+    last_user = dict(
+        db.query(CsMessage.session_id, func.max(CsMessage.id))
+        .filter(CsMessage.sender == "user")
+        .group_by(CsMessage.session_id).all()
+    )
+    last_admin = dict(
+        db.query(CsMessage.session_id, func.max(CsMessage.id))
+        .filter(CsMessage.sender == "admin")
+        .group_by(CsMessage.session_id).all()
+    )
+    # 只显示有真实对话的会话：空会话/只点了快捷问题（只有 bot 提示）不占工作台
+    sessions = [s for s in sessions if last_user.get(s.id) or last_admin.get(s.id)]
+    last_ids = list(last_id_by_sess.values())
+    lasts = {
+        m.session_id: m
+        for m in db.query(CsMessage).filter(CsMessage.id.in_(last_ids)).all()
+    } if last_ids else {}
+    # 「待回复」看最后一条“会话事件”：用户/客服/系统结束提示。
+    # 普通 bot 提示（欢迎语、快捷问题答案）不算事件，不能把用户留言顶掉。
+    last_event = dict(
+        db.query(CsMessage.session_id, func.max(CsMessage.id))
+        .filter(or_(
+            CsMessage.sender.in_(["user", "admin", "system"]),
+            and_(CsMessage.sender == "bot", CsMessage.content == CLOSE_NOTICE),  # 兼容老数据
+        ))
+        .group_by(CsMessage.session_id).all()
+    )
+    event_ids = list(last_event.values())
+    events = {
+        m.id: m
+        for m in db.query(CsMessage).filter(CsMessage.id.in_(event_ids)).all()
+    } if event_ids else {}
+    waiting_by_sess = {
+        sid: bool(events.get(mid) and events[mid].sender == "user")
+        for sid, mid in last_event.items()
+    }
+
+    # 未读数：最近一次管理员回复之后，用户又发了几条（QQ/微信红点那样的数字）
+    la = (
+        db.query(CsMessage.session_id.label("sid"), func.max(CsMessage.id).label("mid"))
+        .filter(CsMessage.sender == "admin")
+        .group_by(CsMessage.session_id)
+        .subquery()
+    )
+    session_ids = [s.id for s in sessions]
+    unread_rows = (
+        db.query(CsMessage.session_id, func.count(CsMessage.id))
+        .outerjoin(la, la.c.sid == CsMessage.session_id)
+        .filter(
+            CsMessage.sender == "user",
+            CsMessage.session_id.in_(session_ids),
+            CsMessage.id > func.coalesce(la.c.mid, 0),
+        )
+        .group_by(CsMessage.session_id)
+        .all()
+    ) if session_ids else []
+    unread = {sid: n for sid, n in unread_rows}
+
+    out = []
+    for s in sessions:
+        last = lasts.get(s.id)
+        out.append({
+            "id": s.id,
+            "username": s.username,
+            "status": s.status,
+            "updated_at": s.updated_at.isoformat(),
+            "last_sender": last.sender if last else None,
+            "last_content": (last.content[:80] if last else ""),
+            # 待回复 = 最后一条会话事件是用户留言；归档不丢这个标记，
+            # 显式结束会写 system 提示，所以主动结束的不会误报
+            "waiting": waiting_by_sess.get(s.id, False),
+            "unread": unread.get(s.id, 0) if waiting_by_sess.get(s.id) else 0,
+        })
+    out.sort(key=lambda s: s["updated_at"], reverse=True)
+    out.sort(key=lambda s: (0 if s["waiting"] else 1,
+                            0 if s["status"] == "open" else 1))
+    return out

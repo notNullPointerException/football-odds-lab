@@ -340,29 +340,51 @@ $("#tab-register").onclick = () => {
 };
 
 // captcha
-async function loadCaptcha() {
-  const img = $("#reg-captcha-img");
+// 统一入口：① 带时间戳 + no-store，防止 WebView/代理缓存旧图旧 cid；
+// ② 同一张图并发刷新只认最后一次，避免图片和 cid 来自不同请求；
+// ③ 失败时保留上一张可用验证码（不把 cid 清空），不会拿必错的号去提交。
+async function refreshCaptcha(img) {
   if (!img) return;
-  const r = await fetch("/api/auth/captcha");
-  const cid = r.headers.get("X-Captcha-Id");
-  const blob = await r.blob();
-  img.src = URL.createObjectURL(blob);
-  img.dataset.cid = cid;
+  img._capSeq = (img._capSeq || 0) + 1;
+  const seq = img._capSeq;
+  try {
+    const r = await fetch("/api/auth/captcha?t=" + Date.now(), { cache: "no-store" });
+    const cid = r.headers.get("X-Captcha-Id");
+    if (!r.ok || !cid) throw new Error("HTTP " + r.status);
+    const blob = await r.blob();
+    if (seq !== img._capSeq) return;   // 已有更新的请求，丢弃这次结果
+    img.src = URL.createObjectURL(blob);
+    img.dataset.cid = cid;
+  } catch (e) {
+    console.warn("验证码加载失败", e);
+  }
 }
+function loadCaptcha() { refreshCaptcha($("#reg-captcha-img")); }
+function loadLoginCaptcha() { refreshCaptcha($("#login-captcha-img")); }
 $("#reg-captcha-img").onclick = loadCaptcha;
-
-// login
-async function loadLoginCaptcha() {
-  const img = $("#login-captcha-img");
-  if (!img) return;
-  const r = await fetch("/api/auth/captcha");
-  const cid = r.headers.get("X-Captcha-Id");
-  const blob = await r.blob();
-  img.src = URL.createObjectURL(blob);
-  img.dataset.cid = cid;
-}
 $("#login-captcha-img")?.addEventListener("click", loadLoginCaptcha);
 loadLoginCaptcha();
+
+// 页面从往返缓存恢复（重定向/后退回来，脚本不会重新执行）或切后台超过 4 分钟：
+// 旧验证码在服务端（5 分钟 TTL）可能已失效，自动换一张并清空输入，
+// 否则第一次提交必报「验证码错误或已过期」。
+let _hiddenAt = 0;
+function refreshVisibleCaptcha() {
+  if ($("#panel-login").style.display !== "none") {
+    $("#login-captcha").value = "";
+    loadLoginCaptcha();
+  } else {
+    $("#reg-captcha").value = "";
+    loadCaptcha();
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { _hiddenAt = Date.now(); return; }
+  if (_hiddenAt && Date.now() - _hiddenAt > 240000) refreshVisibleCaptcha();
+});
+window.addEventListener("pageshow", e => {
+  if (e.persisted) refreshVisibleCaptcha();   // BFCache 恢复
+});
 
 // 手机输入法归一化。中文键盘容易把 [ 打成 ［、句末补空格、联想改字，
 // 密码框里全是圆点，用户看不见，只会拿到「用户名或密码错误」。
@@ -468,6 +490,8 @@ $("#btn-login").onclick = async () => {
   const msg = $("#login-msg");
   if (!u || !p) { msg.textContent = "请填写用户名和密码"; return; }
   if (!ccode) { msg.textContent = "请输入验证码"; return; }
+  // 验证码还没取到（首次加载失败/被限流）：直接提交必然报验证码错误，先补一张
+  if (!cid) { msg.textContent = "验证码还没加载好，请点一下图片刷新"; loadLoginCaptcha(); return; }
   const r = await fetch("/api/auth/login", {
     method: "POST",
     headers: {"Content-Type": "application/json"},
@@ -512,6 +536,7 @@ $("#btn-register").onclick = async () => {
   if (p !== p2) { msg.textContent = "两次密码不一致"; return; }
   if (/^\d+$/.test(p) || /^[a-zA-Z]+$/.test(p)) { msg.textContent = "密码需包含字母和数字"; return; }
   if (!ccode) { msg.textContent = "请输入验证码"; return; }
+  if (!cid) { msg.textContent = "验证码还没加载好，请点一下图片刷新"; loadCaptcha(); return; }
   const r = await fetch("/api/auth/register", {
     method: "POST",
     headers: {"Content-Type": "application/json"},

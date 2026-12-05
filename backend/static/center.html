@@ -153,10 +153,10 @@ const $ = s => document.querySelector(s);
 
 async function loadUser() {
   const token = localStorage.getItem("token");
-  if (!token) { location.href = "/login.html?v=12"; return; }
+  if (!token) { location.href = "/login.html?v=13"; return; }
   try {
     const r = await fetch("/api/auth/me", { headers: { Authorization: "Bearer " + token } });
-    if (!r.ok) { location.href = "/login.html?v=12"; return; }
+    if (!r.ok) { location.href = "/login.html?v=13"; return; }
     const me = await r.json();
     $("#uc-username").textContent = me.username || "-";
     const expEl = $("#uc-expires");
@@ -189,7 +189,7 @@ async function loadUser() {
       }
     }
   } catch(e) {
-    location.href = "/login.html?v=12";
+    location.href = "/login.html?v=13";
   }
 }
 
@@ -284,7 +284,7 @@ $("#pay-close").onclick = () => {
       });
       if (r.status === 401) {
         localStorage.removeItem("token");
-        location.href = "/login.html?v=12";
+        location.href = "/login.html?v=13";
       }
     } catch (e) {}
   }, 10 * 60 * 1000);

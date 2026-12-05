@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes">
+<title>客服工作台 · AI Football</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a3040;
+    --fg:#e6e9ef; --dim:#8b93a5; --dim2:#5d6678;
+    --acc:#4a9eff; --ok:#2ecc71; --bad:#ff5f6d; --warn:#ffb020;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0;background:var(--bg);color:var(--fg);
+    font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    display:flex;flex-direction:column;
+    /* 排除手机浏览器地址栏/工具栏，避免底部输入框被顶出屏幕 */
+    height:100dvh;
+  }
+  header{
+    position:sticky;top:0;z-index:20;background:rgba(15,17,21,.92);
+    backdrop-filter:blur(8px);border-bottom:1px solid var(--line);
+    padding:10px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  }
+  h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.3px}
+  .hint{color:var(--dim2);font-size:12px}
+  .ghost-link{
+    color:var(--dim);text-decoration:none;border:1px solid var(--line);
+    padding:6px 12px;border-radius:7px;font-size:13px;white-space:nowrap;
+  }
+  .ghost-link:hover{color:var(--fg);border-color:var(--dim2)}
+  /* 新评价角标：会员提交评价后这里 +1，点开「评价」才清零 */
+  #ratings-btn{position:relative}
+  #ratings-badge{
+    display:none;position:absolute;top:-7px;right:-8px;min-width:16px;height:16px;
+    padding:0 4px;border-radius:8px;background:var(--bad);color:#fff;
+    font-size:10px;font-weight:600;line-height:16px;text-align:center;
+  }
+  main{
+    width:100%;max-width:1180px;margin:0 auto;padding:18px;
+    flex:1;min-height:0;display:flex;flex-direction:column;
+  }
+  /* 左侧会话列表 + 右侧聊天窗；高度吃满一屏，消息区自己滚。
+     不再用 calc(100vh - 96px)：手机 header 换行后高度会变，硬减会顶出屏幕。 */
+  .layout{display:flex;gap:12px;flex:1;min-height:0}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .sess-panel{width:300px;flex:0 0 300px;display:flex;flex-direction:column}
+  .sess-hd{
+    padding:10px 12px;border-bottom:1px solid var(--line);
+    font-size:12px;color:var(--dim);display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  }
+  #sess-list{flex:1;overflow-y:auto}
+  /* 左滑删除：每行包一层，红色删除按钮藏在行下面，行本身向左平移露出来 */
+  .sess-wrap{position:relative;overflow:hidden}
+  .sess-del{
+    position:absolute;right:0;top:0;bottom:0;width:84px;z-index:0;
+    background:var(--bad);border:none;color:#fff;font-size:13px;font-weight:600;
+    font-family:inherit;cursor:pointer;
+  }
+  .sess-del:active{filter:brightness(.9)}
+  .sess{
+    position:relative;z-index:1;padding:10px 12px;border-bottom:1px solid var(--line);
+    cursor:pointer;background:var(--panel);touch-action:pan-y;
+    user-select:none;-webkit-user-select:none;
+    transition:transform .18s ease;
+  }
+  .sess.dragging{transition:none}
+  .sess.swiped{transform:translateX(-84px)}
+  .sess:hover{background:var(--panel2)}
+  .sess.on{background:#1a2735;border-left:3px solid var(--acc);padding-left:9px}
+  /* 「已结束」只压低文字透明度。不能给整行 opacity —— 半透明的行会透出
+     藏在底下待左滑的红色删除按钮（关闭态行会一直露出一块红色）。 */
+  .sess.closed .sess-top b,
+  .sess.closed .sess-prev,
+  .sess.closed .sess-time{opacity:.72}
+  .sess.closed.on .sess-top b,
+  .sess.closed.on .sess-prev,
+  .sess.closed.on .sess-time{opacity:1}
+  .sess-tag{
+    font-size:10px;color:var(--dim2);border:1px solid var(--line);
+    border-radius:8px;padding:0 6px;line-height:16px;flex:0 0 auto;
+  }
+  .sess-tag.member{color:#f5b301;border-color:#4a3a10}
+  .sess-tag.admin{color:var(--acc);border-color:#1e3a5c}
+  .presence{
+    width:8px;height:8px;border-radius:50%;background:var(--dim2);
+    flex:0 0 8px;display:inline-block;
+  }
+  .presence.on{background:var(--ok);box-shadow:0 0 0 2px rgba(46,204,113,.18)}
+  .sess-top{display:flex;align-items:center;gap:8px}
+  .sess-top b{font-size:13px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .avatar{
+    width:28px;height:28px;flex:0 0 28px;border-radius:50%;
+    background:#2b3b52;color:#cfe4ff;display:flex;align-items:center;justify-content:center;
+    font-size:12px;font-weight:600;text-transform:uppercase;
+  }
+  .badge{
+    background:var(--bad);color:#fff;font-size:10px;line-height:1.5;padding:0 6px;
+    border-radius:8px;flex:0 0 auto;min-width:18px;text-align:center;
+  }
+  .sess-prev{color:var(--dim);font-size:12px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sess-time{color:var(--dim2);font-size:11px;margin-top:2px}
+  .chat{flex:1;min-width:0;display:flex;flex-direction:column}
+  .chat-hd{
+    padding:10px 14px;border-bottom:1px solid var(--line);
+    display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  }
+  #back-list{
+    display:none;background:var(--panel2);border:1px solid var(--line);color:var(--fg);
+    padding:5px 10px;border-radius:6px;cursor:pointer;font-family:inherit;font-size:13px;
+  }
+  #msgs{flex:1;overflow-y:auto;padding:14px;font-size:13px}
+  .sess-sep{
+    text-align:center;color:var(--dim2);font-size:11px;
+    border-top:1px dashed var(--line);margin:12px 0;padding-top:8px;
+  }
+  .composer{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line)}
+  .composer input{
+    flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);color:var(--fg);
+    padding:8px 10px;border-radius:6px;outline:none;font-size:16px;font-family:inherit;
+  }
+  .composer input:focus{border-color:var(--acc)}
+  .composer button{
+    background:var(--acc);border:1px solid var(--acc);color:#04121f;
+    padding:8px 16px;border-radius:6px;cursor:pointer;font-weight:600;font-family:inherit;
+  }
+  .composer button:disabled{opacity:.5;cursor:not-allowed}
+  .empty{color:var(--dim2);text-align:center;padding:40px 12px;font-size:12px}
+  .err{color:var(--bad)}
+  /* 客服评价（会员结束会话后提交） */
+  .ratings-bg{
+    position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:40;display:none;
+    align-items:center;justify-content:center;padding:16px;
+  }
+  .ratings-bg.on{display:flex}
+  .ratings-card{
+    background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    width:min(460px,100%);max-height:min(72vh,560px);display:flex;flex-direction:column;overflow:hidden;
+  }
+  .ratings-hd{
+    padding:12px 14px;border-bottom:1px solid var(--line);
+    display:flex;justify-content:space-between;align-items:center;gap:8px;
+  }
+  .ratings-hd b{font-size:14px}
+  .ratings-list{overflow-y:auto;padding:4px 14px 14px}
+  .rating-row{padding:10px 0;border-bottom:1px solid var(--line)}
+  .rating-row:last-child{border-bottom:none}
+  .rating-meta{display:flex;justify-content:space-between;gap:8px;color:var(--dim);font-size:12px}
+  .stars{color:#f5b301;letter-spacing:2px;font-size:15px;margin:2px 0}
+  /* 手机端按微信的节奏：先看会话列表，点进去整屏聊天，左上角返回列表 */
+  @media(max-width:720px){
+    header{padding:10px 14px}
+    main{padding:14px}
+    .layout{display:block;height:100%;min-height:0}
+    .sess-panel{width:auto;height:100%;max-height:none}
+    .chat{display:none;height:100%}
+    body.m-chat .sess-panel{display:none}
+    body.m-chat .chat{display:flex}
+    #back-list{display:inline-block}
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>客服工作台</h1>
+  <span class="hint" id="who"></span>
+  <span style="flex:1"></span>
+  <button id="ratings-btn" class="ghost-link" type="button" style="background:none;font-family:inherit;cursor:pointer">评价<span id="ratings-badge"></span></button>
+  <a class="ghost-link" href="/">返回分析台</a>
+</header>
+
+<div id="ratings-modal" class="ratings-bg">
+  <div class="ratings-card">
+    <div class="ratings-hd">
+      <b>客服评价</b>
+      <button id="ratings-close" type="button" class="ghost-link" style="background:none;font-family:inherit;cursor:pointer">关闭</button>
+    </div>
+    <div id="ratings-list" class="ratings-list"><div class="empty">加载中 …</div></div>
+  </div>
+</div>
+
+<div id="del-modal" class="ratings-bg">
+  <div class="ratings-card" style="width:min(400px,100%)">
+    <div class="ratings-hd"><b>删除会话</b></div>
+    <div style="padding:16px 16px 6px;font-size:13px;line-height:1.8">
+      删除与 <b id="del-name"></b> 的全部聊天记录？
+      <div class="hint" style="margin-top:6px">双方都会看不到这些记录，删除后不可恢复。</div>
+    </div>
+    <div style="padding:12px 16px 16px;display:flex;gap:8px;justify-content:flex-end">
+      <button id="del-cancel" type="button" class="ghost-link"
+              style="background:none;font-family:inherit;cursor:pointer">取消</button>
+      <button id="del-ok" type="button"
+              style="background:var(--bad);border:1px solid var(--bad);color:#fff;padding:7px 18px;border-radius:7px;font-family:inherit;font-weight:600;cursor:pointer">删除</button>
+    </div>
+  </div>
+</div>
+<main>
+  <div class="layout">
+    <aside class="panel sess-panel">
+      <div class="sess-hd"><span>联系人</span><span id="sess-count"></span></div>
+      <div id="sess-list"><div class="empty">加载中 …</div></div>
+    </aside>
+    <section class="panel chat">
+      <div class="chat-hd">
+        <button id="back-list" type="button">‹ 返回</button>
+        <b id="chat-title">选择一个联系人</b>
+        <span class="hint" id="chat-sub">左边点用户名开始对话</span>
+      </div>
+      <div id="msgs"><div class="empty">还没有选择联系人</div></div>
+      <div class="composer">
+        <input id="msg-input" type="text" maxlength="2000" placeholder="输入回复，回车发送 …" disabled autocomplete="off">
+        <button id="msg-send" disabled>发送</button>
+      </div>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g,
+  c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+
+const token = localStorage.getItem("token") || "";
+// uid 当前联系人（一个用户一个聊天框）；sid 只是他可回复的当前会话。
+// 两个 sig 用来避免轮询没变化时重绘（重绘会让滚动条跳）
+const state = { uid: null, sid: null, username: "", status: "", count: 0, me: "",
+                online: false, member: false, role: "user",
+                msgSig: "", listSig: "" };
+let swipe = null;              // 当前正在滑动的联系人行
+let suppressClickUntil = 0;    // 滑动结束后短暂屏蔽点击，避免误进聊天
+let delUid = null;             // 待删除的联系人 user_id
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ Authorization: "Bearer " + token }, opts.headers || {});
+  if (opts.body) headers["Content-Type"] = "application/json";
+  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  const text = await r.text();
+  let body;
+  try { body = JSON.parse(text); } catch (e) { body = text; }
+  if (!r.ok) {
+    const detail = (body && body.detail) ? body.detail : ("HTTP " + r.status);
+    const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    err.status = r.status;
+    throw err;
+  }
+  return body;
+}
+
+// 后端时间是 UTC（datetime.utcnow 的 isoformat，不带时区），补 Z 再转本地
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z");
+  if (isNaN(d.getTime())) return String(iso).replace("T", " ").slice(5, 19);
+  return d.toLocaleString("zh-CN", {
+    month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
+  });
+}
+function fmtClock(iso) {
+  if (!iso) return "";
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z");
+  if (isNaN(d.getTime())) return String(iso).replace("T", " ").slice(11, 19);
+  const p = n => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function senderPrefix(sender) {
+  if (sender === "bot") return "[提示] ";
+  if (sender === "system") return "[系统] ";
+  if (sender === "admin") return "[客服] ";
+  return "";
+}
+
+async function loadContacts(force) {
+  try {
+    const list = await api("/api/cs/contacts");
+    const sig = list.map(c =>
+      c.user_id + ":" + c.status + ":" + c.session_id + ":" + c.session_count + ":"
+      + c.updated_at + ":" + (c.waiting ? 1 : 0) + ":" + c.last_content + ":"
+      + (c.online ? 1 : 0) + (c.member ? 1 : 0) + ":" + c.role).join("|");
+    if (!force && sig === state.listSig) return;
+    state.listSig = sig;
+
+    const openList = list.filter(c => c.status === "open");
+    // 待回复不受会话状态限制：归档后用户没被回复的留言也要亮红点
+    const waitingList = list.filter(c => c.waiting);
+    const waiting = waitingList.length;
+    const unreadTotal = waitingList.reduce((n, c) => n + (c.unread || 0), 0);
+    $("#sess-count").textContent = `共 ${list.length} 个联系人 · ${openList.length} 个进行中`
+      + (waiting ? ` · ${unreadTotal || waiting} 条未读` : "");
+    // 标签页标题带未读数：切到别的页面也能看到有人找
+    document.title = (waiting ? `(${unreadTotal || waiting}) ` : "") + "客服工作台 · AI Football";
+    const box = $("#sess-list");
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">还没有用户留言</div>';
+      return;
+    }
+    box.innerHTML = list.map(c => {
+      const closed = c.status !== "open";
+      return `
+      <div class="sess-wrap">
+        <button class="sess-del" type="button" data-uid="${c.user_id}"
+                data-name="${esc(c.username)}">删除</button>
+        <div class="sess${closed ? " closed" : ""}${c.user_id === state.uid ? " on" : ""}"
+             data-uid="${c.user_id}" data-sid="${c.session_id}" data-count="${c.session_count}"
+             data-name="${esc(c.username)}" data-status="${esc(c.status)}"
+             data-online="${c.online ? 1 : 0}" data-member="${c.member ? 1 : 0}"
+             data-role="${esc(c.role)}">
+          <div class="sess-top">
+            <span class="avatar">${esc((c.username || "?").slice(0, 1))}</span>
+            <b>${esc(c.username)}</b>
+            <span class="presence${c.online ? " on" : ""}" title="${c.online ? "在线" : "离线"}"></span>
+            ${c.role === "admin" ? '<span class="sess-tag admin">管理员</span>'
+              : (c.member ? '<span class="sess-tag member">会员</span>' : "")}
+            ${c.session_count > 1 ? `<span class="sess-tag">共 ${c.session_count} 段</span>` : ""}
+            ${closed ? '<span class="sess-tag">已结束</span>' : ""}
+            ${c.unread ? `<span class="badge">${c.unread > 99 ? "99+" : c.unread}</span>` : ""}
+          </div>
+          <div class="sess-prev">${senderPrefix(c.last_sender)}${esc(c.last_content || "（暂无消息）")}</div>
+          <div class="sess-time">${esc(fmtTime(c.updated_at))}</div>
+        </div>
+      </div>`;
+    }).join("");
+    box.querySelectorAll(".sess").forEach(el => {
+      el.addEventListener("click", () => {
+        if (Date.now() < suppressClickUntil) return;   // 刚滑完，别当成点击
+        if (el.classList.contains("swiped")) {         // 已滑出删除按钮：点一下先收回去
+          closeSwipes();
+          return;
+        }
+        selectSession(
+          Number(el.dataset.uid), Number(el.dataset.sid), el.dataset.name,
+          el.dataset.status, Number(el.dataset.count),
+          el.dataset.online === "1", el.dataset.member === "1", el.dataset.role);
+      });
+    });
+    // 当前联系人被会员结束/超时 → 锁输入框；会员重新发起 → 自动接到新会话
+    const cur = list.find(c => c.user_id === state.uid);
+    if (cur) {
+      state.count = cur.session_count;
+      state.online = !!cur.online;
+      state.member = !!cur.member;
+      state.role = cur.role || "user";
+      // 用户重开会话后，回复要落到最新的那段；结束状态也保持 sid 最新
+      if (cur.session_id !== state.sid) state.sid = cur.session_id;
+      if (cur.status !== state.status) applySessionStatus(cur.status);
+      else updateChatSub();
+    }
+    // 电脑端自动选中第一个待回复的人；没有进行中就选最近一条历史。
+    // 手机端保持联系人列表，点人再进整屏聊天（微信的节奏）
+    if (!state.uid && window.innerWidth > 720) {
+      const first = list.find(c => c.waiting) || openList[0]
+        || list.find(c => c.username !== state.me) || list[0];
+      if (first) selectSession(first.user_id, first.session_id, first.username,
+                               first.status, first.session_count,
+                               first.online, first.member, first.role);
+    }
+  } catch (e) {
+    if (e.status === 401) location.replace("/login.html?v=13");
+  }
+}
+
+// ---- 联系人左滑删除 ----
+const SWIPE_W = 84;   // 与 .sess-del 宽度一致
+
+function closeSwipes(except) {
+  document.querySelectorAll("#sess-list .sess.swiped").forEach(el => {
+    if (el !== except) el.classList.remove("swiped");
+  });
+}
+
+function clearChatPane() {
+  state.uid = null; state.sid = null; state.username = ""; state.status = "";
+  state.count = 0; state.online = false; state.member = false; state.role = "user";
+  state.msgSig = "";
+  document.body.classList.remove("m-chat");
+  $("#chat-title").textContent = "选择一个联系人";
+  $("#chat-sub").textContent = "左边点用户名开始对话";
+  $("#msgs").innerHTML = '<div class="empty">还没有选择联系人</div>';
+  $("#msg-input").value = "";
+  $("#msg-input").disabled = true;
+  $("#msg-send").disabled = true;
+}
+
+function openDeleteConfirm(uid, name) {
+  delUid = uid;
+  $("#del-name").textContent = name || ("用户 " + uid);
+  $("#del-ok").disabled = false;
+  $("#del-modal").classList.add("on");
+}
+function closeDeleteConfirm() {
+  $("#del-modal").classList.remove("on");
+  delUid = null;
+}
+
+function updateChatSub() {
+  if (!state.uid) {
+    $("#chat-sub").textContent = "左边点用户名开始对话";
+    return;
+  }
+  const bits = [state.online ? "在线" : "离线"];
+  bits.push(state.role === "admin" ? "管理员" : (state.member ? "会员" : "普通用户"));
+  if (state.count > 1) bits.push(`共 ${state.count} 段记录`);
+  bits.push(state.status === "open" ? "进行中" : "已结束 · 可直接发消息联系");
+  $("#chat-sub").textContent = bits.join(" · ");
+}
+
+function applySessionStatus(status) {
+  state.status = status || "closed";
+  // 会话结束也允许客服主动联系：直接发消息，后端会把会话重新激活或接到新会话。
+  // 是否结束只显示在标题栏，不写进输入框。
+  $("#msg-input").disabled = false;
+  $("#msg-send").disabled = false;
+  $("#msg-input").placeholder = "输入回复，回车发送 …";
+  updateChatSub();
+}
+
+function selectSession(uid, sid, name, status, count, online, member, role) {
+  state.uid = uid;
+  state.sid = sid;
+  state.username = name;
+  state.count = count || 1;
+  state.online = !!online;
+  state.member = !!member;
+  state.role = role || "user";
+  state.msgSig = "";
+  document.body.classList.add("m-chat");   // 手机端切到整屏聊天；电脑端这个类不起作用
+  $("#chat-title").textContent = name;
+  applySessionStatus(status || "open");
+  $("#msgs").innerHTML = '<div class="empty">加载中 …</div>';
+  loadMsgs(true);
+  loadContacts(true);   // 刷新左侧选中高亮
+  // 手机/平板不要自动聚焦：iOS 一聚焦就整页放大，刚点进联系人就像「框被撑大了」
+  const finePointer = window.matchMedia && window.matchMedia("(pointer:fine)").matches;
+  if (state.status === "open" && window.innerWidth > 720 && finePointer) $("#msg-input").focus();
+}
+
+async function loadMsgs(force) {
+  const uid = state.uid;
+  if (!uid) return;
+  try {
+    const list = await api("/api/cs/history?user_id=" + uid);
+    if (uid !== state.uid) return;   // 请求期间切了联系人，丢弃旧结果
+    const sig = list.map(m => m.id).join(",");
+    if (!force && sig === state.msgSig) return;
+    state.msgSig = sig;
+
+    const box = $("#msgs");
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">还没有消息</div>';
+      return;
+    }
+    let prevSid = null;
+    const parts = [];
+    for (const m of list) {
+      if (prevSid !== null && m.session_id !== prevSid) {
+        // 主动结束/长时间归档后重新发起会产生新会话；这里把多段记录拼在一起
+        parts.push(`<div class="sess-sep">会话断开 · ${esc(fmtTime(m.created_at))} 起</div>`);
+      }
+      prevSid = m.session_id;
+      // 系统事件（会话结束提示）居中显示，不当成聊天气泡
+      if (m.sender === "system") {
+        parts.push(`<div class="sess-sep" style="border-top:none;margin:6px 0">${esc(m.content)} · ${esc(fmtClock(m.created_at))}</div>`);
+        continue;
+      }
+      const mine = m.sender === "admin";
+      const who = m.sender === "bot" ? "提示"
+        : (mine ? "" : esc(m.sender === "user" ? state.username : m.sender));
+      const bg = mine ? "#4a9eff" : (m.sender === "bot" ? "#1f3a2c" : "#2a3040");
+      parts.push(`<div style="margin:6px 0;text-align:${mine ? "right" : "left"}">
+        ${who ? `<div style="font-size:10px;color:var(--dim2);margin:0 4px 2px">${who}</div>` : ""}
+        <span style="display:inline-block;background:${bg};color:#fff;padding:6px 10px;border-radius:8px;max-width:80%;text-align:left;word-break:break-word">${esc(m.content)}</span>
+        <div style="font-size:10px;color:var(--dim2);margin:2px 4px 0">${esc(fmtClock(m.created_at))}</div>
+      </div>`);
+    }
+    box.innerHTML = parts.join("");
+    box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    if (e.status === 401) location.replace("/login.html?v=13");
+  }
+}
+
+// 左滑：跟手平移，松手超过一半就停在删除按钮上；右滑或点一下收回
+const sessList = $("#sess-list");
+sessList.addEventListener("pointerdown", e => {
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  const sess = e.target.closest(".sess");
+  if (!sess) return;
+  swipe = {
+    sess: sess, id: e.pointerId,
+    startX: e.clientX, startY: e.clientY,
+    base: sess.classList.contains("swiped") ? -SWIPE_W : 0,
+    x: sess.classList.contains("swiped") ? -SWIPE_W : 0,
+    moved: false
+  };
+});
+sessList.addEventListener("pointermove", e => {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  if (e.pointerType === "mouse" && e.buttons === 0) { swipe = null; return; }
+  const dx = e.clientX - swipe.startX;
+  const dy = e.clientY - swipe.startY;
+  if (!swipe.moved) {
+    // 横向没超过 10px、或竖着划得更多 → 放给列表滚动
+    if (Math.abs(dx) < 10 || Math.abs(dx) <= Math.abs(dy)) return;
+    swipe.moved = true;
+    swipe.sess.classList.add("dragging");
+    closeSwipes(swipe.sess);
+    try { swipe.sess.setPointerCapture(e.pointerId); } catch (err) {}
+  }
+  e.preventDefault();
+  const x = Math.max(-SWIPE_W - 12, Math.min(0, swipe.base + dx));
+  swipe.x = x;
+  swipe.sess.style.transform = `translateX(${x}px)`;
+});
+function endSwipe(e) {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const s = swipe;
+  swipe = null;
+  if (!s.moved) return;
+  s.sess.classList.remove("dragging");
+  s.sess.style.transform = "";
+  s.sess.classList.toggle("swiped", s.x < -SWIPE_W / 2);
+  suppressClickUntil = Date.now() + 300;
+}
+window.addEventListener("pointerup", endSwipe);
+window.addEventListener("pointercancel", endSwipe);
+
+// 删除按钮藏在行下面；点空白处收回滑开的行
+sessList.addEventListener("click", e => {
+  const del = e.target.closest(".sess-del");
+  if (del) { openDeleteConfirm(Number(del.dataset.uid), del.dataset.name || ""); return; }
+  if (!e.target.closest(".sess")) closeSwipes();
+});
+
+$("#del-cancel").addEventListener("click", closeDeleteConfirm);
+$("#del-modal").addEventListener("click", e => {
+  if (e.target === $("#del-modal")) closeDeleteConfirm();
+});
+$("#del-ok").addEventListener("click", async () => {
+  if (!delUid) return;
+  const uid = delUid;
+  const btn = $("#del-ok");
+  btn.disabled = true;
+  try {
+    await api("/api/cs/history?user_id=" + uid, { method: "DELETE" });
+    closeDeleteConfirm();
+    if (state.uid === uid) clearChatPane();
+    await loadContacts(true);
+  } catch (e) {
+    if (e.status === 401) { location.replace("/login.html?v=13"); return; }
+    btn.disabled = false;
+    $("#del-name").textContent = "删除失败：" + e.message;
+  }
+});
+
+async function send() {
+  const text = $("#msg-input").value.trim();
+  if (!text || !state.sid) return;
+  const btn = $("#msg-send");
+  btn.disabled = true;
+  try {
+    const d = await api("/api/cs/message", {
+      method: "POST",
+      body: JSON.stringify({ content: text, session_id: state.sid })
+    });
+    if (d && d.session_id) state.sid = d.session_id;
+    $("#msg-input").value = "";
+    await loadMsgs(true);
+    await loadContacts(true);
+  } catch (e) {
+    if (e.status === 401) { location.replace("/login.html?v=13"); return; }
+    $("#chat-sub").textContent = e.message;
+  } finally {
+    btn.disabled = !state.sid || $("#msg-input").disabled;
+  }
+}
+
+$("#msg-send").addEventListener("click", send);
+$("#msg-input").addEventListener("keydown", e => { if (e.key === "Enter") send(); });
+$("#back-list").addEventListener("click", () => {
+  document.body.classList.remove("m-chat");
+  loadContacts(true);
+});
+
+// 会员结束会话后提交的星级评价（淘宝式售后评价）
+// 新评价角标：seen 只存浏览器本地，点开「评价」弹窗才推进。首次打开没有
+// 记录时 after_id=0，会把还没看过的历史评价也标出来（像未读收件箱）。
+const RATINGS_SEEN_KEY = "cs_ratings_seen";
+let ratingsSeen = Number(localStorage.getItem(RATINGS_SEEN_KEY) || 0);
+
+function setRatingsBadge(n) {
+  const el = $("#ratings-badge");
+  if (!el) return;
+  el.textContent = n > 99 ? "99+" : String(n);
+  el.style.display = n > 0 ? "inline-block" : "none";
+}
+
+function markRatingsSeen(maxId) {
+  ratingsSeen = Number(maxId) || 0;
+  localStorage.setItem(RATINGS_SEEN_KEY, String(ratingsSeen));
+  setRatingsBadge(0);
+}
+
+async function pollRatingsBadge() {
+  try {
+    const d = await api("/api/cs/ratings/unread?after_id=" + ratingsSeen);
+    setRatingsBadge(d.count || 0);
+  } catch (e) {
+    if (e.status === 401) location.replace("/login.html?v=13");
+  }
+}
+
+async function openRatings() {
+  const box = $("#ratings-list");
+  box.innerHTML = '<div class="empty">加载中 …</div>';
+  $("#ratings-modal").classList.add("on");
+  try {
+    const list = await api("/api/cs/ratings");
+    markRatingsSeen(list.reduce((m, r) => Math.max(m, r.id), 0));
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">还没有评价</div>';
+      return;
+    }
+    box.innerHTML = list.map(r => `
+      <div class="rating-row">
+        <div class="rating-meta"><b style="color:var(--fg)">${esc(r.username)}</b><span>${esc(fmtTime(r.created_at))}</span></div>
+        <div class="stars">${"★".repeat(r.rating)}${"☆".repeat(5 - r.rating)}</div>
+        <div style="font-size:13px;color:${r.comment ? "var(--fg)" : "var(--dim2)"}">${esc(r.comment || "（没有填写评价）")}</div>
+      </div>`).join("");
+  } catch (e) {
+    if (e.status === 401) { location.replace("/login.html?v=13"); return; }
+    box.innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
+  }
+}
+$("#ratings-btn").addEventListener("click", openRatings);
+$("#ratings-close").addEventListener("click", () => $("#ratings-modal").classList.remove("on"));
+$("#ratings-modal").addEventListener("click", e => {
+  if (e.target === $("#ratings-modal")) $("#ratings-modal").classList.remove("on");
+});
+
+(async function boot() {
+  if (!token) { location.replace("/login.html?v=13"); return; }
+  try {
+    const me = await api("/api/auth/me");
+    if (me.role !== "admin") {
+      document.querySelector("main").innerHTML =
+        '<div class="panel" style="padding:14px"><span class="hint">客服工作台仅管理员可打开。</span></div>';
+      return;
+    }
+    state.me = me.username;
+    $("#who").textContent = "管理员：" + me.username;
+  } catch (e) {
+    if (e.status === 401) { location.replace("/login.html?v=13"); return; }
+    document.querySelector("main").innerHTML =
+      `<div class="panel" style="padding:14px"><span class="err">${esc(e.message)}</span></div>`;
+    return;
+  }
+  await loadContacts(true);
+  pollRatingsBadge();
+  setInterval(() => loadContacts(false), 5000);
+  setInterval(() => loadMsgs(false), 2500);
+  setInterval(pollRatingsBadge, 5000);
+})();
+</script>
+</body>
+</html>

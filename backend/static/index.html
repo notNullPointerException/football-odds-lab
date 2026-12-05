@@ -22,6 +22,10 @@
     backdrop-filter:blur(8px);border-bottom:1px solid var(--line);
     padding:10px 18px;display:flex;align-items:center;gap:20px;flex-wrap:wrap;
   }
+  /* 退出按钮固定在 header 右上角：之前它跟在导航后面参与 flex 换行，
+     窄屏会掉到菜单下面。只有按钮可见时才给 header 右侧留位。 */
+  header.has-logout{padding-right:84px}
+  #user-icon-area{position:absolute;top:10px;right:18px;z-index:30}
   h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.3px}
   nav{display:flex;gap:6px;flex-wrap:wrap}   /* admin 登录后导航有 6 项，窄屏必须能换行 */
   nav button{
@@ -38,6 +42,7 @@
     display:flex;align-items:center;gap:10px;flex-wrap:wrap;
     background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;
   }
+  .bar-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
   .bar label{color:var(--dim);font-size:12px}
   input,select,button{font-family:inherit;font-size:13px}
   input[type=number],input[type=date],input[type=text],input[type=password],select{
@@ -86,6 +91,10 @@
   .tag.ok{color:var(--ok);border-color:rgba(46,204,113,.35)}
   .tag.bad{color:var(--bad);border-color:rgba(255,95,109,.35)}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}
+  /* 详情块只有「模型 / 伤停+LLM」两块 + 一条通栏文字。auto-fit 在大屏会多建出
+     空的第 3、4 条轨道（第三块 grid-column:1/-1 又把这些空轨道撑住），
+     结果内容只占左半屏。>=721px 固定两列，手机仍是单列。 */
+  @media(min-width:721px){ .grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)} }
   .blk{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:12px}
   .blk>h3{
     margin:0 0 10px;font-size:11px;color:var(--dim);font-weight:600;
@@ -198,32 +207,55 @@
     margin-top:12px;background:rgba(255,95,109,.08);border:1px solid rgba(255,95,109,.35);
     color:#ffb3b9;border-radius:9px;padding:12px 14px;font-size:13px;white-space:pre-wrap;
   }
-  /* ---- 预测页 / 多场预测页的能力介绍 ----
-     面向游客说明「这套东西是怎么算出来的」，会员登录后由 refreshUserIcon 收起 CTA。
-     文案只写代码里真实存在的东西（78 维特征、XGB+双泊松+LLM、赛前存档），不写命中率。 */
-  .hero{
-    position:relative;overflow:hidden;margin-bottom:14px;padding:22px 24px;
-    background:
-      radial-gradient(600px 220px at 88% -30%,rgba(74,158,255,.16),transparent 70%),
-      linear-gradient(135deg,rgba(74,158,255,.08),rgba(23,26,33,.35) 55%,var(--panel));
-    border:1px solid var(--line);border-radius:14px;
+  /* 首页不再放能力介绍（与手机端一致），直接进盘口列表。
+     大屏把 main 放开到整屏宽：不再限制 1240，左右只留 28px 边距。 */
+  @media(min-width:1001px){
+    main{max-width:none;padding:22px 28px}
+    .rtable th,.rtable td{padding:12px 14px;vertical-align:top}
+    .rtable td.cell-act .act{padding:8px 16px}
+    .card{margin-top:16px}
   }
-  .hero-k{font-size:10px;font-weight:700;letter-spacing:2.2px;color:var(--acc);text-transform:uppercase}
-  .hero h2{margin:8px 0;font-size:20px;line-height:1.35;font-weight:600;letter-spacing:.2px}
-  .hero .lead{margin:0;max-width:900px;color:var(--dim);font-size:13px;line-height:1.8}
-  .hero-cta{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}
-  .hero-cta .txt{color:var(--dim);font-size:12.5px}
-  .hero-cta .go{
-    margin-left:auto;display:inline-block;background:var(--acc);border:1px solid var(--acc);
-    color:#04121f;font-size:13px;font-weight:700;padding:8px 18px;border-radius:8px;text-decoration:none;
+  /* 中小屏（721~1080px）：6 列宽表放不下，会挤到字号换行、按钮断字。
+     改成双列卡片：保留每行小标题、按钮不铺满整行，宽度足够时自动两列，
+     把桌面的横向空间用起来，而不是拉成手机那样一列长条。 */
+  @media(min-width:721px) and (max-width:1080px){
+    .tscroll{overflow-x:visible}
+    .rtable{display:block;width:100%;padding:12px}
+    .rtable thead{display:none}
+    .rtable tbody{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px}
+    .rtable tr{
+      display:block;padding:14px 16px;border:1px solid var(--line);
+      border-radius:9px;background:var(--bg);
+    }
+    .rtable tr:hover{background:var(--panel2)}
+    .rtable td{display:block;width:auto;padding:0;border:none;margin-top:10px}
+    .rtable td:first-child{margin-top:0}
+    .rtable td[data-label]::before{
+      content:attr(data-label);display:block;color:var(--dim2);
+      font-size:10px;letter-spacing:.6px;margin-bottom:3px;
+    }
+    .rtable td.cell-act{margin-top:14px}
+    .rtable td.cell-act::before{display:none}
+    .rtable td.cell-act .act{width:auto;min-width:120px;padding:8px 18px;text-align:center}
+    .rtable .odds{gap:10px 18px}
+    .rtable tr.sfc-inline{grid-column:1/-1;padding:0 16px 12px}
+    .rtable tr.sfc-inline > td{padding:0;margin-top:0}
+    #tab-sfc .rtable td.mnum{font-size:22px;line-height:1.25}
+    #tab-sfc .rtable td.mnum a.jump{font-size:22px;font-weight:600}
+    #tab-sfc .rtable .fx{font-size:17px;line-height:1.4}
+    /* 历史复盘里「一期 14 场明细」【保持表格】：套卡片会把一期撑到 3700px，
+       20 期就是 7 万像素的长页。桌面本来也是表格，窄屏交给 .tscroll 横向滚动。 */
+    #tab-history .tscroll{overflow-x:auto}
+    #tab-history .rtable{display:table;padding:0}
+    #tab-history .rtable thead{display:table-header-group}
+    #tab-history .rtable tbody{display:table-row-group}
+    #tab-history .rtable tr{display:table-row;padding:0;border:0;border-radius:0;background:none}
+    #tab-history .rtable tr:hover{background:var(--panel2)}
+    #tab-history .rtable td{display:table-cell;padding:8px 10px;
+                            border-bottom:1px solid var(--line);margin-top:0}
+    #tab-history .rtable td[data-label]::before{display:none}
   }
-  .hero-cta .go:hover{filter:brightness(1.1)}
-  @media(max-width:640px){
-    .hero{padding:18px}
-    .hero h2{font-size:17px}
-    .hero-cta .go{margin-left:0;width:100%;text-align:center}
-  }
-  /* 标题栏的合规小字：桌面跟在标题后面，手机上单独一行、超宽省略（全文在「关于」页） */
+  /* 标题栏的合规小字：桌面跟在标题后面一行显示；手机整行显示，窄机型自动折行（全文在「关于我们」页） */
   .hdr-hint{margin-left:12px;font-size:12px}
   /* 状态栏长短两版：桌面显示完整口径，手机只留「共 N 场 · 更新 HH:MM」 */
   .m-short{display:none}
@@ -263,9 +295,8 @@
     input[type=number],input[type=date],input[type=text],input[type=password],select{font-size:16px}
 
     /* ---- 体彩页手机首屏：只留核心三样「下一场截止 / 日期 / 比赛列表」 ----
-       介绍卡是营销文案 + 注册 CTA，手机上没有就少一块；合规全文在「关于」页，
+       介绍卡已整体移除（PC 也不放）；合规全文在「关于」页，
        标题栏仍保留一行小字。状态栏、截止条、日期按钮全部压成紧凑单行。 */
-    #tab-jc .hero{display:none}
     #tab-jc .bar{padding:8px 10px;gap:8px;border-radius:8px}
     #jc-meta{flex:1;min-width:0;font-size:11px;line-height:1.4;
              white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -299,9 +330,8 @@
     #tab-jc .rtable td.cell-act .act{padding:8px 12px}
 
     /* ---- 胜负14场手机首屏：与体彩页同口径 ----
-       介绍卡（营销文案 + 注册 CTA）收起；状态条一行只留期号/场次；
-       停售条与比赛卡压紧，桌面端完全不受影响。 */
-    #tab-sfc .hero{display:none}
+       介绍卡已整体移除；状态条一行只留期号/场次；
+       停售条与比赛卡压紧，桌面端不受影响。 */
     #tab-sfc .bar{padding:8px 10px;gap:8px;border-radius:8px}
     #sfc-meta{flex:1 1 0;min-width:0;font-size:11px;line-height:1.4;
               white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -353,18 +383,29 @@
   }
   @media(max-width:480px){
     /* 手机上导航会折成 2~3 行；再 sticky 就等于永久占掉 1/4 屏幕，改成随页面滚走 */
-    header{position:static;padding:10px 12px;gap:10px}
+    header{position:relative;padding:10px 12px;gap:10px}
+    /* 退出按钮绝对定位在第一行（标题行）右侧；只让标题行避让，
+       不要给整块 header 留 80px——那会把下面的合规小字和导航也一起压窄 */
+    header.has-logout{padding-right:12px}
+    header.has-logout h1{padding-right:64px}
+    #user-icon-area{top:8px;right:12px}
     h1{font-size:14px}
-    nav{gap:2px}
-    nav button{padding:6px 8px;font-size:12.5px}
-    nav .navlink{padding:6px 8px;font-size:12.5px}
+    /* 菜单固定一行：放不下就横向滑动，不再把「个人中心/关于我们」折到第二行 */
+    nav{gap:2px;flex-wrap:nowrap;max-width:100%;min-width:0;
+        overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+    nav::-webkit-scrollbar{display:none}
+    nav button,nav .navlink{flex:0 0 auto;padding:6px 8px;font-size:12.5px}
     main{padding:14px}
-    /* 合规小字单独一行，11px 刚好放得下；更窄机型省略，全文见「关于」页 */
-    .hdr-hint{width:100%;margin-left:0;font-size:11px;
-              white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    /* 合规小字：全句 33 个字符在 11px 下约 363px，390px 机型刚好整行放下
+       （退出按钮已不占这行）；更窄的看下面 380px 档，再窄用 balance 均衡折行 */
+    .hdr-hint{width:100%;margin-left:0;font-size:11px;line-height:1.5;text-wrap:balance}
+  }
+  @media(max-width:380px){
+    /* 360~380px 机型上 33 个字符 11px 放不下整行，缩到 10px 刚好一行 */
+    .hdr-hint{font-size:10px}
   }
   @media(max-width:360px){
-    /* 320px 下 5 个导航项会把「关于」挤到第二行，各自收紧 4px 正好一行放下 */
+    /* 更窄机型再收紧内边距，一屏内尽量多露出几个菜单 */
     nav button,nav .navlink{padding:6px 6px}
   }
   /* 隧道/网关瞬断时的兜底页：盖住整页，探测 /api/health，恢复后自动刷新 */
@@ -485,14 +526,14 @@
     const icon = document.getElementById("btn-user-icon");
     if (icon) {
       icon.onclick = () => {
-        location.href = "/login.html?v=12";
+        location.href = "/login.html?v=13";
       };
     }
     // 个人中心里的登录按钮也跳独立页
     const ucLogin = document.getElementById("uc-to-login");
-    if (ucLogin) ucLogin.onclick = () => location.href = "/login.html?v=12";
+    if (ucLogin) ucLogin.onclick = () => location.href = "/login.html?v=13";
     const ucReg = document.getElementById("uc-to-register");
-    if (ucReg) ucReg.onclick = () => location.href = "/login.html?v=12#register";
+    if (ucReg) ucReg.onclick = () => location.href = "/login.html?v=13#register";
   });
 })();
 </script>
@@ -501,7 +542,7 @@
 <script>
 // 会话失效检查：页面加载时 + 接口 401 时跳转登录页
 (function(){
-  const LOGIN = "/login.html?v=12";
+  const LOGIN = "/login.html?v=13";
   async function checkSession() {
     const token = localStorage.getItem("token");
     if (!token) return false;
@@ -563,13 +604,13 @@
     <button data-tab="jc" class="on">赛事分析</button>
     <button data-tab="sfc">多场预测</button>
     <button data-tab="predict" id="tab-predict-btn" style="display:none;">开始分析</button>
-    <button data-tab="history">历史预测</button>
+    <button data-tab="history">历史分析</button>
     <!-- admin button added dynamically for admin role -->
     <button id="btn-user-center">个人中心</button>
-    <a class="navlink" href="/legal.html">关于</a>
+    <a class="navlink" href="/legal.html">关于我们</a>
   </nav>
   <span class="hint" id="net" style="display:none"></span>
-  <div id="user-icon-area" style="margin-left:12px;position:relative;">
+  <div id="user-icon-area">
     <button id="btn-logout-direct" style="display:none;background:transparent;border:1px solid var(--bad);color:var(--bad);padding:6px 12px;border-radius:16px;cursor:pointer;font-size:13px;margin-left:8px;">退出</button>
     <div id="user-dropdown" style="display:none;position:absolute;right:0;top:36px;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:140px;z-index:50;padding:6px 0;">
       <div id="dd-login" style="padding:8px 14px;cursor:pointer;">登录</div>
@@ -583,19 +624,11 @@
 <main>
   
   <section id="tab-jc">
-    <div class="hero">
-      <div class="hero-k">JC Matchday Desk</div>
-      <p class="lead">按开赛时间与联赛排列近期赛事，每场分别给出胜平负、净胜球与进球数倾向概率。模型基于历史数据与特征工程给出分析结果，赛前锁定，赛后可回看。</p>
-      <p class="hint" style="margin:12px 0 0;line-height:1.7">本站仅提供体育赛事数据分析与模型研究服务，不涉及任何彩票销售、投注建议或博彩活动。分析结果仅供参考，不构成投资或投注依据。</p>
-      <div class="hero-cta" data-hero-cta>
-        <span class="txt" data-hero-cta-text>游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。</span>
-        <a class="go" data-hero-cta-link href="/login.html?v=12#register">注册 / 开通会员</a>
-      </div>
-    </div>
     <div class="bar">
       <span class="hint" id="jc-meta">加载中 …</span>
-      <span style="margin-left:auto"></span>
-      <button class="act" id="jc-refresh">刷新</button>
+      <div class="bar-actions">
+        <button class="act" id="jc-refresh">刷新</button>
+      </div>
     </div>
     <div class="dl" id="jc-dl"></div>
     <div class="days" id="jc-days"></div>
@@ -604,23 +637,15 @@
 
   
   <section id="tab-sfc" hidden>
-    <div class="hero">
-      <div class="hero-k">14-Match Pool Stack</div>
-      <h2>一期 14 场，逐场建模，整期复盘</h2>
-      <p class="lead">同一批次多场比赛用统一特征口径逐场给出胜平负概率。模型分析结果在赛前锁定存档，赛后可按模型表现回看。</p>
-      <div class="hero-cta" data-hero-cta>
-        <span class="txt" data-hero-cta-text>游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。</span>
-        <a class="go" data-hero-cta-link href="/login.html?v=12#register">注册 / 开通会员</a>
-      </div>
-    </div>
     <div class="bar">
       <span class="hint" id="sfc-meta">加载中 …</span>
-      <span style="margin-left:auto"></span>
-      <button class="act" id="sfc-run"
-        >预测 14 场比赛</button>
-      <button class="act" id="sfc-archive" style="display:none;"
-        title="把本期 14 场 + 赛前预测快照存进库，赛后在「历史」页的【分类=胜负14场】看复盘。打开本页时会自动存一次，这个按钮是手动补一炮">保存本期分析</button>
-      <button class="act" id="sfc-refresh">刷新</button>
+      <div class="bar-actions">
+        <button class="act" id="sfc-run"
+          >分析 14 场赛事</button>
+        <button class="act" id="sfc-archive" style="display:none;"
+          title="把本期 14 场 + 赛前预测快照存进库，赛后在「历史」页的【分类=胜负14场】看复盘。打开本页时会自动存一次，这个按钮是手动补一炮">保存本期分析</button>
+        <button class="act" id="sfc-refresh">刷新</button>
+      </div>
     </div>
     <div class="dl" id="sfc-dl">
       <div class="item">
@@ -634,19 +659,10 @@
 
   
   <section id="tab-predict" hidden>
-    <div class="hero">
-      <div class="hero-k">Match Prediction Stack</div>
-      <h2>一场比赛，三层模型交叉验证</h2>
-      <p class="lead">球队近 5 / 10 场攻防、主客场分化、排名差，与伤停、首发等信息一起进入特征工程；XGBoost 出胜平负与进球倾向，双泊松出比分分布，大模型补阵容与战意分析。三层结果并列展示。</p>
-      <div class="hero-cta" data-hero-cta>
-        <span class="txt" data-hero-cta-text>游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。</span>
-        <a class="go" data-hero-cta-link href="/login.html?v=12#register">注册 / 开通会员</a>
-      </div>
-    </div>
     <div class="bar">
       <label for="fid">比赛 ID</label>
       <input id="fid" type="number" placeholder="输入 fixture_id" autocomplete="off">
-      <button class="act" id="run">开始预测</button>
+      <button class="act" id="run">开始分析</button>
     </div>
     <div id="predict-out"><div class="empty">输入比赛 ID 或从赛事分析/多场预测页点击「开始分析」</div></div>
   </section>
@@ -696,7 +712,8 @@
     <div class="card">
       <div class="hd"><b style="font-size:13px">用户列表</b>
         <span class="hint" id="adm-total"></span>
-        <button class="ghost" id="open-audit" style="margin-left:auto">全部操作日志</button></div>
+        <button class="ghost" id="open-cs" style="margin-left:auto">客服工作台</button>
+        <button class="ghost" id="open-audit">全部操作日志</button></div>
       <div class="bd" style="padding:0;overflow:auto">
         <table class="rtable">
           <thead><tr><th>ID</th><th>用户名</th><th>角色</th><th>状态</th><th>会员</th><th>到期时间</th><th>操作</th></tr></thead>
@@ -1243,7 +1260,7 @@ async function loadIntoPredict(fid) {
   $("#fid").value = fid;
   switchTab("predict");
   $("#predict-out").innerHTML =
-    `<div class="hint" style="margin-top:12px">已载入 fixture <span class="num">${esc(fid)}</span>，点「开始预测」重新跑。</div>`;
+    `<div class="hint" style="margin-top:12px">已载入 fixture <span class="num">${esc(fid)}</span>，点「开始分析」重新跑。</div>`;
 }
 
 /* ---------------- 赛事实时盘口（唯一数据源：赛事官方接口） ----------------
@@ -1853,7 +1870,7 @@ $("#sfc-archive").onclick = async () => {
 async function runOneSfcPredict(fid) {
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=12";
+    location.href = "/login.html?v=13";
     return false;
   }
   const at = "跑于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
@@ -1913,7 +1930,7 @@ async function runSfcPredict() {
   // 未登录提示，不跳转
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=12";
+    location.href = "/login.html?v=13";
     return;
   }
   // 先弹窗提示
@@ -2137,7 +2154,7 @@ async function loadHistory(page) {
     // 401=没登录（历史现在要求登录，免费注册即可看）；403=没会员（如后续收紧）
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看预测记录<br>
-        <a href="/login.html?v=12">去登录</a> · <a href="/login.html?v=12#register">免费注册</a></div>`;
+        <a href="/login.html?v=13">去登录</a> · <a href="/login.html?v=13#register">免费注册</a></div>`;
     } else if (e.status === 403) {
       out.innerHTML = `<div class="empty">开通会员后可查看预测记录<br>
         <a href="/center.html">去个人中心开通</a></div>`;
@@ -2211,7 +2228,7 @@ async function loadSfcHistory(seq) {
     if (seq !== historySeq) return;
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看多场预测复盘<br>
-        <a href="/login.html?v=12">去登录</a> · <a href="/login.html?v=12#register">免费注册</a></div>`;
+        <a href="/login.html?v=13">去登录</a> · <a href="/login.html?v=13#register">免费注册</a></div>`;
     } else {
       out.innerHTML = `<div class="err">加载失败\n${esc(e.message)}</div>`;
     }
@@ -2516,15 +2533,23 @@ setInterval(loadTicker, 5 * 60 * 1000);
 let _token = localStorage.getItem("token") || "";
 window.checkAuth = async function checkAuth() {
   if (!_token) return null;
+  let r;
   try {
-    const r = await fetch("/api/auth/me", { headers: { Authorization: "Bearer " + _token } });
-    if (r.ok) return await r.json();
-  } catch(e) {}
-  _token = ""; localStorage.removeItem("token");
+    r = await fetch("/api/auth/me", { headers: { Authorization: "Bearer " + _token } });
+  } catch(e) {
+    // 网络抖动 / 后端重启中：先保留 token，不能把临时故障当成登录失效
+    return null;
+  }
+  if (r.ok) return await r.json();
+  // 只有明确 401/403（token 过期或被踢）才清本地 token；
+  // 500/502 等是服务端临时故障，清掉会让用户白白重输一次密码
+  if (r.status === 401 || r.status === 403) {
+    _token = ""; localStorage.removeItem("token");
+  }
   return null;
 }
 function requireLogin() {
-  location.href = "/login.html?v=12";
+  location.href = "/login.html?v=13";
   return false;
 }
 /* kind: "expired" = 开过会员但已到期，需续费；"open" = 从未开通；空 = 通用支付框 */
@@ -2561,6 +2586,13 @@ window.loadAdminUsers = async function loadAdminUsers() {
   if (!tb) return;
   tb.innerHTML = `<tr><td colspan="7" class="hint">加载中 …</td></tr>`;
   try {
+    // 只有内置 admin 账号能授予/取消管理员（后端同样强制）；
+    // 其他 role=admin 的账号后台权限一样，但没有这个入口。
+    let canGrantAdmin = false;
+    try {
+      const me = await window.checkAuth();
+      canGrantAdmin = !!(me && me.username === "admin");
+    } catch (e) {}
     const res = await api("/api/auth/admin/users");
     const users = res.body || [];
     const dl = document.getElementById("adm-user-list");
@@ -2574,9 +2606,24 @@ window.loadAdminUsers = async function loadAdminUsers() {
         : `<span style="color:var(--dim2)">非会员</span>`;
       // admin 自己不需要「操作日志」按钮（用户 2026-11-25 要求）
       const auditBtn = `<button class="ghost" data-audit="${esc(u.username)}">操作日志</button>`;
-      const action = u.role === "admin"
-        ? "—"
-        : `<button class="ghost" data-toggle="${u.id}" data-name="${esc(u.username)}">${u.is_active ? "禁用" : "启用"}</button> <button class="ghost" data-reset="${u.id}" data-name="${esc(u.username)}">重置密码</button> ${auditBtn}`;
+      const isBuiltin = u.username === "admin";
+      const isAdmin = u.role === "admin";
+      let action = "—";
+      if (!isBuiltin) {
+        const parts = [];
+        if (!isAdmin) {
+          parts.push(`<button class="ghost" data-toggle="${u.id}" data-name="${esc(u.username)}">${u.is_active ? "禁用" : "启用"}</button>`);
+          parts.push(`<button class="ghost" data-reset="${u.id}" data-name="${esc(u.username)}">重置密码</button>`);
+        }
+        if (canGrantAdmin) {
+          // 菜单名固定「设为管理员」；已经是管理员的行显示「取消管理员」，可撤回
+          parts.push(isAdmin
+            ? `<button class="ghost" data-role="${u.id}" data-name="${esc(u.username)}" data-target="user">取消管理员</button>`
+            : `<button class="ghost" data-role="${u.id}" data-name="${esc(u.username)}" data-target="admin">设为管理员</button>`);
+        }
+        if (!isAdmin) parts.push(auditBtn);
+        if (parts.length) action = parts.join(" ");
+      }
       return `<tr><td data-label="ID">${u.id}</td><td data-label="用户名">${esc(u.username)}</td><td data-label="角色">${esc(u.role)}</td>` +
         `<td data-label="状态">${u.is_active ? "正常" : `<span style="color:var(--bad)">已禁用</span>`}</td>` +
         `<td data-label="会员">${member}</td><td data-label="到期时间">${exp}</td><td data-label="操作">${action}</td></tr>`;
@@ -2595,6 +2642,13 @@ function openAudit(username) {
   if (!w) location.href = url;   // 弹窗被拦截时退回本页跳转
 }
 document.getElementById("open-audit")?.addEventListener("click", () => openAudit(""));
+
+// 客服工作台同样是新页面：左侧会话列表 + 右侧回复窗
+document.getElementById("open-cs")?.addEventListener("click", () => {
+  const url = "/cs-admin.html";
+  const w = window.open(url, "_blank");
+  if (!w) location.href = url;
+});
 
 document.getElementById("adm-open")?.addEventListener("click", async () => {
   const name = document.getElementById("adm-username").value.trim();
@@ -2639,15 +2693,15 @@ document.getElementById("btn-close-login").onclick = () => {
   document.getElementById("login-modal").style.display = "none";
 };
 document.getElementById("btn-login").onclick = () => {
-  location.href = "/login.html?v=12";
+  location.href = "/login.html?v=13";
 };
 // login-page 那套没有配套的登录逻辑（登录要验证码），登录按钮统一指到 /login.html。
 // 注意：#login-page 的 DOM 在这段脚本之后才解析，必须用事件委托，不能直接 getElementById
 document.addEventListener("click", ev => {
-  if (ev.target.closest("#btn-do-login")) location.href = "/login.html?v=12";
+  if (ev.target.closest("#btn-do-login")) location.href = "/login.html?v=13";
 });
 document.getElementById("btn-register").onclick = () => {
-  location.href = "/login.html?v=12#register";
+  location.href = "/login.html?v=13#register";
 };
 
 // 拦截需要登录的按钮
@@ -3019,20 +3073,6 @@ async function refreshUserIcon() {
     document.getElementById("dd-center").style.display = "none";
     document.getElementById("dd-logout").style.display = "none";
   }
-  // 能力介绍的 CTA：会员不再劝注册；已登录但未开会员改成「开通会员」
-  document.querySelectorAll("[data-hero-cta]").forEach(cta => {
-    if (me && me.is_member) { cta.style.display = "none"; return; }
-    cta.style.display = "flex";
-    const a = cta.querySelector("[data-hero-cta-link]");
-    const txt = cta.querySelector("[data-hero-cta-text]");
-    if (me) {
-      if (a) { a.textContent = "开通会员"; a.href = "/center.html"; }
-      if (txt) txt.textContent = "已登录；开通会员后即可运行完整预测、保存赛前快照并查看赛后复盘。";
-    } else {
-      if (a) { a.textContent = "注册 / 开通会员"; a.href = "/login.html?v=12#register"; }
-      if (txt) txt.textContent = "游客可浏览盘口；注册并开通会员后解锁完整预测、赛前存档与赛后复盘。";
-    }
-  });
 }
 refreshUserIcon();
 
@@ -3052,7 +3092,7 @@ document.getElementById("dd-center")?.addEventListener("click", () => {
 });
 document.getElementById("dd-logout")?.addEventListener("click", () => {
   localStorage.removeItem("token");
-  location.href = "/login.html?v=12";
+  location.href = "/login.html?v=13";
 });
 
 // 确保个人中心按钮可点
@@ -3243,7 +3283,7 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
   if(logout){
     logout.onclick = function(){
       localStorage.removeItem("token");
-      location.href = "/login.html?v=12";
+      location.href = "/login.html?v=13";
     };
   }
 })();
@@ -3256,6 +3296,9 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
   function updateLogout(){
     var token = localStorage.getItem("token");
     if(logoutBtn) logoutBtn.style.display = token ? "inline-block" : "none";
+    // 只有退出按钮真的显示时才给 header 右上角留位，未登录不白占导航宽度
+    var hdr = document.querySelector("header");
+    if (hdr) hdr.classList.toggle("has-logout", !!token);
   }
   updateLogout();
   if(logoutBtn){
@@ -3265,30 +3308,10 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
       try {
         if(token) await fetch("/api/auth/logout", {method:"POST", headers:{Authorization:"Bearer "+token}});
       } catch(e) {}
-      location.href = "/login.html?v=12";
+      location.href = "/login.html?v=13";
     };
   }
-  // 手机端：退出按钮跟「个人中心」同一行、放它右边；PC 端留在原来的 user-icon-area。
-  // 只搬 DOM，不动按钮本身的显隐逻辑（updateLogout 继续管 display）。
-  var nav = document.querySelector("header nav");
-  var area = document.getElementById("user-icon-area");
-  var dd = document.getElementById("user-dropdown");
-  var mq = window.matchMedia("(max-width: 480px)");
-  function placeLogout() {
-    if (!logoutBtn || !nav || !area || !dd) return;
-    if (mq.matches) {
-      nav.appendChild(logoutBtn);
-      logoutBtn.style.marginLeft = "2px";
-      area.style.display = "none";
-    } else {
-      area.style.display = "";
-      area.insertBefore(logoutBtn, dd);
-      logoutBtn.style.marginLeft = "8px";
-    }
-  }
-  placeLogout();
-  if (mq.addEventListener) mq.addEventListener("change", placeLogout);
-  else if (mq.addListener) mq.addListener(placeLogout);
+  // 退出按钮固定在 header 右上角（CSS 定位），不再随菜单换行移动。
 
   // also check periodically in case token changes
   setInterval(updateLogout, 2000);
@@ -3342,7 +3365,7 @@ document.addEventListener("click", async function(e) {
   btn.dataset.busy = "1";
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=12";
+    location.href = "/login.html?v=13";
     return;
   }
   // 检查会员状态
@@ -3413,7 +3436,7 @@ async function doPredict(btn, fid) {
   } finally {
     delete btn.dataset.running;
     delete btn.dataset.busy;
-    btn.textContent = "预测比赛";
+    btn.textContent = "开始分析";
     btn.disabled = false;
   }
 }
@@ -3517,6 +3540,31 @@ document.getElementById("adm-users")?.addEventListener("click", ev => {
     return;
   }
 });
+
+document.getElementById("adm-users")?.addEventListener("click", ev => {
+  const btn = ev.target.closest("button[data-role]");
+  if (!btn) return;
+  const target = btn.dataset.target;   // admin = 授予；user = 取消
+  const name = btn.dataset.name || "";
+  const msg = target === "admin"
+    ? `确认把用户「${name}」设为管理员？管理员拥有与 admin 相同的后台权限。`
+    : `确认取消用户「${name}」的管理员身份？取消后该账号恢复为普通用户。`;
+  showModal(msg, {
+    confirm: true,
+    onOk: async () => {
+      try {
+        await api(`/api/auth/admin/users/${btn.dataset.role}/role`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ role: target }),
+        });
+        window.loadAdminUsers();
+      } catch (e) {
+        showModal("操作失败：" + (typeof e.detail === "string" ? e.detail : e.message));
+      }
+    },
+  });
+});
 </script>
 
 <script>
@@ -3556,7 +3604,7 @@ document.getElementById("adm-users")?.addEventListener("click", ev => {
 
 
 <!-- Custom Modal -->
-<div id="custom-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:9999;align-items:center;justify-content:center;">
+<div id="custom-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10050;align-items:center;justify-content:center;">
   <div style="background:var(--panel);border-radius:12px;padding:24px;min-width:280px;max-width:min(400px,calc(100vw - 32px));text-align:center;">
     <p id="modal-msg" style="margin:0 0 20px;font-size:15px;"></p>
     <div id="modal-btns" style="display:flex;gap:12px;justify-content:center;"></div>
@@ -3604,79 +3652,586 @@ function showModal(msg, opts = {}) {
 
 
 
+<style>
+/* 客服聊天窗（京东/淘宝式）：常见问题胶囊 + 消息时间 + 未读数，手机全屏 */
+#cs-box{
+  background:var(--panel);border:1px solid var(--line);border-radius:12px;
+  width:380px;max-width:calc(100vw - 32px);height:480px;
+  max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);
+  display:flex;flex-direction:column;overflow:hidden;
+}
+#cs-head{
+  padding:12px 16px;border-bottom:1px solid var(--line);
+  display:flex;justify-content:space-between;align-items:flex-start;gap:8px;
+}
+#cs-quick{
+  display:flex;gap:6px;padding:8px 10px 0;overflow-x:auto;
+  scrollbar-width:none;flex:0 0 auto;
+}
+#cs-quick::-webkit-scrollbar{display:none}
+.cs-chip{
+  flex:0 0 auto;background:var(--panel2);border:1px solid var(--line);
+  color:var(--fg);font-size:12px;padding:5px 10px;border-radius:14px;
+  cursor:pointer;font-family:inherit;white-space:nowrap;
+}
+.cs-chip:hover{border-color:var(--acc);color:var(--acc)}
+#cs-end{
+  font-size:13px;font-weight:600;color:#fff;background:var(--bad);
+  border:1px solid var(--bad);border-radius:6px;padding:7px 14px;
+  cursor:pointer;font-family:inherit;white-space:nowrap;line-height:1.2;
+}
+#cs-end:hover{background:#ff4757;border-color:#ff4757}
+#cs-rate-stars{display:flex;justify-content:center;gap:8px;font-size:32px;line-height:1;user-select:none}
+#cs-rate-stars span{cursor:pointer;color:var(--dim2);transition:transform .1s}
+#cs-rate-stars span:hover{transform:scale(1.12)}
+#cs-rate-stars span.on{color:#f5b301}
+#cs-rate-comment{width:100%;box-sizing:border-box;resize:none;background:var(--bg);border:1px solid var(--line);color:var(--fg);padding:8px;border-radius:6px;font-size:16px;font-family:inherit}
+#cs-msgs{flex:1;overflow-y:auto;padding:12px;font-size:13px}
+/* iOS 聚焦 <16px 的输入框会自动放大整页（显得框特别大、还要手动缩小） */
+#cs-input{font-size:16px}
+.cs-time{font-size:10px;color:var(--dim2);margin:2px 4px 0}
+#cs-unread{
+  position:absolute;top:-3px;right:-3px;min-width:16px;height:16px;padding:0 4px;
+  border-radius:8px;background:var(--bad);color:#fff;font-size:10px;
+  line-height:16px;text-align:center;display:none;
+}
+/* 管理员专属：客服消息入口（有用户留言时亮未读数） */
+#cs-admin-fab{
+  position:fixed;right:20px;bottom:144px;display:none;align-items:center;gap:6px;
+  background:var(--panel2);border:1px solid var(--line);color:var(--fg);
+  padding:8px 12px;border-radius:20px;font-size:12px;font-family:inherit;
+  cursor:pointer;z-index:9998;box-shadow:0 4px 12px rgba(0,0,0,.35);white-space:nowrap;
+}
+#cs-admin-fab:hover{border-color:var(--acc);color:var(--acc)}
+#cs-admin-unread{
+  position:absolute;top:-5px;right:-5px;min-width:16px;height:16px;padding:0 4px;
+  border-radius:8px;background:var(--bad);color:#fff;font-size:10px;line-height:16px;
+  text-align:center;display:none;
+}
+@media(max-width:480px){
+  /* 100dvh 才排除手机浏览器地址栏/工具栏，否则输入框会被顶到屏幕外 */
+  #cs-box{width:100%;max-width:none;height:100%;height:100dvh;max-height:none;border-radius:0;border:none}
+  #cs-msgs{font-size:14px}
+  #cs-end{font-size:14px;padding:8px 16px}
+}
+/* PC 端：客服窗停靠左侧、不挡页面（像常见站点的在线客服），并放大窗口 */
+@media(min-width:721px){
+  #cs-btn{left:20px;right:auto}
+  #cs-modal{
+    background:transparent;pointer-events:none;
+    justify-content:flex-start;align-items:flex-end;padding:24px;
+  }
+  #cs-box{
+    pointer-events:auto;
+    width:480px;height:min(680px,calc(100dvh - 48px));
+    max-width:calc(100vw - 48px);max-height:calc(100dvh - 48px);
+    box-shadow:0 12px 40px rgba(0,0,0,.45);
+  }
+}
+</style>
 <!-- 客服浮动按钮 -->
 <div id="cs-btn" title="联系客服">
   <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/></svg>
+  <span id="cs-unread"></span>
 </div>
-<div id="cs-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10000;align-items:center;justify-content:center;">
-  <div style="background:var(--panel);border:1px solid var(--line);border-radius:12px;width:380px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;height:480px;">
-    <div style="padding:14px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;">
-      <b>客服会话</b>
-      <span onclick="document.getElementById('cs-modal').style.display='none'" style="cursor:pointer;color:var(--dim);">✕</span>
+<div id="cs-modal" style="display:none">
+  <div id="cs-box">
+    <div id="cs-head">
+      <div>
+        <b style="font-size:14px">在线客服</b>
+        <div id="cs-service" style="font-size:11px;color:var(--dim2);margin-top:2px">人工客服 · 留言后请等待回复</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex:0 0 auto">
+        <button id="cs-end" type="button" title="结束本次客服会话">结束聊天</button>
+        <span id="cs-close" style="cursor:pointer;color:var(--dim);padding:2px 4px;">✕</span>
+      </div>
     </div>
-    <div id="cs-msgs" style="flex:1;overflow-y:auto;padding:12px;font-size:13px;"></div>
+    <div id="cs-quick">
+      <button class="cs-chip" data-faq="open" data-q="会员怎么开通">会员开通</button>
+      <button class="cs-chip" data-faq="price" data-q="会员多少钱">价格</button>
+      <button class="cs-chip" data-faq="pay" data-q="怎么付款">支付方式</button>
+      <button class="cs-chip" data-faq="how" data-q="怎么使用">使用方法</button>
+    </div>
+    <div id="cs-msgs"></div>
+    <div id="cs-err" style="display:none;color:var(--bad);font-size:12px;padding:6px 12px 0;"></div>
     <div style="padding:10px;border-top:1px solid var(--line);display:flex;gap:8px;">
-      <input id="cs-input" type="text" placeholder="输入消息..." style="flex:1;background:var(--bg);border:1px solid var(--line);color:var(--fg);padding:8px;border-radius:6px;">
+      <input id="cs-input" type="text" maxlength="2000" placeholder="输入消息，回车发送..." style="flex:1;background:var(--bg);border:1px solid var(--line);color:var(--fg);padding:8px;border-radius:6px;">
       <button id="cs-send" class="act" style="padding:8px 14px;">发送</button>
     </div>
   </div>
 </div>
+<!-- 结束会话后的客服评价（淘宝式：结束聊天 → 星级 + 选填评价） -->
+<div id="cs-rating-modal" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:10060;align-items:center;justify-content:center;">
+  <div style="background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:22px;width:min(340px,calc(100vw - 32px));">
+    <div id="cs-rate-form">
+      <h3 style="margin:0 0 6px;font-size:16px;text-align:center;">请评价本次服务</h3>
+      <p style="margin:0 0 14px;font-size:12px;color:var(--dim);text-align:center;">您的评价会帮助我们做得更好</p>
+      <div id="cs-rate-stars">
+        <span data-v="1">☆</span><span data-v="2">☆</span><span data-v="3">☆</span><span data-v="4">☆</span><span data-v="5">☆</span>
+      </div>
+      <div id="cs-star-tip" style="text-align:center;font-size:12px;color:var(--dim2);height:18px;margin:6px 0 8px;">点击星星评分</div>
+      <textarea id="cs-rate-comment" rows="3" maxlength="500" placeholder="补充评价（选填）"></textarea>
+      <button id="cs-rate-submit" class="act" style="width:100%;margin-top:12px;padding:9px;">提交评价</button>
+      <button id="cs-rate-skip" type="button" style="width:100%;margin-top:8px;background:none;border:none;color:var(--dim);font-size:12px;cursor:pointer;font-family:inherit;">稍后再说</button>
+    </div>
+    <div id="cs-rate-done" style="display:none;text-align:center;padding:14px 0;">
+      <div style="font-size:32px;line-height:1;">🎉</div>
+      <h3 style="margin:10px 0 6px;font-size:16px;">感谢您的评价</h3>
+      <p style="margin:0;font-size:12px;color:var(--dim);">我们会继续努力为您服务</p>
+    </div>
+  </div>
+</div>
+<button id="cs-admin-fab" type="button" title="客服消息">
+  客服消息
+  <span id="cs-admin-unread"></span>
+</button>
 <script>
 (function() {
   let csSessionId = null;
+  let csTimer = null;      // 客服窗打开期间轮询，关掉就停
+  let idleTimer = null;    // 3 分钟没发也没收到消息就断开
+  const IDLE_MS = 3 * 60 * 1000;
+  let csSig = "";          // 消息 id 签名：没新消息就不重绘，避免滚动条每 3 秒跳一次
+  let csMsgs = [];         // 已加载的历史；轮询只拉 after_id 之后的增量
+  const SID_KEY = "cs_sid";        // 记住会话，关着窗口也能轮询有没有新回复
+  const SEEN_KEY = "cs_last_seen"; // 已读到的最大消息 id，用来算未读数
   const btn = document.getElementById("cs-btn");
   const modal = document.getElementById("cs-modal");
   const msgsEl = document.getElementById("cs-msgs");
   const input = document.getElementById("cs-input");
   const sendBtn = document.getElementById("cs-send");
+  const closeEl = document.getElementById("cs-close");
+  const unreadEl = document.getElementById("cs-unread");
+  const endEl = document.getElementById("cs-end");
+  const rateModal = document.getElementById("cs-rating-modal");
+  const rateForm = document.getElementById("cs-rate-form");
+  const rateDone = document.getElementById("cs-rate-done");
+  const rateComment = document.getElementById("cs-rate-comment");
+  const rateSubmit = document.getElementById("cs-rate-submit");
+  const rateSkip = document.getElementById("cs-rate-skip");
+  const starTip = document.getElementById("cs-star-tip");
+  const serviceEl = document.getElementById("cs-service");
+  const errEl = document.getElementById("cs-err");
+  let rateValue = 0;
 
-  async function loadMsgs() {
-    if (!csSessionId) return;
+  // 发送/连接失败要让人看得见，不能静默吞掉（客服是唯一联系方式）
+  function csErr(msg) { errEl.textContent = msg; errEl.style.display = "block"; }
+  function csErrClear() { errEl.textContent = ""; errEl.style.display = "none"; }
+  let rateSessionId = null;
+
+  const csEsc = s => String(s ?? "").replace(/[&<>"']/g,
+    c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+
+  function isOpen() { return modal.style.display !== "none"; }
+  function stopPoll() { if (csTimer) { clearInterval(csTimer); csTimer = null; } }
+  function startPoll() { stopPoll(); csTimer = setInterval(loadMsgs, 3000); }
+  function clearIdle() { if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; } }
+  function resetIdle() {
+    clearIdle();
+    if (!isOpen()) return;
+    idleTimer = setTimeout(disconnectIdle, IDLE_MS);
+  }
+  function disconnectIdle() {
+    // 3 分钟没有操作：只关窗、停轮询；服务端会话还保留着，
+    // 下次打开会接回同一段会话，历史不会因为关窗而断掉。
+    stopPoll();
+    clearIdle();
+    modal.style.display = "none";
+    localStorage.removeItem(SID_KEY);
+    // 保留 SEEN_KEY：客服之后主动联系时，未读红点还能从这个位置往后算
+    csSessionId = null;
+    csSig = "";
+    csMsgs = [];
+    hideUnread();
+  }
+  function hideUnread() { unreadEl.style.display = "none"; }
+  function showUnread(n) {
+    unreadEl.textContent = n > 9 ? "9+" : String(n);
+    unreadEl.style.display = "block";
+  }
+
+  // 后端时间是 UTC（isoformat 不带时区），补 Z 后按本地时间显示
+  function fmtCsTime(iso) {
+    if (!iso) return "";
+    const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z");
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleString("zh-CN", {
+      month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
+    });
+  }
+
+  async function fetchHistory(afterId) {
     const token = localStorage.getItem("token");
-    if (!token) return;
-    const r = await fetch("/api/cs/messages?session_id=" + csSessionId, {
+    if (!token) return null;
+    const r = await fetch("/api/cs/my-history" + (afterId ? "?after_id=" + afterId : ""), {
       headers: { Authorization: "Bearer " + token }
     });
-    if (!r.ok) return;
-    const list = await r.json();
-    msgsEl.innerHTML = list.map(m =>
-      `<div style="margin:6px 0;text-align:${m.sender==="user"?"right":"left"}">
-        <span style="display:inline-block;background:${m.sender==="user"?"#4a9eff":"#2a3040"};color:#fff;padding:6px 10px;border-radius:8px;max-width:80%">${m.content}</span>
-      </div>`
-    ).join("");
-    msgsEl.scrollTop = msgsEl.scrollHeight;
+    if (!r.ok) return null;
+    return r.json();
+  }
+
+  async function loadMsgs(force) {
+    if (!csSessionId) return;
+    try {
+      const lastId = csMsgs.length ? csMsgs[csMsgs.length - 1].id : 0;
+      const list = await fetchHistory(lastId);
+      if (!list) return;
+      if (!list.length && !force) return;   // 轮询没有新消息，直接结束（最省）
+      let added = 0;
+      if (list.length) {
+        // 慢网下两次轮询可能都从同一个 lastId 拉，返回同一批消息；
+        // 按 id 去重，否则同一条客服回复会在聊天窗里出现两次。
+        const have = new Set(csMsgs.map(m => m.id));
+        const add = list.filter(m => !have.has(m.id));
+        added = add.length;
+        if (!added && !force) return;
+        csMsgs = csMsgs.concat(add);
+      }
+      const sig = csMsgs.map(m => m.id).join(",");
+      if (force || sig !== csSig) {
+        csSig = sig;
+        let prevSid = null;
+        const parts = [];
+        for (const m of csMsgs) {
+          if (prevSid !== null && m.session_id !== prevSid) {
+            // 客服主动联系/重新发起后可能跨会话；会员端也把历史合并显示
+            parts.push(`<div style="text-align:center;font-size:10px;color:var(--dim2);border-top:1px dashed var(--line);margin:10px 0;padding-top:6px">会话断开 · ${csEsc(fmtCsTime(m.created_at))} 起</div>`);
+          }
+          prevSid = m.session_id;
+          // 会话开始/结束这类系统事件居中显示，不当成聊天气泡
+          if (m.sender === "system") {
+            parts.push(`<div style="text-align:center;font-size:11px;color:var(--dim2);margin:10px 0">${csEsc(m.content)} · ${csEsc(fmtCsTime(m.created_at))}</div>`);
+            continue;
+          }
+          const mine = m.sender === "user";
+          const who = m.sender === "bot" ? "提示" : (m.sender === "admin" ? "客服" : "");
+          const bg = mine ? "#4a9eff" : (m.sender === "bot" ? "#1f3a2c" : "#2a3040");
+          parts.push(`<div style="margin:6px 0;text-align:${mine ? "right" : "left"}">
+            ${who ? `<div style="font-size:10px;color:var(--dim2);margin:0 4px 2px">${who}</div>` : ""}
+            <span style="display:inline-block;background:${bg};color:#fff;padding:6px 10px;border-radius:8px;max-width:80%;text-align:left;word-break:break-word">${csEsc(m.content)}</span>
+            <div class="cs-time" style="text-align:${mine ? "right" : "left"}">${csEsc(fmtCsTime(m.created_at))}</div>
+          </div>`);
+        }
+        msgsEl.innerHTML = parts.join("");
+        msgsEl.scrollTop = msgsEl.scrollHeight;
+        if (isOpen() && added) resetIdle();   // 收到新消息也算还在聊
+      }
+      if (isOpen() && csMsgs.length) {
+        localStorage.setItem(SEEN_KEY, String(csMsgs[csMsgs.length - 1].id));
+        hideUnread();
+      }
+    } catch (e) {}
+  }
+
+  // 客服在不在线：有客服最近 60 秒内活跃就算在线（不代表承诺秒回）
+  async function refreshServiceStatus() {
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    try {
+      const r = await fetch("/api/cs/service-status", {
+        headers: { Authorization: "Bearer " + token }, cache: "no-store"
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      serviceEl.textContent = d.online
+        ? "客服在线 · 留言后请等待回复"
+        : "客服当前离线 · 留言后上线会回复";
+      serviceEl.style.color = d.online ? "var(--ok)" : "var(--dim2)";
+    } catch (e) {}
+  }
+
+  // 窗口关着时每 20 秒查一次：客服可能主动联系，未读不只在当前会话里
+  async function pollUnread() {
+    if (document.hidden || isOpen()) return;
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    try {
+      const seen = Number(localStorage.getItem(SEEN_KEY) || 0);
+      const r = await fetch("/api/cs/my-unread?after=" + seen, {
+        headers: { Authorization: "Bearer " + token }
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d.count > 0) showUnread(d.count); else hideUnread();
+    } catch (e) {}
   }
 
   btn.onclick = async function() {
     const token = localStorage.getItem("token");
-    if (!token) { location.href = "/login.html?v=12"; return; }
+    if (!token) { location.href = "/login.html?v=13"; return; }
     modal.style.display = "flex";
-    const r = await fetch("/api/cs/session", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + token }
-    });
+    hideUnread();
+    csErrClear();
+    refreshServiceStatus();
+    let r;
+    try {
+      r = await fetch("/api/cs/session", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token }
+      });
+    } catch (e) {
+      csErr("连接客服失败，请检查网络后重试");
+      return;
+    }
     if (r.ok) {
       const d = await r.json();
       csSessionId = d.session_id;
-      loadMsgs();
+      localStorage.setItem(SID_KEY, String(d.session_id));
+      csMsgs = [];
+      csSig = "";
+      await loadMsgs(true);
+      startPoll();
+      resetIdle();
+    } else if (r.status === 401) {
+      location.href = "/login.html?v=13";
+    } else {
+      csErr("连接客服失败，请稍后重试");
     }
   };
 
-  sendBtn.onclick = async function() {
-    const text = input.value.trim();
-    if (!text || !csSessionId) return;
+  closeEl.onclick = function() {
+    modal.style.display = "none";
+    stopPoll();
+    clearIdle();
+    pollUnread();   // 关掉后立刻看看有没有漏掉的回复
+  };
+
+  // ---- 淘宝式收尾：会员主动「结束聊天」→ 提交评价 ----
+  function renderStars(v) {
+    document.querySelectorAll("#cs-rate-stars span").forEach(function(s) {
+      const n = Number(s.dataset.v);
+      s.textContent = n <= v ? "★" : "☆";
+      s.classList.toggle("on", n <= v);
+    });
+    starTip.textContent = v ? ["", "非常差", "差", "一般", "满意", "非常满意"][v] : "点击星星评分";
+  }
+  document.querySelectorAll("#cs-rate-stars span").forEach(function(s) {
+    s.addEventListener("click", function() {
+      rateValue = Number(s.dataset.v);
+      renderStars(rateValue);
+    });
+  });
+  function openRating(sid) {
+    rateSessionId = sid;
+    rateValue = 0;
+    renderStars(0);
+    rateComment.value = "";
+    rateForm.style.display = "block";
+    rateDone.style.display = "none";
+    rateSubmit.disabled = false;
+    rateModal.style.display = "flex";
+  }
+  function closeRating() { rateModal.style.display = "none"; }
+  rateSkip.onclick = closeRating;
+  rateSubmit.onclick = function() {
+    if (!rateValue) { starTip.textContent = "请先选择星级"; return; }
     const token = localStorage.getItem("token");
-    const r = await fetch("/api/cs/message", {
+    rateSubmit.disabled = true;
+    fetch("/api/cs/rating", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({
+        session_id: rateSessionId,
+        rating: rateValue,
+        comment: rateComment.value.trim()
+      })
+    }).then(function(r) {
+      if (r.status === 401) { location.href = "/login.html?v=13"; throw new Error("401"); }
+      if (!r.ok) throw new Error("rate failed");
+      return r.json();
+    }).then(function() {
+      rateForm.style.display = "none";
+      rateDone.style.display = "block";
+      setTimeout(closeRating, 1600);
+    }).catch(function() {
+      rateSubmit.disabled = false;
+      starTip.textContent = "提交失败，请稍后重试";
+    });
+  };
+  endEl.onclick = function() {
+    if (!csSessionId) return;
+    const sid = csSessionId;
+    clearIdle();   // 等用户确认时先别让 3 分钟计时器把窗关掉
+    showModal("确定结束本次会话吗？结束后可以为客服评价。", {
+      confirm: true,
+      onCancel: resetIdle,
+      onOk: function() {
+        const token = localStorage.getItem("token");
+        fetch("/api/cs/close", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify({ session_id: sid })
+        }).catch(function() {}).finally(function() {
+          stopPoll();
+          clearIdle();
+          modal.style.display = "none";
+          localStorage.removeItem(SID_KEY);
+          // 保留 SEEN_KEY：客服结束/超时后仍可主动联系，红点继续往后算
+          csSessionId = null;
+          csSig = "";
+          csMsgs = [];
+          hideUnread();
+          openRating(sid);
+        });
+      }
+    });
+  };
+
+  function sendCurrent() {
+    const text = input.value.trim();
+    if (!text) return;
+    if (!csSessionId) {
+      csErr("会话尚未建立，请关闭窗口后重新打开客服");
+      return;
+    }
+    const token = localStorage.getItem("token");
+    csErrClear();
+    sendBtn.disabled = true;
+    fetch("/api/cs/message", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
       body: JSON.stringify({ content: text, session_id: csSessionId })
+    }).then(function(r) {
+      if (r.ok) {
+        input.value = "";
+        return r.json().then(function(d) {
+          // 会话被结束/长时间归档后，服务端会换新会话，这里同步一下 id
+          if (d && d.session_id) {
+            csSessionId = d.session_id;
+            localStorage.setItem(SID_KEY, String(d.session_id));
+          }
+          return loadMsgs(true);
+        });
+      }
+      if (r.status === 401) {
+        location.href = "/login.html?v=13";
+        return;
+      }
+      if (r.status === 422) {
+        csErr("消息内容不合法（最长 2000 字）");
+      } else {
+        csErr("发送失败，请稍后重试");
+      }
+    }).catch(function() {
+      csErr("网络异常，消息没有发出去，请重试");
+    }).finally(function() {
+      sendBtn.disabled = false;
+      resetIdle();
     });
-    if (r.ok) {
-      input.value = "";
-      loadMsgs();
+  }
+  sendBtn.onclick = sendCurrent;
+  input.onkeydown = function(e) { if (e.key === "Enter") sendCurrent(); };
+  input.addEventListener("input", function() { csErrClear(); resetIdle(); });
+
+  // 快捷问题：点击后把对应提示写进会话（用户主动触发；普通消息仍然不自动回复）
+  async function sendFaq(key) {
+    const token = localStorage.getItem("token");
+    if (!token) return;
+    csErrClear();
+    try {
+      let sid = csSessionId;
+      if (!sid) {
+        const r0 = await fetch("/api/cs/session", {
+          method: "POST",
+          headers: { Authorization: "Bearer " + token }
+        });
+        if (!r0.ok) {
+          if (r0.status === 401) { location.href = "/login.html?v=13"; return; }
+          csErr("连接客服失败，请稍后重试");
+          return;
+        }
+        const d0 = await r0.json();
+        sid = d0.session_id;
+        csSessionId = sid;
+        localStorage.setItem(SID_KEY, String(sid));
+      }
+      const r = await fetch("/api/cs/faq", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ key: key, session_id: sid })
+      });
+      if (!r.ok) {
+        csErr("发送失败，请稍后重试");
+        return;
+      }
+      const d = await r.json();
+      if (d && d.session_id) {
+        csSessionId = d.session_id;
+        localStorage.setItem(SID_KEY, String(d.session_id));
+      }
+      await loadMsgs(true);
+      resetIdle();
+    } catch (e) {
+      csErr("网络异常，消息没有发出去，请重试");
     }
-  };
-  input.onkeydown = function(e) { if (e.key === "Enter") sendBtn.click(); };
+  }
+  document.querySelectorAll(".cs-chip").forEach(function(ch) {
+    ch.addEventListener("click", function() {
+      if (ch.dataset.faq) { sendFaq(ch.dataset.faq); return; }
+      input.value = ch.dataset.q || ch.textContent;
+      input.focus();
+      resetIdle();
+    });
+  });
+
+  setInterval(pollUnread, 20000);
+  setTimeout(pollUnread, 1500);
+  setInterval(refreshServiceStatus, 20000);
+  setTimeout(refreshServiceStatus, 1500);
+})();
+</script>
+
+<script>
+// 管理员专属「客服消息」入口：主页面一直显示未读数，点开进入 QQ/微信式工作台。
+// 普通用户不显示；未读 = 最近一次管理员回复之后用户又发来的消息数。
+(function() {
+  const token = localStorage.getItem("token");
+  if (!token) return;
+  let fab = null, badge = null, timer = null;
+
+  async function update() {
+    try {
+      const r = await fetch("/api/cs/sessions", {
+        headers: { Authorization: "Bearer " + token }, cache: "no-store"
+      });
+      if (!r.ok) return;
+      const list = await r.json();
+      const waiting = list.filter(s => s.waiting).length;
+      const unread = list.reduce((n, s) => n + (s.unread || 0), 0);
+      const n = unread || waiting;
+      if (n > 0) {
+        badge.textContent = n > 99 ? "99+" : String(n);
+        badge.style.display = "block";
+        fab.title = "客服消息：" + n + " 条未读";
+      } else {
+        badge.style.display = "none";
+        fab.title = "客服消息";
+      }
+    } catch (e) {}
+  }
+
+  document.addEventListener("DOMContentLoaded", async function() {
+    fab = document.getElementById("cs-admin-fab");
+    badge = document.getElementById("cs-admin-unread");
+    if (!fab) return;
+    fab.onclick = function() {
+      // 手机端同一页打开（返回键就能回分析台）；电脑端开新标签，边看分析边回消息
+      if (window.matchMedia("(max-width:720px)").matches) location.href = "/cs-admin.html";
+      else window.open("/cs-admin.html", "_blank");
+    };
+    try {
+      const r = await fetch("/api/auth/me", {
+        headers: { Authorization: "Bearer " + token }, cache: "no-store"
+      });
+      if (!r.ok) return;
+      const me = await r.json();
+      if (me.role !== "admin") return;
+      fab.style.display = "flex";
+      update();
+      timer = setInterval(update, 15000);
+    } catch (e) {}
+  });
 })();
 </script>
 
