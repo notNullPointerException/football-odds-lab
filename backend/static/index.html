@@ -636,8 +636,8 @@
 <header>
   <h1>AI Football · 分析台</h1><span class="hint hdr-hint">仅供体育数据分析与模型研究，不提供任何投注建议、彩票销售或博彩服务</span>
   <nav>
-    <button data-tab="jc" class="on">赛事分析</button>
-    <button data-tab="sfc">多场预测</button>
+    <button data-tab="jc" class="on">竞彩</button>
+    <button data-tab="sfc">胜负14场</button>
     <button data-tab="predict" id="tab-predict-btn" style="display:none;">开始分析</button>
     <button data-tab="history">历史分析</button>
     <!-- admin button added dynamically for admin role -->
@@ -709,11 +709,10 @@
       <label for="h-date">批次日</label>
       <input id="h-date" type="date" >
       <label for="h-cat">分类</label>
-      <select id="h-cat" title="按场次的分析记录；多场预测=按批次的分析回看；体彩历史=历史赛果">
+      <select id="h-cat" title="按场次的分析记录；竞彩=竞彩历史赛果；胜负14场=按期复盘">
         <option value="">全部</option>
-        <option value="jingzu">竞彩 jingzu</option>
-        <option value="sfc14">多场预测</option>
-        <option value="jch">体彩历史</option>
+        <option value="jch">竞彩</option>
+        <option value="sfc14">胜负14场</option>
       </select>
       <label for="h-range" id="h-range-lab" hidden>年份</label>
       <select id="h-range" hidden>
@@ -2325,9 +2324,9 @@ async function loadSfcHistory(seq) {
       out.innerHTML = total
         ? `<div class="empty">本页没有数据 —— 当前共 ${total} 期、${pages} 页，
              请回到第 1~${pages} 页</div>`
-        : `<div class="empty">还没有归档过任何一期多场预测。<br>
-             存档是打开「胜负14场」页时自动做的（也可手动点「保存本期分析」）——
-             赛事上游只返回当前期，翻期之后这一期的对阵和赔率就再也取不回来了。</div>`;
+        : `<div class="empty">还没有已开奖的胜负14场复盘。<br>
+             存档是打开「胜负14场」页时自动做的（也可手动点「保存本期分析」），
+             只显示已经开奖的期号，当前期开奖后会自动出现在这里。</div>`;
       $("#h-total").textContent =
         total ? `共 ${total} 期 · 第 ${state.page}/${pages} 页` : "共 0 期";
       if (total) renderPager(pages);
@@ -2345,7 +2344,7 @@ async function loadSfcHistory(seq) {
   } catch (e) {
     if (seq !== historySeq) return;
     if (e.status === 401) {
-      out.innerHTML = `<div class="empty">登录后可查看多场预测复盘<br>
+      out.innerHTML = `<div class="empty">登录后可查看胜负14场复盘<br>
         <a href="/login.html?v=14">去登录</a> · <a href="/login.html?v=14#register">免费注册</a></div>`;
     } else {
       out.innerHTML = `<div class="err">加载失败\n${esc(e.message)}</div>`;
@@ -2428,7 +2427,7 @@ async function loadJcHistory(seq) {
     const { data = [], total = 0, summary = {} } = res.body || {};
     state.total = total;
     state.loaded = true;
-    showNet(`体彩历史 · ${res.status} · ${res.ms}ms`);
+    showNet(`竞彩历史 · ${res.status} · ${res.ms}ms`);
 
     const pages = Math.max(1, Math.ceil(total / state.size));
     if (!data.length) {
@@ -3972,7 +3971,40 @@ function showModal(msg, opts = {}) {
 </style>
 <!-- 客服浮动按钮 -->
 <div id="cs-btn" title="联系客服">
-  <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm-1-13h2v6h-2zm0 8h2v2h-2z"/></svg>
+  <svg viewBox="0 0 48 48" style="width:52px;height:52px;display:block;fill:none" aria-hidden="true">
+    <defs>
+      <linearGradient id="cs-avatar-bg" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#eaf3ff"/>
+        <stop offset="1" stop-color="#cfe2ff"/>
+      </linearGradient>
+    </defs>
+    <circle cx="24" cy="24" r="24" fill="url(#cs-avatar-bg)"/>
+    <!-- 头发（后层） -->
+    <path d="M24 6.8c-7.4 0-12.6 5.4-12.6 13.2 0 4.4.7 8.3 2 11.8L24 34l10.6-2.2c1.3-3.5 2-7.4 2-11.8 0-7.8-5.2-13.2-12.6-13.2z" fill="#4a2f27"/>
+    <!-- 脖子 -->
+    <path d="M21 29.6h6v6.4c0 1.6-1.3 2.9-3 2.9s-3-1.3-3-2.9z" fill="#f2c39e"/>
+    <!-- 脸 -->
+    <ellipse cx="24" cy="22.4" rx="8.6" ry="9.8" fill="#ffd8b8"/>
+    <!-- 刘海 -->
+    <path d="M15 21.6c0-5.8 3.7-9.6 9-9.6s9 3.8 9 9.6c-1.2-3.6-4.3-5.7-9-5.7s-7.8 2.1-9 5.7z" fill="#4a2f27"/>
+    <!-- 眼睛 / 腮红 / 微笑 -->
+    <circle cx="20.7" cy="22.4" r="1.05" fill="#33231e"/>
+    <circle cx="27.3" cy="22.4" r="1.05" fill="#33231e"/>
+    <ellipse cx="18.8" cy="25.6" rx="1.4" ry=".9" fill="#ffb9a0" opacity=".7"/>
+    <ellipse cx="29.2" cy="25.6" rx="1.4" ry=".9" fill="#ffb9a0" opacity=".7"/>
+    <path d="M21.5 26.9c.7.8 1.5 1.2 2.5 1.2s1.8-.4 2.5-1.2" fill="none" stroke="#c46a4a" stroke-width="1" stroke-linecap="round"/>
+    <!-- 西装 / 白领 -->
+    <path d="M8.5 48c.7-7.2 6.6-12 15.5-12s14.8 4.8 15.5 12z" fill="#33518f"/>
+    <path d="M19 36.6c1.4 1.5 3 2.3 5 2.3s3.6-.8 5-2.3l2 1.4c-1.9 2-4.2 3.1-7 3.1s-5.1-1.1-7-3.1z" fill="#fff"/>
+    <!-- 耳机头梁 / 耳罩 / 麦克风 -->
+    <path d="M12.2 23.2v-1.9a11.8 11.8 0 0 1 23.6 0v1.9" fill="none" stroke="#2f3b4f" stroke-width="2.6" stroke-linecap="round"/>
+    <rect x="9.4" y="20.2" width="5" height="9.4" rx="2.5" fill="#2f3b4f"/>
+    <rect x="33.6" y="20.2" width="5" height="9.4" rx="2.5" fill="#2f3b4f"/>
+    <rect x="10.4" y="21.4" width="2" height="7" rx="1" fill="#4a5a75"/>
+    <rect x="34.6" y="21.4" width="2" height="7" rx="1" fill="#4a5a75"/>
+    <path d="M11.9 29.2v.8c0 2.3 1.9 4.2 4.2 4.2h4" fill="none" stroke="#2f3b4f" stroke-width="1.8" stroke-linecap="round"/>
+    <circle cx="20.5" cy="34.2" r="1.6" fill="#2f3b4f"/>
+  </svg>
   <span id="cs-unread"></span>
 </div>
 <div id="cs-modal" style="display:none">

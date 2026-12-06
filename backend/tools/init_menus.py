@@ -15,7 +15,7 @@ def init():
     
     # Default menus
     menus = [
-        {"name": "体彩", "code": "jc", "sort_order": 1},
+        {"name": "竞彩", "code": "jc", "sort_order": 1},
         {"name": "胜负14场", "code": "sfc", "sort_order": 2},
         {"name": "分析赛事", "code": "predict", "sort_order": 3},
         {"name": "历史分析", "code": "history", "sort_order": 4},

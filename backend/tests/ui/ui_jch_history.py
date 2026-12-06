@@ -1,4 +1,4 @@
-"""体彩历史（历史分析）UI 冒烟：分类切换、汇总、年份筛选、关键词、分页、手机布局。"""
+"""竞彩历史（历史分析）UI 冒烟：菜单/分类命名、汇总、年份筛选、关键词、分页、手机布局。"""
 import base64, json, subprocess, sys, time, urllib.request
 import websocket
 
@@ -103,7 +103,13 @@ def desktop_test():
                 break
         check("历史页打开", opened)
 
-        # 切到体彩历史
+        # 命名口径：菜单=竞彩/胜负14场，分类下拉=全部/竞彩/胜负14场
+        navs = pg.js("[...document.querySelectorAll('nav button[data-tab]')].map(b=>b.textContent.trim())")
+        check("菜单显示竞彩/胜负14场", "竞彩" in navs and "胜负14场" in navs and "体彩" not in "".join(navs), navs)
+        cats = pg.js("[...document.querySelectorAll('#h-cat option')].map(o=>o.textContent.trim())")
+        check("分类下拉=全部/竞彩/胜负14场", cats == ["全部", "竞彩", "胜负14场"], cats)
+
+        # 切到竞彩历史
         pg.js("""(() => {
           const s = document.getElementById('h-cat');
           s.value = 'jch';
@@ -111,7 +117,7 @@ def desktop_test():
           return 1;
         })()""")
         ok = pg.wait("document.querySelectorAll('#history-out table.rtable tbody tr').length >= 10", 20)
-        check("体彩历史列表加载", bool(ok),
+        check("竞彩历史列表加载", bool(ok),
               pg.js("document.querySelectorAll('#history-out table.rtable tbody tr').length"))
         check("年份选择器出现", pg.js("!document.getElementById('h-range').hidden"))
         check("搜索框出现", pg.js("!document.getElementById('h-q').hidden"))
@@ -166,6 +172,29 @@ def desktop_test():
         check("重置后回到默认分类", bool(reset_ok), pg.js("document.querySelector('#h-total').textContent"))
         check("重置后年份/搜索控件收起",
               pg.js("document.getElementById('h-range').hidden && document.getElementById('h-q').hidden"))
+
+        # 胜负14场历史：只显示已开奖的期号（接口已过滤未开奖）
+        try:
+            with urllib.request.urlopen(BASE + "/api/sfc/issues?page=1&page_size=20", timeout=20) as r:
+                api_total = json.load(r).get("total")
+        except Exception as e:
+            api_total = None
+            check("胜负14场历史接口可访问", False, e)
+        pg.js("""(() => {
+          const s = document.getElementById('h-cat');
+          s.value = 'sfc14';
+          s.dispatchEvent(new Event('change', {bubbles: true}));
+          return 1;
+        })()""")
+        loaded = pg.wait("document.querySelectorAll('#history-out .card.rev').length > 0", 20)
+        check("胜负14场复盘加载", bool(loaded),
+              pg.js("document.querySelectorAll('#history-out .card.rev').length"))
+        total_txt = pg.js("document.getElementById('h-total').textContent")
+        check("胜负14场期数与接口一致",
+              api_total is not None and f"共 {api_total} 期" in (total_txt or ""), (total_txt, api_total))
+        check("胜负14场分类不显示年份/搜索",
+              pg.js("document.getElementById('h-range').hidden && document.getElementById('h-q').hidden"))
+        pg.shot("/tmp/sfc-history.png")
     finally:
         pg.close()
 
@@ -183,7 +212,7 @@ def mobile_test():
           return 1;
         })()""")
         ok = pg.wait("document.querySelectorAll('#history-out table.rtable tbody tr').length >= 10", 20)
-        check("手机端体彩历史加载", bool(ok))
+        check("手机端竞彩历史加载", bool(ok))
         # 手机端表格应转成卡片（td 带 data-label，display:block）
         td_display = pg.js("getComputedStyle(document.querySelector('#history-out tbody td')).display")
         check("手机端表格已转卡片", td_display == "block", td_display)

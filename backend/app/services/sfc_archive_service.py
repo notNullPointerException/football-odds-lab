@@ -755,15 +755,22 @@ def _load(db, issues: list) -> dict:
 
 
 def list_issues(page: int = 1, size: int = 20, date: str | None = None) -> dict:
-    """归档过的期号列表（倒序，按停售时间排），带分页信封，与 /api/predictions 同形。"""
+    """已开奖的期号列表（倒序，按停售时间排），带分页信封，与 /api/predictions 同形。
+
+    🔴 只返回 `lottery_draw_result` 非空的期号：历史复盘要看的是开奖后的对错，
+    当前未开奖的期号在「胜负14场」实时页看，不在历史分类里占一行。
+    """
     _ensure_once()
     db = SessionLocal()
     try:
-        where, params = "", {}
+        conditions = ["lottery_draw_result IS NOT NULL",
+                      "TRIM(lottery_draw_result) <> ''"]
+        params = {}
         if date:
             # 按【停售日】筛：一期就是"这天停售的那一期"，比按开奖日好理解
-            where = "WHERE DATE(sale_end) = :d"
+            conditions.append("DATE(sale_end) = :d")
             params["d"] = date
+        where = "WHERE " + " AND ".join(conditions)
         total = db.execute(text(f"SELECT COUNT(*) FROM sfc_issues {where}"), params).scalar() or 0
         page = max(1, int(page))
         size = max(1, min(int(size), 100))

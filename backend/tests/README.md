@@ -25,8 +25,8 @@ cwd = `backend`：
 先确保 uvicorn 127.0.0.1:8000 已启动，然后：
 
 ```bash
-.venv/bin/python tests/ui/ui_jch_history.py   # 体彩历史：21 项
-.venv/bin/python tests/ui/ui_jc_picks.py      # 高命中精选：12 项
+.venv/bin/python tests/ui/ui_jch_history.py   # 竞彩/胜负14场历史：26 项
+.venv/bin/python tests/ui/ui_jc_picks.py      # 高命中精选 + 菜单/客服图标：14 项
 ```
 
 脚本启动独立 Chrome profile（端口 9334/9335/9337/9338），不读用户浏览器数据。
