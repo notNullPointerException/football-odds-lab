@@ -16,7 +16,6 @@ from sqlalchemy import text
 
 FORM_WINDOW_DAYS = 400   # 近期比赛窗口
 H2H_WINDOW_DAYS = 1100   # 交锋窗口
-RECENT_N = 8             # 每队拉几场近期（第 1 场算休息，前 5 场算 xG5）
 XG_N = 5
 H2H_N = 3
 FINISHED = ("FT", "AET", "PEN")
@@ -78,7 +77,9 @@ def context_for_fixtures(db, fixture_ids):
     if not tids:
         return out
 
-    # ── B. 两队近期比赛：主/客两侧按本队视角展开，Python 里取最近 RECENT_N 场 ──
+    # ── B. 两队近期比赛：主/客两侧按本队视角展开 ──
+    # 窗口从页面里【最早】那场往前推，不能从 max_date 推：一页可能跨多天，
+    # 从 max_date 起算会把较早场次的赛前记录切掉。
     form_rows = db.execute(text("""
         SELECT id AS fid, date AS dt, home_id AS team_id, away_id AS opp_id,
                goals_home AS gf, goals_away AS ga
@@ -93,7 +94,7 @@ def context_for_fixtures(db, fixture_ids):
         WHERE away_id IN :tids AND date >= :ws AND date <= :we
           AND status_short IN :st
           AND goals_home IS NOT NULL AND goals_away IS NOT NULL
-    """), {"tids": tuple(tids), "ws": max_date - timedelta(days=FORM_WINDOW_DAYS),
+    """), {"tids": tuple(tids), "ws": min_date - timedelta(days=FORM_WINDOW_DAYS),
            "we": max_date, "st": FINISHED}).fetchall()
 
     form = defaultdict(list)  # team_id -> 按时间倒序的近期比赛
@@ -101,18 +102,32 @@ def context_for_fixtures(db, fixture_ids):
         form[r.team_id].append(dict(r._mapping))
     for lst in form.values():
         lst.sort(key=lambda m: (m["dt"], m["fid"]), reverse=True)
-        del lst[RECENT_N:]
+    # ⚠️ 不要在这里按全局最近几场截断：多日期页面里，某队在后一场之后
+    # 还有比赛时，名额会被更晚的比赛占满，导致较早场次的
+    # rest_days / xg5 错误或为空。先按每场自己的日期过滤，再截断。
 
-    # ── C. 这些近期场次的 xG（库中 43% stat_value 为 NULL，必须过滤）──
-    cand = {m["fid"] for lst in form.values() for m in lst}
+    # 每场每队真正可用的「赛前」记录：按该场日期过滤（xG 取最近 XG_N 场）
+    priors = {}
+    xg_fids = set()
+    for f, m in metas.items():
+        fdate = m["date"]
+        per_fixture = {}
+        if fdate is not None:
+            for side, tid in (("home", m["home_id"]), ("away", m["away_id"])):
+                lst = [x for x in form.get(tid, []) if x["dt"] < fdate]
+                per_fixture[side] = lst
+                xg_fids.update(x["fid"] for x in lst[:XG_N])
+        priors[f] = per_fixture
+
+    # ── C. 只查真正会用到的 xG（库中 43% stat_value 为 NULL，必须过滤）──
     xg_map = {}
-    if cand:
+    if xg_fids:
         for r in db.execute(text("""
             SELECT fixture_id, team_id, stat_value
             FROM fixture_statistics
             WHERE fixture_id IN :fids AND stat_type = 'expected_goals'
               AND stat_value IS NOT NULL AND stat_value <> 'None'
-        """), {"fids": tuple(cand)}).fetchall():
+        """), {"fids": tuple(xg_fids)}).fetchall():
             m = dict(r._mapping)
             v = _pf(m["stat_value"])
             if v is not None:
@@ -144,7 +159,7 @@ def context_for_fixtures(db, fixture_ids):
             continue
 
         for side, tid in (("home", hid), ("away", aid)):
-            prior = [x for x in form.get(tid, []) if x["dt"] < fdate]
+            prior = priors.get(f, {}).get(side) or []
             if not prior:
                 continue
             ctx["rest_days_" + side] = _rest_days(fdate, prior[0]["dt"])

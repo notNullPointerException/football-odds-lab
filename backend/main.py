@@ -99,6 +99,14 @@ async def security_headers(request, call_next):
         "connect-src 'self'; "
         "frame-ancestors 'none'; base-uri 'self'",
     )
+    # HTML 页面每次使用前必须向服务器确认（ETag/Last-Modified 会回 304）。
+    # 否则浏览器启发式缓存会继续跑旧页面，出现「后端已经修了、用户还是旧 UI」。
+    path = request.url.path
+    if path == "/" or path.endswith(".html"):
+        h["Cache-Control"] = "no-cache, must-revalidate"
+    elif path.startswith("/api/cs/"):
+        # 客服数据带登录态且变化快，浏览器缓存只会让页面停在旧状态
+        h["Cache-Control"] = "no-store"
     return response
 
 
@@ -134,6 +142,7 @@ _AUDIT_SKIP_PATHS = {
     "/api/audit/click",
     "/api/audit/logs",
     "/api/auth/activate",
+    "/api/cs/client-log",
 }
 _AUDIT_SKIP_PREFIXES = ("/api/auth/admin/",)
 

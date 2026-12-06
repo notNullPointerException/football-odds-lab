@@ -2,13 +2,15 @@
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from loguru import logger
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.auth import require_login, require_admin, is_member
 from app.core.presence import online_user_ids
+from app.core.rate_limit import client_ip, hit
 from app.db.session import get_db
 from app.models.user import User
 from app.models.cs_session import CsSession, CsMessage
@@ -137,17 +139,23 @@ def send_message(body: MsgIn, user: User = Depends(require_login), db: Session =
         if sender == "admin" and sess.status != "open":
             # 客服主动联系：该用户若已有进行中的新会话，就发到新会话；
             # 否则重新激活这段历史会话，用户下次打开就能看到。
-            alt = db.query(CsSession).filter(
-                CsSession.user_id == sess.user_id,
-                CsSession.status == "open",
-                CsSession.id != sess.id,
-            ).order_by(CsSession.updated_at.desc(), CsSession.id.desc()).first()
-            if alt:
-                sess = alt
-            else:
-                sess.status = "open"
-                sess.updated_at = datetime.utcnow()
-                db.commit()
+            # 必须和 _ensure_open_session 用同一把用户行锁：用户在客服点发送的
+            # 同一瞬间打开客服窗，若这里不锁，两边会各自建/开一个 open 会话。
+            db.query(User.id).filter(User.id == sess.user_id).with_for_update().first()
+            db.refresh(sess)
+            if sess.status != "open":
+                alt = db.query(CsSession).filter(
+                    CsSession.user_id == sess.user_id,
+                    CsSession.status == "open",
+                    CsSession.id != sess.id,
+                ).order_by(CsSession.updated_at.desc(), CsSession.id.desc()).first()
+                if alt:
+                    sess = alt
+                else:
+                    sess.status = "open"
+                    sess.updated_at = datetime.utcnow()
+                    # 不单独 commit：和消息一起提交，同时释放用户行锁
+
         idle_archived = (sender == "user" and sess.status == "open" and sess.updated_at
                          and datetime.utcnow() - sess.updated_at
                          > timedelta(hours=CS_ARCHIVE_HOURS))
@@ -271,6 +279,33 @@ def ratings_unread(after_id: int = 0, user: User = Depends(require_admin),
         .one()
     )
     return {"count": int(count or 0), "max_id": int(max_id or 0)}
+
+
+class ClientLogIn(BaseModel):
+    kind: str = Field("", max_length=40)
+    message: str = Field("", max_length=1000)
+    page: str = Field("", max_length=300)
+    url: str = Field("", max_length=500)
+    status: int = Field(0, ge=0, le=599)
+    extra: str = Field("", max_length=200)
+
+
+@router.post("/cs/client-log")
+def client_log(body: ClientLogIn, request: Request):
+    """管理端页面把前端异常/非 JSON 响应回传到这里。
+
+    不依赖登录态：401、页面脚本错误这类问题发生时 token 可能已经不可用，
+    正是最需要日志的时候。按 IP 限流，防止被当成公开写日志的入口刷屏。
+    """
+    ip = client_ip(request)
+    if not hit(f"cs-client-log:{ip}", 20, 300):
+        return {"ok": False}
+    ua = (request.headers.get("user-agent") or "")[:160]
+    logger.warning(
+        "[cs-client] kind={} ip={} status={} page={} url={} ua={} extra={} msg={}",
+        body.kind, ip, body.status, body.page, body.url, ua, body.extra, body.message,
+    )
+    return {"ok": True}
 
 
 @router.get("/cs/contacts")

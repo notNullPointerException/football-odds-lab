@@ -23,7 +23,7 @@ from sqlalchemy import text
 # 避免两个页面各算一套数字；fixture_id 也共用同一个解析 service，
 # 保证同一场比赛在两个页面上显示出来的 id 永远一致。
 from app.api.auth import require_admin, require_login_or_local
-from app.api.jc import _JC_URL, _http_json, _parse_pool
+from app.api.jc import _fetch_raw_cached, _http_json, _parse_pool
 from app.core.rate_limit import client_ip, hit
 from app.db.session import SessionLocal
 from app.services import jc_match_service, sfc_archive_service, sfc_check_service
@@ -124,7 +124,7 @@ def _jc_link_map(sfc_matches: list) -> list:
         # ---- ① 竞彩关联 ----
         days = []
         try:
-            data = _http_json(_JC_URL, timeout=8)
+            data = _fetch_raw_cached(timeout=8)
             days = (data.get("value") or {}).get("matchInfoList") or []
         except Exception as e:
             logger.warning(f"多场预测关联竞彩失败(降级为仅日期/无 fixture_id): {type(e).__name__}: {e}")
@@ -172,6 +172,10 @@ def _jc_link_map(sfc_matches: list) -> list:
         #    逐字段拷过来，两行共用同一 mid 时也只是各自拿到一份副本 —— 上面那种
         #    「第二场继承第一场 fixture_id」在结构上不可能再发生。
         ov = jc_match_service.load_overrides()
+        # 兜底路径「按比赛日全天」的候选一次拉回来，避免每场各查一次全天（一期
+        # 最多十几场 × 每次 100~200 行，日期范围还高度重叠）。
+        day_cands = jc_match_service.preload_day_candidates(
+            db, [m.get("startTime") for m in sfc_matches if m.get("startTime")])
         for i, m in enumerate(sfc_matches):
             e = entries[i]
             mid = _int(m.get("infohubMatchId"))
@@ -184,10 +188,12 @@ def _jc_link_map(sfc_matches: list) -> list:
                 e["fixture_match"] = hit.get("fixture_match")
             # ① 给不出 id 才走 ②（竞彩当期没开售的那几场）
             if not e.get("fixture_id"):
+                dkey = str(m.get("startTime") or "").strip()[:10]
                 r = jc_match_service.resolve_by_day(
                     db, (m.get("masterTeamAllName") or "").strip(),
                     (m.get("guestTeamAllName") or "").strip(),
-                    m.get("startTime"), num=str(m.get("matchNum")), overrides=ov)
+                    m.get("startTime"), num=str(m.get("matchNum")), overrides=ov,
+                    cands=day_cands.get(dkey))
                 e["fixture_id"] = r["fixture_id"]
                 e["fixture_match"] = r["how"]
     except Exception as e:

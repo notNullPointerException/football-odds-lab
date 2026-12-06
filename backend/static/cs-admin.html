@@ -237,10 +237,34 @@ let delUid = null;             // 待删除的联系人 user_id
 async function api(path, opts = {}) {
   const headers = Object.assign({ Authorization: "Bearer " + token }, opts.headers || {});
   if (opts.body) headers["Content-Type"] = "application/json";
-  const r = await fetch(path, Object.assign({}, opts, { headers }));
+  // 没有超时的话，网络卡住时联系人页会永远停在「加载中 …」，用户完全不知道发生了什么。
+  // 老浏览器没有 AbortController 时降级为普通 fetch，不能因此把整页弄挂。
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 15000) : 0;
+  let r;
+  try {
+    r = await fetch(path, Object.assign({ cache: "no-store" }, opts, {
+      headers, signal: ctrl ? ctrl.signal : undefined
+    }));
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("请求超时，请检查网络后重试");
+    throw new Error("网络连接失败：" + (e.message || "无法连接服务器"));
+  } finally {
+    clearTimeout(timer);
+  }
   const text = await r.text();
   let body;
-  try { body = JSON.parse(text); } catch (e) { body = text; }
+  try {
+    body = JSON.parse(text);
+  } catch (e) {
+    // 接口只应该返回 JSON。返回 HTML（Cloudflare/登录页/静态页）、空响应或双击编码时，
+    // 以前会把整段文本当数据继续用，最后报一个完全看不懂的 “list.map is not a function”。
+    const ct = r.headers.get("content-type") || "无 Content-Type";
+    const snippet = String(text || "").replace(/\s+/g, " ").trim().slice(0, 160);
+    const err = new Error(`服务器返回非 JSON（HTTP ${r.status}，${ct}）：${snippet || "空响应"}`);
+    err.status = r.status;
+    throw err;
+  }
   if (!r.ok) {
     const detail = (body && body.detail) ? body.detail : ("HTTP " + r.status);
     const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
@@ -249,6 +273,33 @@ async function api(path, opts = {}) {
   }
   return body;
 }
+
+// 前端异常回传：管理端出问题时把真实原因发到后端日志，不用只靠用户截图。
+// 同一个页面生命周期里同一条错误只报一次，避免 5 秒轮询把日志刷爆。
+const _reported = new Set();
+function reportClient(kind, e, extra) {
+  try {
+    const msg = String((e && e.message) || e || "");
+    const key = kind + "|" + msg;
+    if (_reported.has(key)) return;
+    _reported.add(key);
+    fetch("/api/cs/client-log", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+      body: JSON.stringify({
+        kind: kind,
+        message: msg.slice(0, 1000),
+        page: (location.pathname + location.search).slice(0, 300),
+        url: String(location.href).slice(0, 500),
+        status: Number((e && e.status) || 0),
+        extra: String(extra || "").slice(0, 160),
+      }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch (err) { /* 回传失败不影响页面 */ }
+}
+window.addEventListener("error", ev => reportClient("window", ev.message || ev.error));
+window.addEventListener("unhandledrejection", ev => reportClient("unhandled", ev.reason));
 
 // 后端时间是 UTC（datetime.utcnow 的 isoformat，不带时区），补 Z 再转本地
 function fmtTime(iso) {
@@ -278,6 +329,10 @@ function senderPrefix(sender) {
 async function loadContacts(force) {
   try {
     const list = await api("/api/cs/contacts");
+    if (!Array.isArray(list)) {
+      throw new Error("联系人数据不是列表：" + (typeof list) + " "
+        + JSON.stringify(list).slice(0, 160));
+    }
     const sig = list.map(c =>
       c.user_id + ":" + c.status + ":" + c.session_id + ":" + c.session_count + ":"
       + c.updated_at + ":" + (c.waiting ? 1 : 0) + ":" + c.last_content + ":"
@@ -360,7 +415,21 @@ async function loadContacts(force) {
                                first.online, first.member, first.role);
     }
   } catch (e) {
-    if (e.status === 401) location.replace("/login.html?v=13");
+    if (e.status === 401) { location.replace("/login.html?v=14"); return; }
+    console.error("联系人加载失败", e);
+    reportClient("contacts", e);
+    // 首次加载失败时把错误摆到明面上；已有列表则保留，等下一轮轮询自动恢复
+    if (!state.listSig) {
+      const box = $("#sess-list");
+      box.innerHTML = `<div class="empty err">联系人加载失败：${esc(e.message)}`
+        + `<br><button type="button" class="ghost-link" id="sess-retry"
+             style="margin-top:10px">重试</button></div>`;
+      const btn = $("#sess-retry");
+      if (btn) btn.addEventListener("click", () => {
+        box.innerHTML = '<div class="empty">加载中 …</div>';
+        loadContacts(true);
+      });
+    }
   }
 }
 
@@ -480,7 +549,18 @@ async function loadMsgs(force) {
     box.innerHTML = parts.join("");
     box.scrollTop = box.scrollHeight;
   } catch (e) {
-    if (e.status === 401) location.replace("/login.html?v=13");
+    if (e.status === 401) { location.replace("/login.html?v=14"); return; }
+    console.error("消息加载失败", e);
+    reportClient("messages", e, "uid=" + uid);
+    if (!state.msgSig && uid === state.uid) {
+      $("#msgs").innerHTML = `<div class="empty err">消息加载失败：${esc(e.message)}`
+        + `<br><button type="button" class="ghost-link" id="msg-retry"
+             style="margin-top:10px">重试</button></div>`;
+      $("#msg-retry")?.addEventListener("click", () => {
+        $("#msgs").innerHTML = '<div class="empty">加载中 …</div>';
+        loadMsgs(true);
+      });
+    }
   }
 }
 
@@ -551,7 +631,7 @@ $("#del-ok").addEventListener("click", async () => {
     if (state.uid === uid) clearChatPane();
     await loadContacts(true);
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=13"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=14"); return; }
     btn.disabled = false;
     $("#del-name").textContent = "删除失败：" + e.message;
   }
@@ -572,7 +652,7 @@ async function send() {
     await loadMsgs(true);
     await loadContacts(true);
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=13"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=14"); return; }
     $("#chat-sub").textContent = e.message;
   } finally {
     btn.disabled = !state.sid || $("#msg-input").disabled;
@@ -610,7 +690,7 @@ async function pollRatingsBadge() {
     const d = await api("/api/cs/ratings/unread?after_id=" + ratingsSeen);
     setRatingsBadge(d.count || 0);
   } catch (e) {
-    if (e.status === 401) location.replace("/login.html?v=13");
+    if (e.status === 401) location.replace("/login.html?v=14");
   }
 }
 
@@ -632,7 +712,7 @@ async function openRatings() {
         <div style="font-size:13px;color:${r.comment ? "var(--fg)" : "var(--dim2)"}">${esc(r.comment || "（没有填写评价）")}</div>
       </div>`).join("");
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=13"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=14"); return; }
     box.innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
   }
 }
@@ -643,7 +723,7 @@ $("#ratings-modal").addEventListener("click", e => {
 });
 
 (async function boot() {
-  if (!token) { location.replace("/login.html?v=13"); return; }
+  if (!token) { location.replace("/login.html?v=14"); return; }
   try {
     const me = await api("/api/auth/me");
     if (me.role !== "admin") {
@@ -654,7 +734,8 @@ $("#ratings-modal").addEventListener("click", e => {
     state.me = me.username;
     $("#who").textContent = "管理员：" + me.username;
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=13"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=14"); return; }
+    reportClient("boot", e);
     document.querySelector("main").innerHTML =
       `<div class="panel" style="padding:14px"><span class="err">${esc(e.message)}</span></div>`;
     return;

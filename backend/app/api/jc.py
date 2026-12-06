@@ -13,6 +13,7 @@ fixture_id 由 app/services/jc_match_service.py 现场解析 —— 见那里的
 却点不进预测」。现在改成逐场现场解析，jc_map.json 不再是数据源。
 """
 import asyncio
+import datetime
 import json
 import time
 import urllib.request
@@ -23,7 +24,7 @@ from loguru import logger
 from app.core.config import settings
 from app.core.rate_limit import client_ip, hit
 from app.db.session import SessionLocal
-from app.services import jc_match_service
+from app.services import jc_history_service, jc_match_service, pick_service
 
 router = APIRouter()
 
@@ -33,6 +34,10 @@ _JC_URL = ("https://webapi.sporttery.cn/gateway/jc/football/getMatchCalculatorV1
 # 极短缓存：防手抖连点把赛事接口打爆，15s 内仍算「实时」
 _CACHE_TTL = 15.0
 _cache: dict = {"at": 0.0, "payload": None}
+
+# 原始响应缓存：胜负14场页要用同一份 subMatchList 把 infohubMatchId 关联到开球时间，
+# 它原先自己再打一次上游（~100ms/次）。两个页面共用这份，15s 内只打一次。
+_raw_cache: dict = {"at": 0.0, "data": None}
 
 
 def _opener():
@@ -55,8 +60,21 @@ def _http_json(url: str, timeout: int = 20) -> dict:
         return json.loads(r.read().decode())
 
 
-def _fetch_raw() -> dict:
-    return _http_json(_JC_URL)
+def _fetch_raw(timeout: int = 20) -> dict:
+    return _http_json(_JC_URL, timeout=timeout)
+
+
+def _fetch_raw_cached(timeout: int = 20, force: bool = False) -> dict:
+    """带 15s 缓存的原始赛事响应。jc.py 和 sfc.py 共用，失败不写缓存。
+
+    force=True 绕过缓存（页面上的「刷新」按钮走这条路），同时把新数据写回缓存。
+    """
+    now = time.time()
+    if not force and _raw_cache["data"] is not None and now - _raw_cache["at"] < _CACHE_TTL:
+        return _raw_cache["data"]
+    data = _fetch_raw(timeout)
+    _raw_cache.update(at=time.time(), data=data)
+    return data
 
 
 def _devig(h, d, a):
@@ -147,8 +165,8 @@ def _resolve_fixture_ids(days: list) -> None:
             db.close()
 
 
-def _build_payload() -> dict:
-    data = _fetch_raw()
+def _build_payload(force: bool = False) -> dict:
+    data = _fetch_raw_cached(force=force)
     val = data.get("value") or {}
     # ⚠️ 空 matchInfoList 是【合法状态】（当天全部停售，深夜必现），不是错误。
     # 早先这里抛 502，造成两个后果：① 用户看到红色报错而不是「暂无场次」
@@ -201,12 +219,57 @@ def _build_payload() -> dict:
     # fixture_match 说明 —— 别再去怀疑「jc_map 是不是过期了」，那套已经没有了。
     unmatched = sum(1 for d in days for m in d["matches"] if not m.get("fixture_id"))
 
+    # 高命中精选：市场校准（历史同赔区间命中率），不掺模型分。
+    # 附加功能，统计失败不能拖垮盘口本身。
+    picks, pick_stats = [], None
+    try:
+        pick_stats = pick_service.public_stats()
+        picks = pick_service.build_picks(days)
+    except Exception as e:
+        logger.error(f"精选计算失败(盘口不受影响): {type(e).__name__}: {e}")
+
     return {
         "last_update": val.get("lastUpdateTime"),
         "total_count": total,
         "unmatched_count": unmatched,
         "days": days,
+        "picks": picks,
+        "pick_stats": pick_stats,
     }
+
+
+def _valid_date(name: str, v: str | None) -> str | None:
+    if not v or not v.strip():
+        return None
+    v = v.strip()
+    try:
+        datetime.date.fromisoformat(v)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{name} 要 YYYY-MM-DD 且必须是合法日期")
+    return v
+
+
+@router.get("/jc/history")
+async def jc_history(page: int = 1, page_size: int = 20,
+                     start: str | None = None, end: str | None = None,
+                     league: str | None = None, q: str | None = None,
+                     settled: bool = False):
+    """竞彩（体彩）历史比赛结果 —— 本地库分页查询 + 当前筛选范围汇总。
+
+    数据由 tools/jc_history_sync.py 从上游一次性落库（2014-12 至今），
+    这里只读本地表，单页走 idx_jc_hist_date，不碰上游。
+    """
+    start, end = _valid_date("start", start), _valid_date("end", end)
+    return await asyncio.to_thread(
+        jc_history_service.list_matches, page, page_size,
+        start.strip() if start else None, end.strip() if end else None,
+        league.strip() if league else None, q.strip() if q else None, settled)
+
+
+@router.get("/jc/history/meta")
+async def jc_history_meta():
+    """历史库覆盖范围（最早/最晚日期、总场次）与联赛清单。"""
+    return await asyncio.to_thread(jc_history_service.meta)
 
 
 @router.get("/jc/matches")
@@ -220,7 +283,7 @@ async def jc_matches(request: Request, refresh: bool = False):
         return {**_cache["payload"], "cached": True}
 
     try:
-        payload = await asyncio.to_thread(_build_payload)
+        payload = await asyncio.to_thread(_build_payload, refresh)
     except HTTPException:
         raise
     except Exception as e:

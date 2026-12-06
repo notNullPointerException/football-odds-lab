@@ -13,6 +13,126 @@ from app.db.session import SessionLocal
 FINISHED = {"FT", "AET", "PEN", "AWD", "WO"}
 
 
+def _parse_float(v):
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_ou_prediction(text, line_raw, type_raw):
+    """返回 (盘口线, 大/小)；缺一即 (None, '')，表示没预测/判不了。
+
+    优先用结构化字段（llm_ou_line / llm_ou_type），空了再退回自由文本。
+    2026-06 那批老数据只有结构化输出、llm_over_under 是空的。
+    """
+    line = _parse_float(line_raw)
+    typ = (type_raw or "").strip()
+    if typ not in ("大", "小"):
+        typ = ""
+    text = text or ""
+    if line is None:
+        m = re.search(r"(\d+(?:\.\d+)?)", text)
+        line = float(m.group(1)) if m else None
+    if not typ:
+        typ = "大" if "大" in text else ("小" if "小" in text else "")
+    if line is None or typ not in ("大", "小"):
+        return None, ""
+    return line, typ
+
+
+def judge_ou(total, line, typ):
+    """按这条预测自己的线判大小球；判不了返回 None（不参与命中率分母）。"""
+    if line is None or typ not in ("大", "小"):
+        return None
+    if total > line:
+        actual = "大"
+    elif total < line:
+        actual = "小"
+    else:
+        actual = "走水"
+    # 整数盘口踢平算走水，和让球盘「走水也算正确」保持一致
+    return 1 if (actual == "走水" or typ == actual) else 0
+
+
+def parse_handicap(text, num_raw, team_raw):
+    """返回主队视角的让球值：负=主队让，正=客队让，0=平手；判不了返回 None。
+
+    优先解析自由文本；文本为空时退回结构化的 num/team
+    （llm_handicap_num 的正负号跟着「谁让球」走，统一换算成主队视角）。
+    """
+    text = text or ""
+    val = None
+
+    # 格式1: -1.5 主队86% 或 0.5 客队70%
+    parts = text.split()
+    if len(parts) >= 2:
+        try:
+            val = float(parts[0])
+        except ValueError:
+            pass
+    # 格式2: 主队让1.0球 / 客队让1.0球
+    if val is None and "让" in text:
+        m = re.search(r"(\d+(?:\.\d+)?)", text)
+        if m:
+            v = float(m.group(1))
+            val = -v if text.startswith("主") else v
+    # 平手盘没有「让」字
+    if val is None and "平手" in text:
+        val = 0.0
+    if val is not None:
+        return val
+
+    v = _parse_float(num_raw)
+    if v is None:
+        return None
+    team = (team_raw or "").strip()
+    if team == "客队":
+        return abs(v)
+    if team == "主队":
+        return -abs(v)
+    return v
+
+
+def judge_handicap(gh, ga, hc_val):
+    """走水算正确；判不了返回 None。"""
+    if hc_val is None:
+        return None
+    adjusted_home = (gh or 0) + hc_val
+    if adjusted_home > (ga or 0):
+        return 1
+    if adjusted_home < (ga or 0):
+        return 0
+    return 1
+
+
+def judge_win(llm_win, gh, ga):
+    """胜平负：没预测返回 None（不参与分母）。"""
+    text = (llm_win or "").strip()
+    if not text:
+        return None
+    if gh > ga:
+        actual = "主胜"
+    elif gh == ga:
+        actual = "平局"
+    else:
+        actual = "客胜"
+    return 1 if text == actual else 0
+
+
+def judge_score_top3(llm_score, gh, ga):
+    """Top3 比分：没预测返回 None；命中实际比分返回 1。"""
+    raw = (llm_score or "").strip()
+    if not raw:
+        return None
+    actual_score = f"{gh}-{ga}"
+    for s in raw.split(','):
+        s = s.strip().replace(':', '-').replace('：', '-')
+        if s == actual_score:
+            return 1
+    return 0
+
+
 def backfill_results(db=None):
     own_db = db is None
     if own_db:
@@ -89,78 +209,28 @@ def _backfill_one(db, fid: int) -> bool:
 
     total = (gh or 0) + (ga or 0)
 
-    # 胜平负
-    if gh > ga:
-        actual_win = "主胜"
-    elif gh == ga:
-        actual_win = "平局"
-    else:
-        actual_win = "客胜"
-
     # 读取 LLM 预测
     pred = db.execute(text(
-        "SELECT llm_win, llm_over_under, llm_handicap, llm_score FROM predictions WHERE fixture_id=:fid"
+        "SELECT llm_win, llm_over_under, llm_handicap, llm_score, "
+        "llm_ou_line, llm_ou_type, llm_handicap_num, llm_handicap_team "
+        "FROM predictions WHERE fixture_id=:fid"
     ), {"fid": fid}).fetchone()
     if not pred:
         return False
 
-    # 胜平负正确性
-    win_correct = 1 if pred[0] == actual_win else 0
+    # 胜平负正确性；完全没预测 → NULL（不参与分母）
+    win_correct = judge_win(pred[0], gh, ga)
 
-    # 大小球正确性
-    actual_over = "大球" if total >= 3 else "小球"
-    llm_over_under = pred[1] or ""
-    if "大" in llm_over_under:
-        over25_correct = 1 if actual_over == "大球" else 0
-    elif "小" in llm_over_under:
-        over25_correct = 1 if actual_over == "小球" else 0
-    else:
-        over25_correct = 0
+    # 大小球：按这条预测自己的盘口线判，不能写死 2.5；完全没预测 → NULL（不参与分母）
+    ou_line, ou_type = parse_ou_prediction(pred[1], pred[4], pred[5])
+    over25_correct = judge_ou(total, ou_line, ou_type)
 
-    # 让球盘正确性
-    handicap_correct = None
-    llm_handicap = pred[2] or ""
-    if llm_handicap:
-        try:
-            # 格式1: -1.5 主队86% 或 0.5 客队70%
-            parts = llm_handicap.split()
-            hc_val = None
-            if len(parts) >= 2:
-                try:
-                    hc_val = float(parts[0])
-                except ValueError:
-                    pass
-            # 格式2: 主队让1.0球 / 客队让1.0球
-            if hc_val is None and "让" in llm_handicap:
-                m = re.search(r"(\d+(?:\.\d+)?)", llm_handicap)
-                if m:
-                    v = float(m.group(1))
-                    hc_val = -v if llm_handicap.startswith("主") else v
-            if hc_val is not None:
-                # 负值=主队让，正值=客队让
-                adjusted_home = (gh or 0) + hc_val
-                if adjusted_home > (ga or 0):
-                    handicap_correct = 1
-                elif adjusted_home < (ga or 0):
-                    handicap_correct = 0
-                else:
-                    handicap_correct = 1  # 走水也算正确
-        except Exception:
-            pass
+    # 让球盘：文本优先，文本为空时用结构化 num/team；完全没预测 → NULL
+    hc_val = parse_handicap(pred[2], pred[6], pred[7])
+    handicap_correct = judge_handicap(gh, ga, hc_val)
 
-    # Top3 比分（基于 llm_score）
-    actual_score = f"{gh}-{ga}"
-    score_in_top3 = 0
-    if pred[3]:
-        try:
-            llm_scores = (pred[3] or '').split(',')
-            for s in llm_scores:
-                s = s.strip().replace(':', '-').replace('：', '-')
-                if s == actual_score:
-                    score_in_top3 = 1
-                    break
-        except Exception:
-            pass
+    # Top3 比分（基于 llm_score）；完全没预测 → NULL（不参与分母）
+    score_in_top3 = judge_score_top3(pred[3], gh, ga)
 
     db.execute(text("""
         UPDATE predictions SET

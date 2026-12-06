@@ -492,28 +492,40 @@ $("#btn-login").onclick = async () => {
   if (!ccode) { msg.textContent = "请输入验证码"; return; }
   // 验证码还没取到（首次加载失败/被限流）：直接提交必然报验证码错误，先补一张
   if (!cid) { msg.textContent = "验证码还没加载好，请点一下图片刷新"; loadLoginCaptcha(); return; }
-  const r = await fetch("/api/auth/login", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({username: u, password: p, captcha_id: cid, captcha_code: ccode, remember})
-  });
-  const d = await r.json();
-  if (r.ok) {
-    localStorage.setItem("token", d.token);
-    localStorage.setItem("last_user", u);
-    localStorage.setItem("login_remember", remember ? "1" : "0");
-    const saved = loadSavedLogin();
-    if (saved && saved.u === u && saved.p === p) {
-      location.href = "/";          // 账号密码没变，不再重复问
+  const btn = $("#btn-login");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({username: u, password: p, captcha_id: cid, captcha_code: ccode, remember})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      localStorage.setItem("token", d.token);
+      localStorage.setItem("last_user", u);
+      localStorage.setItem("login_remember", remember ? "1" : "0");
+      const saved = loadSavedLogin();
+      if (saved && saved.u === u && saved.p === p) {
+        location.href = "/";          // 账号密码没变，不再重复问
+      } else {
+        askRememberLogin(u, p);       // 第一次/换了账号：问一次「记住密码？」
+      }
     } else {
-      askRememberLogin(u, p);       // 第一次/换了账号：问一次「记住密码？」
+      // 只显示服务端原话，不夹带用户名/密码长度/首尾字符等诊断信息：
+      //   没注册 →「当前用户名不存在」；密码错 →「用户名或密码错误」
+      msg.textContent = d.detail || "登录失败";
+      document.getElementById("login-captcha").value = "";
+      loadLoginCaptcha();
     }
-  } else {
-    // 只显示服务端原话，不夹带用户名/密码长度/首尾字符等诊断信息：
-    //   没注册 →「当前用户名不存在」；密码错 →「用户名或密码错误」
-    msg.textContent = d.detail || "登录失败";
+  } catch (e) {
+    // fetch 本身失败（断网/网关 502）时旧代码是未处理的 Promise，页面毫无反馈
+    msg.textContent = "网络错误，请稍后重试";
     document.getElementById("login-captcha").value = "";
     loadLoginCaptcha();
+  } finally {
+    btn.disabled = false;
   }
 };
 
@@ -537,24 +549,35 @@ $("#btn-register").onclick = async () => {
   if (/^\d+$/.test(p) || /^[a-zA-Z]+$/.test(p)) { msg.textContent = "密码需包含字母和数字"; return; }
   if (!ccode) { msg.textContent = "请输入验证码"; return; }
   if (!cid) { msg.textContent = "验证码还没加载好，请点一下图片刷新"; loadCaptcha(); return; }
-  const r = await fetch("/api/auth/register", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({username: u, password: p, plan: "week", captcha_id: cid, captcha_code: ccode})
-  });
-  const d = await r.json();
-  if (r.ok) {
-    // 注册成功后切回登录页，账号和密码都清空，让用户自己输。
-    // 不清的话会留着本机「记住密码」里旧账号（比如 admin）的用户名+密码，
-    // 用户以为填的是新账号，一点登录就是「用户名或密码错误」。
-    $("#login-user").value = "";
-    $("#login-pass").value = "";
-    $("#login-captcha").value = "";
-    document.getElementById("success-modal").style.display = "flex";
-  } else {
-    msg.textContent = d.detail || "注册失败";
+  const btn = $("#btn-register");
+  if (btn.disabled) return;   // 连点只发一次：验证码一次性，第二次必失败会覆盖成功提示
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/auth/register", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({username: u, password: p, plan: "week", captcha_id: cid, captcha_code: ccode})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      // 注册成功后切回登录页，账号和密码都清空，让用户自己输。
+      // 不清的话会留着本机「记住密码」里旧账号（比如 admin）的用户名+密码，
+      // 用户以为填的是新账号，一点登录就是「用户名或密码错误」。
+      $("#login-user").value = "";
+      $("#login-pass").value = "";
+      $("#login-captcha").value = "";
+      document.getElementById("success-modal").style.display = "flex";
+    } else {
+      msg.textContent = d.detail || "注册失败";
+      document.getElementById("reg-captcha").value = "";
+      loadCaptcha();
+    }
+  } catch (e) {
+    msg.textContent = "网络错误，请稍后重试";
     document.getElementById("reg-captcha").value = "";
     loadCaptcha();
+  } finally {
+    btn.disabled = false;
   }
 };
 

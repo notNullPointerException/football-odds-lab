@@ -4,7 +4,10 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -37,6 +40,15 @@ def is_weak_password(pwd: str) -> bool:
     if pwd.isdigit() or pwd.isalpha():
         return True
     return False
+
+
+def _password_has_fullwidth_or_edge_space(pwd: str) -> bool:
+    """手机中文输入法会打出全角字符/句末空格，密码框里看不出来。
+
+    登录页不会替密码做转换（避免静默改掉用户真实密码），所以注册和
+    管理员重置时直接把这类密码拦掉，避免生成一个前端根本输不进去的密码。
+    """
+    return bool(re.search(r"[！-～　]", pwd)) or pwd != pwd.strip()
 
 import bcrypt
 
@@ -161,8 +173,12 @@ def set_user_expiry(user_id: int, expires_at: datetime):
         return
     ttl = int((expires_at - datetime.utcnow()).total_seconds())
     if ttl > 0:
-        r.setex(_user_expire_key(user_id), ttl, expires_at.isoformat())
-        logger.info(f"用户 {user_id} 到期时间已写入 Redis，TTL={ttl}s")
+        try:
+            r.setex(_user_expire_key(user_id), ttl, expires_at.isoformat())
+            logger.info(f"用户 {user_id} 到期时间已写入 Redis，TTL={ttl}s")
+        except Exception as e:
+            # Redis 只是倒计时展示，写失败不能影响开通/续费本身
+            logger.warning(f"用户 {user_id} 到期时间写 Redis 失败: {e}")
 
 
 def is_member(user: User) -> bool:
@@ -188,20 +204,60 @@ TOKEN_REFRESH_BELOW = 1500
 REMEMBER_TTL_HOURS = 24 * 30
 
 
+# Redis 不可用时的进程内 token 兜底。
+# Redis 正常时只写 Redis；只有写入失败/无 Redis 才写这里，避免「Redis 里
+# 已经登出删掉的 token，被内存副本复活」。单进程部署下兜底才有效。
+_token_mem: dict[str, dict] = {}
+_token_lock = threading.Lock()
+
+
+def _prune_mem_tokens(now: Optional[datetime] = None) -> None:
+    now = now or datetime.utcnow()
+    with _token_lock:
+        for t in [t for t, v in _token_mem.items() if v.get("expires") <= now]:
+            _token_mem.pop(t, None)
+
+
+def _mem_token_user(token: str) -> Optional[int]:
+    """从内存兜底取 uid；顺手清掉过期项。"""
+    now = datetime.utcnow()
+    with _token_lock:
+        info = _token_mem.get(token)
+        if not info:
+            return None
+        if info["expires"] <= now:
+            _token_mem.pop(token, None)
+            return None
+        return info["user_id"]
+
+
+def _touch_mem_token(token: str) -> bool:
+    with _token_lock:
+        info = _token_mem.get(token)
+        if not info:
+            return False
+        info["expires"] = datetime.utcnow() + timedelta(seconds=TOKEN_TTL_SECONDS)
+        return True
+
+
 def create_token(user_id: int, hours: float | None = None) -> str:
     ttl = int(hours * 3600) if hours else TOKEN_TTL_SECONDS
     token = secrets.token_urlsafe(32)
+    stored = False
     r = get_redis()
     if r:
-        r.setex(_token_key(token), ttl, str(user_id))
-    else:
-        # fallback
-        if not hasattr(create_token, "_mem"):
-            create_token._mem = {}
-        create_token._mem[token] = {
-            "user_id": user_id,
-            "expires": datetime.utcnow() + timedelta(seconds=ttl),
-        }
+        try:
+            r.setex(_token_key(token), ttl, str(user_id))
+            stored = True
+        except Exception as e:
+            logger.warning(f"token 写入 Redis 失败，改用内存兜底: {e}")
+    if not stored:
+        _prune_mem_tokens()
+        with _token_lock:
+            _token_mem[token] = {
+                "user_id": user_id,
+                "expires": datetime.utcnow() + timedelta(seconds=ttl),
+            }
     return token
 
 
@@ -213,29 +269,34 @@ def touch_token(token: str) -> None:
     把正常请求变成 500（token 还有剩余时长，下次请求再试）。
     """
     r = get_redis()
-    if not r:
-        info = getattr(create_token, "_mem", {}).get(token)
-        if info:
-            info["expires"] = datetime.utcnow() + timedelta(seconds=TOKEN_TTL_SECONDS)
-        return
-    try:
-        ttl = r.ttl(_token_key(token))
-        if 0 < ttl < TOKEN_REFRESH_BELOW:
-            r.expire(_token_key(token), TOKEN_TTL_SECONDS)
-    except Exception as e:
-        logger.warning(f"token 滑动续期失败: {e}")
+    if r:
+        try:
+            ttl = r.ttl(_token_key(token))
+            if 0 < ttl < TOKEN_REFRESH_BELOW:
+                r.expire(_token_key(token), TOKEN_TTL_SECONDS)
+                return
+            if ttl != -2:
+                return
+            # ttl=-2：Redis 里没有。可能这个 token 是 Redis 故障期间
+            # 建在内存里的，若内存有则续期，否则什么都不做。
+        except Exception as e:
+            logger.warning(f"token 滑动续期失败: {e}")
+    _touch_mem_token(token)
 
 
 def get_user_id_from_token(token: str) -> Optional[int]:
     r = get_redis()
     if r:
-        uid = r.get(_token_key(token))
-        return int(uid) if uid else None
-    # fallback
-    info = getattr(create_token, "_mem", {}).get(token)
-    if info and info["expires"] > datetime.utcnow():
-        return info["user_id"]
-    return None
+        try:
+            uid = r.get(_token_key(token))
+            if uid:
+                return int(uid)
+            # Redis 明确说没有：只有 Redis 故障期间建在内存里的 token
+            # 才可能还活着；没有内存副本就按无效处理。
+            return _mem_token_user(token)
+        except Exception as e:
+            logger.warning(f"token 读取 Redis 失败，改用内存兜底: {e}")
+    return _mem_token_user(token)
 
 
 def revoke_user_tokens(user_id: int):
@@ -251,10 +312,10 @@ def revoke_user_tokens(user_id: int):
                     r.delete(key)
         except Exception as e:
             logger.warning(f"清除用户 {user_id} 的 token 失败: {e}")
-    mem = getattr(create_token, "_mem", None)
-    if mem:
-        for t in [t for t, v in mem.items() if v.get("user_id") == user_id]:
-            mem.pop(t, None)
+    _prune_mem_tokens()
+    with _token_lock:
+        for t in [t for t, v in _token_mem.items() if v.get("user_id") == user_id]:
+            _token_mem.pop(t, None)
 
 
 def get_current_user(
@@ -333,14 +394,15 @@ def require_admin(user: Optional[User] = Depends(get_current_user)) -> User:
     return user
 
 
-def _ensure_not_admin(user: User, action: str):
-    """统一护栏：管理员账号是只读的，任何后台操作都不能修改它。
+def _ensure_not_builtin_admin(user: User, action: str):
+    """统一护栏：只保护【内置 admin】这一个账号，任何后台操作都不能修改它。
 
-    禁用 / 启用 / 重置密码 / 开通会员 全部走这里 —— 防止误操作，
-    也防止 token 被偷后把管理员锁死。角色和用户名双重判断。
+    内置 admin 唯一且是最高权限，禁用 / 重置密码 / 删号都会把自己锁死；
+    二级管理员（role=admin 但用户名不是 admin）由内置 admin 管理，
+    可以正常禁用、启用、重置密码。
     """
-    if user.role == "admin" or user.username == "admin":
-        raise HTTPException(400, f"管理员账号不允许{action}")
+    if user.username == "admin":
+        raise HTTPException(400, f"内置 admin 账号不允许{action}")
 
 
 
@@ -361,9 +423,9 @@ def get_captcha(request: Request):
         raise HTTPException(429, "请求过于频繁，请稍后再试")
     code = "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
     cid = secrets.token_urlsafe(8)
-    r = get_redis()
-    if r:
-        _store_captcha(cid, code)  # 5分钟有效
+    # 由 _store_captcha 自己决定写 Redis 还是内存兜底。之前这里先判 r，
+    # Redis 不可用时整张验证码根本没存，所有登录/注册都会报「验证码错误」。
+    _store_captcha(cid, code)  # 5分钟有效
     # 生成图片
     img = Image.new("RGB", (160, 56), color=(30, 34, 43))
     draw = ImageDraw.Draw(img)
@@ -399,15 +461,29 @@ def get_captcha(request: Request):
                              "Cache-Control": "no-store, max-age=0"})
 
 
-# 内存验证码兜底（Redis 不可用时）
-_mem_captcha = {}
+# 内存验证码兜底（Redis 不可用时）：cid -> (code, 过期时间戳)
+# 旧实现只存 code、不过期也不清理，没人提交的验证码会一直留在内存里。
+CAPTCHA_TTL_SECONDS = 300
+_mem_captcha: dict[str, tuple[str, float]] = {}
+
+
+def _prune_mem_captcha(now: Optional[float] = None) -> None:
+    now = now or time.time()
+    for cid in [k for k, (_, exp) in _mem_captcha.items() if exp <= now]:
+        _mem_captcha.pop(cid, None)
+
 
 def _store_captcha(cid: str, code: str):
+    _prune_mem_captcha()
     r = get_redis()
     if r:
-        r.setex(_captcha_key(cid), 300, code.lower())
-    else:
-        _mem_captcha[cid] = code.lower()
+        try:
+            r.setex(_captcha_key(cid), CAPTCHA_TTL_SECONDS, code.lower())
+            return
+        except Exception as e:
+            logger.warning(f"验证码写 Redis 失败，改用内存兜底: {e}")
+    _mem_captcha[cid] = (code.lower(), time.time() + CAPTCHA_TTL_SECONDS)
+
 
 def verify_captcha(cid: str, code: str) -> bool:
     if not cid or not code:
@@ -415,14 +491,22 @@ def verify_captcha(cid: str, code: str) -> bool:
     code = code.lower().strip()
     r = get_redis()
     if r:
-        stored = r.get(_captcha_key(cid))
-        if stored and stored == code:
-            r.delete(_captcha_key(cid))
-            return True
+        try:
+            stored = r.get(_captcha_key(cid))
+            if stored is not None:
+                if stored == code:
+                    r.delete(_captcha_key(cid))
+                    return True
+                return False
+            # Redis 里没有：可能是 Redis 故障期间生成、只存在内存的验证码
+        except Exception as e:
+            logger.warning(f"验证码读取 Redis 失败，改用内存兜底: {e}")
+    _prune_mem_captcha()
+    item = _mem_captcha.pop(cid, None)
+    if not item:
         return False
-    # 内存兜底
-    stored = _mem_captcha.pop(cid, None)
-    return stored == code
+    stored, expires = item
+    return expires > time.time() and stored == code
 
 
 
@@ -430,21 +514,26 @@ def verify_captcha(cid: str, code: str) -> bool:
 def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
     if not hit(f"reg:ip:{client_ip(request)}", 5, 600):
         raise HTTPException(429, "注册过于频繁，请稍后再试")
-    if len(body.username) > 8:
+    username = (body.username or "").strip()
+    if not username:
+        raise HTTPException(400, "请填写用户名")
+    if len(username) > 8:
         raise HTTPException(400, "用户名最长8位")
     if len(body.password) > 12:
         raise HTTPException(400, "密码最长12位")
+    if _password_has_fullwidth_or_edge_space(body.password):
+        raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
     if is_weak_password(body.password):
         raise HTTPException(400, "密码太简单，请包含字母和数字，且不少于6位")
     if not verify_captcha(body.captcha_id, body.captcha_code):
         raise HTTPException(400, "验证码错误或已过期")
-    existing = db.query(User).filter(User.username == body.username).first()
+    existing = db.query(User).filter(User.username == username).first()
     if existing:
         raise HTTPException(400, "用户名已存在，请换一个")
     # 注册即可登录/浏览（游客级权限）；会员是单独的付费开通，
     # 付款后管理员用 /activate?username=xxx&plan=week 开通。
     user = User(
-        username=body.username,
+        username=username,
         password_hash=hash_password(body.password),
         role="user",
         is_active=True,
@@ -469,17 +558,22 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     # ⚠️ 一次请求只能各记一次 hit()：曾经写成两个阈值对（10/5 和 20/10），
     #    同一个键被计两次，实际生效上限被砍半（IP 5 次 / 账号 3 次）。
     ip = client_ip(request)
+    username = (body.username or "").strip()
+    if not username:
+        raise HTTPException(400, "请填写用户名")
+    # 用户名列是 utf8mb4_unicode_ci（大小写不敏感），限流键也按大小写归一，
+    # 否则攻击者换一下大小写就能绕开「同一账号 5 次」的限制。
     if not hit(f"login:ip:{ip}", 10, 300):
         raise HTTPException(429, "登录尝试过多，请5分钟后再试")
-    if not hit(f"login:user:{body.username}", 5, 300):
+    if not hit(f"login:user:{username.casefold()}", 5, 300):
         raise HTTPException(429, "该账号登录失败次数过多，请5分钟后再试")
     if not verify_captcha(body.captcha_id, body.captcha_code):
         raise HTTPException(400, "验证码错误或已过期")
-    user = db.query(User).filter(User.username == body.username).first()
+    user = db.query(User).filter(User.username == username).first()
     # 两个分支分开报：没注册 vs 密码错。登录页按原话显示，不夹带用户名/密码细节。
     if not user:
         log_action(
-            username=body.username, action_type="auth",
+            username=username, action_type="auth",
             action="登录失败：用户名不存在", method="POST",
             path="/api/auth/login", status_code=404, ip=ip,
             ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
@@ -487,7 +581,7 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(404, "当前用户名不存在")
     if not verify_password(body.password, user.password_hash):
         log_action(
-            username=body.username, action_type="auth",
+            username=username, action_type="auth",
             action="登录失败：用户名或密码错误", method="POST",
             path="/api/auth/login", status_code=401, ip=ip,
             ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
@@ -528,9 +622,16 @@ def logout(request: Request, authorization: Optional[str] = Header(None)):
     if authorization and authorization.startswith("Bearer "):
         token = authorization[7:]
         uid = get_user_id_from_token(token)
+        # Redis 与进程内兜底都要删：Redis 故障期间建的 token 只存在内存里，
+        # 只删 Redis 会让它在内存里继续有效。
+        with _token_lock:
+            _token_mem.pop(token, None)
         r = get_redis()
         if r:
-            r.delete(_token_key(token))
+            try:
+                r.delete(_token_key(token))
+            except Exception as e:
+                logger.warning(f"退出登录时删除 Redis token 失败: {e}")
         if uid:
             log_action(
                 user_id=uid, action_type="auth", action="退出登录",
@@ -555,7 +656,9 @@ def activate_user(
     user = db.query(User).filter(User.username == username).first()
     if not user:
         raise HTTPException(404, "用户不存在")
-    _ensure_not_admin(user, "开通会员")
+    # 管理员（含二级）本身就是会员，开通会员会写一条金额虚高的充值记录
+    if user.role == "admin":
+        raise HTTPException(400, "管理员账号不需要开通会员")
     user.is_active = True
     if plan:
         _apply_plan(user, plan)
@@ -586,11 +689,11 @@ def admin_toggle_user(
     db: Session = Depends(get_db),
     _admin: User = Depends(require_admin),
 ):
-    """管理员：启用/禁用账号（管理员账号本身不允许禁用）"""
+    """管理员：启用/禁用账号（只保护内置 admin，二级管理员可被禁用）"""
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(404, "用户不存在")
-    _ensure_not_admin(user, "禁用或启用")
+    _ensure_not_builtin_admin(user, "禁用或启用")
     user.is_active = not user.is_active
     db.commit()
     if not user.is_active:
@@ -623,9 +726,17 @@ def admin_reset_password(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(404, "用户不存在")
-    _ensure_not_admin(user, "重置密码（请用服务器上的 tools/init_admin.py）")
-    pwd = (body.password or "").strip() if body else ""
+    _ensure_not_builtin_admin(user, "重置密码（内置 admin 请用服务器上的 tools/init_admin.py）")
+    # 不能先 strip：否则「 abc12345」会被静默改成另一个密码，管理员和用户
+    # 以为设置的是带空格的那串；下面统一按「全角/首尾空格」明确拒绝。
+    pwd = (body.password or "") if body else ""
     if pwd:
+        # 登录页输入框 maxlength=12：后端再放进 13+ 位的密码，用户根本输不进去。
+        # 同时拦掉全角字符，理由同注册。
+        if len(pwd) > 12:
+            raise HTTPException(400, "密码最长12位")
+        if _password_has_fullwidth_or_edge_space(pwd):
+            raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
         if is_weak_password(pwd):
             raise HTTPException(400, "密码太简单，请包含字母和数字，且不少于6位")
     else:

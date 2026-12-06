@@ -136,6 +136,19 @@ def _candidates(db, kickoff: datetime, tol: int = TIME_TOL):
                                kickoff + timedelta(seconds=tol))
 
 
+def _window(cands: list, kickoff: datetime, tol: int = TIME_TOL) -> list:
+    """从预加载的大窗口候选里，筛出这一场自己的 ±tol 秒候选。
+
+    批量解析（一个销售日 40+ 场）时原来每场都要单独打一次 DB —— 一页
+    /api/jc/matches 会打出 100 多次往返，其中 99% 的查询范围互相重叠。
+    改成整批拉一次、在 Python 里筛：候选行按 date 有序，单场窗口内通常是
+    0~8 行，筛起来是纯内存操作。
+    """
+    lo = kickoff - timedelta(seconds=tol)
+    hi = kickoff + timedelta(seconds=tol)
+    return [c for c in cands if lo <= c["date"] <= hi]
+
+
 def _parse_day(s: str):
     """"2026-09-29" / "2026-09-29 02:45:00" 都归零到当天 00:00。解不出返回 None。"""
     s = (s or "").strip().replace("T", " ")
@@ -251,7 +264,8 @@ def _decide_by_code(cands: list, home_code: str, away_code: str,
 
 def resolve(db, home_zh: str, away_zh: str, kickoff_str: str,
             day: str = None, num: str = None, overrides: dict = None,
-            home_code: str = None, away_code: str = None) -> dict:
+            home_code: str = None, away_code: str = None,
+            cands: list = None) -> dict:
     """把一场体彩比赛解析成 fixture_id。
 
     返回 {"fixture_id": int|None, "how": str}。how 是给人看的解析依据，
@@ -261,6 +275,9 @@ def resolve(db, home_zh: str, away_zh: str, kickoff_str: str,
         0) 人工 overrides
         1) 队名中文重合度（_decide）
         2) 体彩英文缩写码（_decide_by_code）—— 中文比拉丁时队名那条恒无信号
+
+    `cands` 是可选的大窗口预加载候选（`_candidates_between` 的结果）。
+    传了就按本场开球时刻在内存里筛，不再单独查库 —— 批量解析时用。
     """
     kt = _parse_kickoff(kickoff_str)
     if kt is None:
@@ -273,7 +290,7 @@ def resolve(db, home_zh: str, away_zh: str, kickoff_str: str,
     if fid:
         return {"fixture_id": fid, "how": "人工指定"}
 
-    cands = _candidates(db, kt)
+    cands = _candidates(db, kt) if cands is None else _window(cands, kt)
     if not cands:
         return {"fixture_id": None,
                 "how": f"库里没有（{kt:%Y-%m-%d %H:%M} 前后 {TIME_TOL}s 内 0 场）→ 是同步问题，重建映射没用"}
@@ -291,7 +308,8 @@ def resolve(db, home_zh: str, away_zh: str, kickoff_str: str,
 
 
 def resolve_by_day(db, home_zh: str, away_zh: str, day: str,
-                   day_key: str = None, num: str = None, overrides: dict = None) -> dict:
+                   day_key: str = None, num: str = None, overrides: dict = None,
+                   cands: list = None) -> dict:
     """胜负彩专用：它【只给日期、不给开球时间】，走不了 resolve 的 ±10 分钟时间窗。
 
     实测（2026-09-28，期号 26134）：胜负彩的 startTime 与库里 fixtures.date 是
@@ -320,7 +338,8 @@ def resolve_by_day(db, home_zh: str, away_zh: str, day: str,
     if fid:
         return {"fixture_id": fid, "how": "人工指定"}
 
-    cands = _candidates_between(db, d, d + timedelta(days=1) - timedelta(seconds=1))
+    if cands is None:
+        cands = _candidates_between(db, d, d + timedelta(days=1) - timedelta(seconds=1))
     if not cands:
         return {"fixture_id": None,
                 "how": f"库里没有（{d:%Y-%m-%d} 全天 0 场）→ 是同步问题，重建映射没用"}
@@ -328,15 +347,51 @@ def resolve_by_day(db, home_zh: str, away_zh: str, day: str,
     return _decide(cands, home_zh, away_zh, scope="当日", scope_long="当日")
 
 
+def preload_day_candidates(db, days: list) -> dict:
+    """一次查出多天的候选，返回 {"YYYY-MM-DD": [cand, ...]}。
+
+    胜负彩的兜底路径是「按比赛日全天」逐个查 —— 一期最多 3 天、十几场没关联上
+    就要打十几次 DB，每次返回 100~200 行且日期范围高度重叠。这里把整段日期
+    一次拉回来再分组，调用方用 `resolve_by_day(..., cands=by_day.get(d))`。
+    解析不出的日期直接跳过（`_parse_day` 返回 None 的属于上游脏数据）。
+    """
+    parsed = []
+    for day in days:
+        d = _parse_day(day)
+        if d is not None and d not in parsed:
+            parsed.append(d)
+    if not parsed:
+        return {}
+    lo, hi = min(parsed), max(parsed) + timedelta(days=1) - timedelta(seconds=1)
+    # 先给每个解析成功的日期建空桶：某天真的 0 场时调用方拿到 [] 就是
+    # 「已经查过、确实没有」，不会因为 .get 返回 None 又单独查一次。
+    out: dict = {d.strftime("%Y-%m-%d"): [] for d in parsed}
+    for c in _candidates_between(db, lo, hi):
+        out.setdefault(c["date"].strftime("%Y-%m-%d"), []).append(c)
+    return out
+
+
 def resolve_batch(db, matches: list, day: str) -> None:
     """就地给一批体彩 match dict 填上 fixture_id / fixture_match 说明。
 
     overrides 只读一次盘 —— 一场一读会把同一个文件读 50 遍，纯浪费。
+
+    🔴 候选也整批只查一次。老版本每场各查一次 ±10 分钟（一个销售日 40+ 场
+    = 40+ 次往返，范围大量重叠），/api/jc/matches 三个销售日合计上百次查询，
+    这是该端点最大的本地耗时。现在按本批最早/最晚开球时间拉一个大窗口，
+    每场在内存里 `_window` 筛自己的 ±10 分钟 —— 判定逻辑完全没动，
+    只是把「查询」从 O(场次) 降到 O(1)。
     """
     ov = load_overrides()
-    for m in matches:
+    kts = [_parse_kickoff(m.get("kickoff", "")) for m in matches]
+    ks = [k for k in kts if k is not None]
+    wide = (_candidates_between(db, min(ks) - timedelta(seconds=TIME_TOL),
+                                max(ks) + timedelta(seconds=TIME_TOL))
+            if ks else [])
+    for m, kt in zip(matches, kts):
         r = resolve(db, m.get("home", ""), m.get("away", ""), m.get("kickoff", ""),
                     day=day, num=m.get("match_num"), overrides=ov,
-                    home_code=m.get("home_code"), away_code=m.get("away_code"))
+                    home_code=m.get("home_code"), away_code=m.get("away_code"),
+                    cands=wide)
         m["fixture_id"] = r["fixture_id"]
         m["fixture_match"] = r["how"]
