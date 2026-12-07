@@ -8,7 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from loguru import logger
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -654,11 +654,14 @@ def list_contacts(user: User = Depends(require_admin), db: Session = Depends(get
         )
         unread_by_sess = dict(
             db.query(CsMessage.session_id, func.count(CsMessage.id))
+            .join(CsSession, CsSession.id == CsMessage.session_id)
             .outerjoin(la, la.c.sid == CsMessage.session_id)
             .filter(
                 CsMessage.sender == "user",
                 CsMessage.session_id.in_(all_session_ids),
                 CsMessage.id > func.coalesce(la.c.mid, 0),
+                # 客服已经查看过的消息不再算未读，即使还没回复
+                CsMessage.id > func.coalesce(CsSession.admin_read_id, 0),
             )
             .group_by(CsMessage.session_id)
             .all()
@@ -674,19 +677,18 @@ def list_contacts(user: User = Depends(require_admin), db: Session = Depends(get
         current = max(open_sess or sess, key=sess_ts)
         last_sess = max(sess, key=lambda s: last_id_by_sess.get(s.id) or 0)
         last = lasts.get(last_sess.id)
-        # 联系人按用户合并，看整段对话最后一条事件：
-        # 用户留言 → 待回复；客服回复/主动结束 → 已处理。
-        # 显式结束会写 system 提示；超时归档不动消息，未回复会保留到有人回。
-        ev_sess = max(sess, key=lambda s: last_event.get(s.id) or 0)
-        ev_mid = last_event.get(ev_sess.id)
-        ev = events.get(ev_mid) if ev_mid else None
-        waiting = bool(ev and ev.sender == "user")
-        # 只统计自身最后事件仍是用户留言的会话：用户主动结束的旧会话
-        # （最后事件是 system）不再贡献红点，归档保留的未回复仍会算进来。
-        waiting_sids = {
-            sid for sid, mid in last_event.items()
-            if events.get(mid) and events[mid].sender == "user"
-        }
+        # 联系人按用户合并，逐会话判断：
+        # 最后一条会话事件是用户留言，且这条留言在客服已读位置之后 → 待回复。
+        # 客服查看历史会推进 admin_read_id，所以看过但没回复的留言不再亮红点；
+        # 用户之后发的新消息 id 更大，会重新变回待回复。
+        waiting_sids = set()
+        for s in sess:
+            mid = last_event.get(s.id)
+            ev = events.get(mid) if mid else None
+            if (ev and ev.sender == "user"
+                    and mid > (s.admin_read_id or 0)):
+                waiting_sids.add(s.id)
+        waiting = bool(waiting_sids)
         unread = sum(unread_by_sess.get(s.id, 0)
                      for s in sess if s.id in waiting_sids) if waiting else 0
         u = users_by_id.get(uid)
@@ -731,11 +733,39 @@ def _history_rows(db: Session, user_id: int, after_id: int = 0):
     } for m in msgs]
 
 
+def _mark_history_read(db: Session, user_id: int, rows: list[dict]) -> None:
+    """管理员已经打开并看到历史消息：推进每个会话的已读位置。
+
+    用原生 UPDATE 只改 admin_read_id，避免 ORM 的 onupdate 把 updated_at
+    当成新活动时间，否则「看一眼」会把 24 小时归档计时和联系人排序重置。
+    """
+    max_by_sess: dict[int, int] = {}
+    for m in rows:
+        sid, mid = m["session_id"], m["id"]
+        if mid > max_by_sess.get(sid, 0):
+            max_by_sess[sid] = mid
+    if not max_by_sess:
+        return
+    for sid, mid in max_by_sess.items():
+        db.execute(text(
+            "UPDATE cs_sessions SET admin_read_id = :mid "
+            "WHERE id = :sid AND user_id = :uid "
+            "AND COALESCE(admin_read_id, 0) < :mid"
+        ), {"mid": mid, "sid": sid, "uid": user_id})
+    db.commit()
+
+
 @router.get("/cs/history")
 def list_history(user_id: int, user: User = Depends(require_admin),
                  db: Session = Depends(get_db)):
-    """管理员查看某个用户的全部历史消息（跨多次会话合并）。"""
-    return _history_rows(db, user_id)
+    """管理员查看某个用户的全部历史消息（跨多次会话合并）。
+
+    这个 GET 同时是「已读」动作：工作台把消息显示出来，主页面/工作台
+    的待回复红点就应该消失；用户再发新消息（id 更大）时才重新亮起。
+    """
+    rows = _history_rows(db, user_id)
+    _mark_history_read(db, user_id, rows)
+    return rows
 
 
 @router.delete("/cs/history")
@@ -837,12 +867,14 @@ def list_sessions(user: User = Depends(require_admin), db: Session = Depends(get
         m.id: m
         for m in db.query(CsMessage).filter(CsMessage.id.in_(event_ids)).all()
     } if event_ids else {}
+    read_by_sess = {s.id: (s.admin_read_id or 0) for s in sessions}
     waiting_by_sess = {
-        sid: bool(events.get(mid) and events[mid].sender == "user")
+        sid: bool(events.get(mid) and events[mid].sender == "user"
+                  and mid > read_by_sess.get(sid, 0))
         for sid, mid in last_event.items()
     }
 
-    # 未读数：最近一次管理员回复之后，用户又发了几条（QQ/微信红点那样的数字）
+    # 未读数：最近一次管理员回复之后、且客服尚未查看过的用户消息数
     la = (
         db.query(CsMessage.session_id.label("sid"), func.max(CsMessage.id).label("mid"))
         .filter(CsMessage.sender == "admin")
@@ -852,11 +884,14 @@ def list_sessions(user: User = Depends(require_admin), db: Session = Depends(get
     session_ids = [s.id for s in sessions]
     unread_rows = (
         db.query(CsMessage.session_id, func.count(CsMessage.id))
+        .join(CsSession, CsSession.id == CsMessage.session_id)
         .outerjoin(la, la.c.sid == CsMessage.session_id)
         .filter(
             CsMessage.sender == "user",
             CsMessage.session_id.in_(session_ids),
             CsMessage.id > func.coalesce(la.c.mid, 0),
+            # 客服已经查看过的消息不再算未读，即使还没回复
+            CsMessage.id > func.coalesce(CsSession.admin_read_id, 0),
         )
         .group_by(CsMessage.session_id)
         .all()

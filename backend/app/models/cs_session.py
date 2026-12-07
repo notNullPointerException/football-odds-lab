@@ -11,6 +11,8 @@ class CsSession(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     username = Column(String(64), nullable=False)
     status = Column(String(16), default="open")  # open / closed
+    # 客服已读到的最大消息 id（0=未读）；管理员查看历史时更新，不能碰 updated_at
+    admin_read_id = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

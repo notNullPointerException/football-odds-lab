@@ -35,6 +35,21 @@ body {
 .info-row:last-child { border-bottom: none; }
 .info-row .label { color: #8b93a5; }
 .info-row .value { font-weight: 500; }
+.info-row .value.email-value { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.link-btn {
+  width: auto;
+  margin: 0;
+  padding: 4px 10px;
+  border: 1px solid #4a9eff;
+  border-radius: 6px;
+  background: transparent;
+  color: #4a9eff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.link-btn:hover { background: rgba(74,158,255,.12); }
 input[type="email"], input[type="password"], input[type="text"] {
   width: 100%;
   padding: 12px;
@@ -139,28 +154,23 @@ select {
     <a href="/" style="position:absolute;top:12px;right:16px;font-size:20px;color:#8b93a5;text-decoration:none;">✕</a>
     <h2>账户信息</h2>
     <div class="info-row"><span class="label">用户</span><span class="value" id="uc-username">-</span></div>
-    <div class="info-row"><span class="label">邮箱</span><span class="value" id="uc-email">-</span></div>
+    <div class="info-row">
+      <span class="label">邮箱</span>
+      <span class="value email-value">
+        <span id="uc-email">-</span>
+        <button class="link-btn" id="btn-email-action" type="button" style="display:none;"></button>
+      </span>
+    </div>
+    <div class="info-row">
+      <span class="label">密码</span>
+      <span class="value email-value">
+        <span style="color:#8b93a5;">已设置</span>
+        <button class="link-btn" id="btn-password-action" type="button">修改密码</button>
+      </span>
+    </div>
     <div class="info-row"><span class="label">到期</span><span class="value" id="uc-expires">-</span></div>
   </div>
 
-  <div class="card" id="email-card">
-    <h2>找回邮箱</h2>
-    <p style="color:#8b93a5;font-size:13px;line-height:1.7;margin-bottom:4px;">
-      绑定后可用邮箱验证码重置密码。更换邮箱需要验证当前密码，并向新邮箱发送验证码。
-    </p>
-    <input id="bind-email" type="email" placeholder="新邮箱" maxlength="254"
-           autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false">
-    <input id="bind-pass" type="password" placeholder="当前密码" maxlength="12"
-           autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false">
-    <div class="code-row">
-      <input id="bind-code" type="text" placeholder="邮箱验证码（6位）" maxlength="6"
-             inputmode="numeric" autocomplete="one-time-code" autocapitalize="none"
-             autocorrect="off" spellcheck="false">
-      <button class="btn" id="btn-send-bind-code" type="button">发送验证码</button>
-    </div>
-    <button class="btn" id="btn-bind-email">保存邮箱</button>
-    <p class="msg" id="bind-msg"></p>
-  </div>
   <p id="admin-email-tip" style="display:none;color:#f87171;font-size:12px;line-height:1.6;margin:10px 4px;">
     管理员账号不支持在个人中心修改邮箱。
   </p>
@@ -193,6 +203,8 @@ select {
 
 <script>
 const $ = s => document.querySelector(s);
+let currentHasEmail = false;
+let currentIsAdmin = false;
 
 async function loadUser() {
   const token = localStorage.getItem("token");
@@ -203,20 +215,25 @@ async function loadUser() {
     const me = await r.json();
     $("#uc-username").textContent = me.username || "-";
     const emailEl = $("#uc-email");
-    if (emailEl) {
-      emailEl.textContent = me.has_email ? me.email_masked : "未绑定";
-      emailEl.style.color = me.has_email ? "#4ade80" : "#8b93a5";
-    }
-    // 管理员（含内置 admin 与二级管理员）不允许在个人中心改邮箱
-    const emailCard = document.getElementById("email-card");
+    const emailAction = $("#btn-email-action");
     const adminTip = document.getElementById("admin-email-tip");
-    if (me.role === "admin") {
-      if (emailCard) emailCard.style.display = "none";
-      if (adminTip) adminTip.style.display = "block";
-    } else {
-      if (emailCard) emailCard.style.display = "block";
-      if (adminTip) adminTip.style.display = "none";
+    currentHasEmail = !!me.has_email;
+    currentIsAdmin = me.role === "admin";
+    if (emailEl) {
+      emailEl.textContent = currentHasEmail ? me.email_masked : "未绑定";
+      emailEl.style.color = currentHasEmail ? "#4ade80" : "#8b93a5";
     }
+    // 管理员（含内置 admin 与二级管理员）不允许在个人中心改邮箱；
+    // 普通用户未绑定时按钮叫「绑定邮箱」，已绑定叫「更换」，点开同一个弹窗。
+    if (emailAction) {
+      if (currentIsAdmin) {
+        emailAction.style.display = "none";
+      } else {
+        emailAction.textContent = currentHasEmail ? "更换" : "绑定邮箱";
+        emailAction.style.display = "";
+      }
+    }
+    if (adminTip) adminTip.style.display = currentIsAdmin ? "block" : "none";
     const expEl = $("#uc-expires");
     if (me.role === "admin") {
       expEl.textContent = "无限制";
@@ -253,13 +270,9 @@ async function loadUser() {
   }
 }
 
-// ── 绑定/更换找回邮箱（当前密码 + 新邮箱验证码） ──
-const showBindMsg = (text, ok) => {
-  const msg = $("#bind-msg");
-  if (!msg) return;
-  msg.textContent = text || "";
-  msg.classList.toggle("ok", !!ok);
-};
+// 邮箱绑定/更换、修改密码都走独立页面，账户信息里只留入口按钮。
+$("#btn-email-action").onclick = () => { location.href = "/bind-email.html"; };
+$("#btn-password-action").onclick = () => { location.href = "/change-password.html"; };
 
 // 后端/网关整个挂掉时跳维护页；先用 /api/health 确认不是瞬时抖动。
 async function redirectToMaintenanceIfDown() {
@@ -274,132 +287,6 @@ async function redirectToMaintenanceIfDown() {
   location.href = "/maintenance.html";
   return true;
 }
-
-let bindCodeTimer = null;
-
-function stopBindCountdown() {
-  if (bindCodeTimer) {
-    clearInterval(bindCodeTimer);
-    bindCodeTimer = null;
-  }
-  const btn = $("#btn-send-bind-code");
-  if (btn) { btn.disabled = false; btn.textContent = "发送验证码"; }
-}
-
-function startBindCountdown(seconds) {
-  stopBindCountdown();
-  const btn = $("#btn-send-bind-code");
-  let left = seconds;
-  const tick = () => {
-    if (left <= 0) {
-      clearInterval(bindCodeTimer);
-      bindCodeTimer = null;
-      btn.textContent = "发送验证码";
-      btn.disabled = false;
-      return;
-    }
-    btn.textContent = "重新发送(" + left + "s)";
-    left--;
-  };
-  btn.disabled = true;
-  tick();
-  bindCodeTimer = setInterval(tick, 1000);
-}
-
-function bindEmailValues() {
-  return {
-    email: ($("#bind-email").value || "").trim().toLowerCase(),
-    pwd: $("#bind-pass").value || "",
-    code: ($("#bind-code").value || "").trim(),
-    token: localStorage.getItem("token")
-  };
-}
-
-function bindAuthExpired(r, d) {
-  return r.status === 401 && d.detail !== "当前密码错误";
-}
-
-$("#btn-send-bind-code").onclick = async () => {
-  const {email, pwd, token} = bindEmailValues();
-  if (!email) { showBindMsg("请填写新邮箱"); return; }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { showBindMsg("邮箱格式不正确"); return; }
-  if (!pwd) { showBindMsg("请输入当前密码"); return; }
-  if (!token) { location.href = "/login.html?v=18"; return; }
-  const btn = $("#btn-send-bind-code");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  btn.textContent = "发送中...";
-  try {
-    const r = await fetch("/api/auth/email/bind-code", {
-      method: "POST",
-      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
-      body: JSON.stringify({email, password: pwd})
-    });
-    const d = await r.json().catch(() => ({}));
-    if (r.ok) {
-      if (d.changed === false) {
-        showBindMsg("邮箱未变化，无需更换", true);
-        btn.disabled = false;
-        btn.textContent = "发送验证码";
-      } else {
-        showBindMsg(d.msg || "验证码已发送到新邮箱，请查收（含垃圾邮件箱）", true);
-        $("#bind-code").value = "";
-        startBindCountdown(60);
-      }
-    } else if (bindAuthExpired(r, d)) {
-      localStorage.removeItem("token");
-      location.href = "/login.html?v=18";
-    } else {
-      showBindMsg(d.detail || "发送失败，请稍后再试");
-      btn.disabled = false;
-      btn.textContent = "发送验证码";
-    }
-  } catch (e) {
-    showBindMsg("网络错误，请稍后重试");
-    redirectToMaintenanceIfDown();
-    btn.disabled = false;
-    btn.textContent = "发送验证码";
-  }
-};
-
-$("#btn-bind-email").onclick = async () => {
-  const {email, pwd, code, token} = bindEmailValues();
-  if (!email) { showBindMsg("请填写新邮箱"); return; }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { showBindMsg("邮箱格式不正确"); return; }
-  if (!pwd) { showBindMsg("请输入当前密码"); return; }
-  if (!/^\d{6}$/.test(code)) { showBindMsg("请输入邮箱验证码（6位），没有收到请点「发送验证码」"); return; }
-  if (!token) { location.href = "/login.html?v=18"; return; }
-  const btn = $("#btn-bind-email");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  try {
-    const r = await fetch("/api/auth/email/bind", {
-      method: "POST",
-      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
-      body: JSON.stringify({email, password: pwd, code})
-    });
-    const d = await r.json().catch(() => ({}));
-    if (r.ok) {
-      $("#uc-email").textContent = d.email_masked || "已绑定";
-      $("#uc-email").style.color = "#4ade80";
-      $("#bind-pass").value = "";
-      $("#bind-email").value = "";
-      $("#bind-code").value = "";
-      stopBindCountdown();
-      showBindMsg(d.changed === false ? "邮箱未变化" : "邮箱已保存，可用它找回密码", true);
-    } else if (bindAuthExpired(r, d)) {
-      localStorage.removeItem("token");
-      location.href = "/login.html?v=18";
-    } else {
-      showBindMsg(d.detail || "保存失败，请稍后再试");
-    }
-  } catch (e) {
-    showBindMsg("网络错误，请稍后重试");
-    redirectToMaintenanceIfDown();
-  } finally {
-    btn.disabled = false;
-  }
-};
 
 let tickerData = [];
 let tickerIndex = 0;

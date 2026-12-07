@@ -121,8 +121,20 @@ class ApiSmokeTest(unittest.TestCase):
                        "contact@zq168ai.com", "/maintenance.html"):
             self.assertIn(needle, r.text, needle)
         r = self.c.get("/center.html")
+        for needle in ('id="btn-email-action"', 'id="btn-password-action"',
+                       "绑定邮箱", "修改密码"):
+            self.assertIn(needle, r.text, needle)
+        # 绑定/换绑和改密码都走独立页面，个人中心不再常驻表单卡片
+        self.assertNotIn('id="email-card"', r.text)
+        self.assertNotIn("找回邮箱", r.text)
+        self.assertNotIn('id="bind-email"', r.text)
+        r = self.c.get("/bind-email.html")
         for needle in ('id="bind-email"', 'id="bind-code"',
-                       'id="btn-send-bind-code"', "找回邮箱"):
+                       'id="btn-send-bind-code"', "绑定邮箱"):
+            self.assertIn(needle, r.text, needle)
+        r = self.c.get("/change-password.html")
+        for needle in ('id="pwd-old"', 'id="pwd-new"', 'id="pwd-confirm"',
+                       "修改密码"):
             self.assertIn(needle, r.text, needle)
         r = self.c.get("/legal.html")
         for needle in ("Resend", "邮箱", "验证码", "2026-12-07"):

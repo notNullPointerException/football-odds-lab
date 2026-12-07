@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes">
+<title>绑定邮箱 · 体育分析</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: #0d0f14;
+  color: #e6e9ef;
+  min-height: 100vh;
+}
+.header {
+  display: flex;
+  align-items: center;
+  padding: 16px 24px;
+  border-bottom: 1px solid #2a2e38;
+  background: #12141a;
+}
+.header a { color: #8b93a5; text-decoration: none; margin-right: 16px; }
+.header h1 { font-size: 18px; font-weight: 600; }
+.container { max-width: 520px; margin: 40px auto; padding: 0 20px; }
+.card {
+  background: #161920;
+  border: 1px solid #2a2e38;
+  border-radius: 12px;
+  padding: 24px;
+}
+.card h2 { font-size: 16px; margin-bottom: 10px; color: #fff; }
+.hint { color: #8b93a5; font-size: 13px; line-height: 1.7; margin-bottom: 10px; }
+input[type="email"], input[type="password"], input[type="text"] {
+  width: 100%;
+  padding: 12px;
+  margin-top: 10px;
+  background: #1e222b;
+  border: 1px solid #2a2e38;
+  border-radius: 8px;
+  color: #e6e9ef;
+  font-size: 14px;
+  outline: none;
+}
+input[type="email"]:focus, input[type="password"]:focus, input[type="text"]:focus {
+  border-color: #4a9eff;
+}
+.code-row { display: flex; gap: 8px; align-items: stretch; }
+.code-row input { flex: 1; min-width: 0; }
+.btn {
+  width: 100%;
+  padding: 12px;
+  margin-top: 10px;
+  border: none;
+  border-radius: 8px;
+  background: #4a9eff;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn:hover { background: #3a8eef; }
+.btn:disabled { opacity: .6; cursor: not-allowed; }
+.code-row .btn {
+  width: auto;
+  flex: none;
+  margin-top: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.msg { font-size: 13px; text-align: center; margin-top: 12px; min-height: 18px; color: #f87171; line-height: 1.6; }
+.msg.ok { color: #4ade80; }
+@media (max-width: 480px) {
+  .header { padding: 12px 16px; gap: 10px; }
+  .container { margin: 24px auto; padding: 0 14px; }
+  .card { padding: 18px; }
+  input[type="email"], input[type="password"], input[type="text"], button { font-size: 16px; }
+}
+</style>
+</head>
+<body>
+<div class="header">
+  <a href="/center.html" class="back" style="font-size:20px;color:#4a9eff;font-weight:600;">← 返回</a>
+  <h1 style="font-size:20px;">绑定邮箱</h1>
+</div>
+<div class="container">
+  <div class="card">
+    <h2 id="bind-title">绑定邮箱</h2>
+    <p class="hint" id="bind-hint">绑定后可用邮箱验证码重置密码。</p>
+    <div id="bind-form">
+      <input id="bind-email" type="email" placeholder="新邮箱" maxlength="254"
+             autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false">
+      <input id="bind-pass" type="password" placeholder="当前密码" maxlength="64"
+             autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+      <div class="code-row">
+        <input id="bind-code" type="text" placeholder="邮箱验证码（6位）" maxlength="6"
+               inputmode="numeric" autocomplete="one-time-code" autocapitalize="none"
+               autocorrect="off" spellcheck="false">
+        <button class="btn" id="btn-send-bind-code" type="button">发送验证码</button>
+      </div>
+      <button class="btn" id="btn-bind-email">保存邮箱</button>
+    </div>
+    <p class="msg" id="bind-msg"></p>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const showMsg = (text, ok) => {
+  const msg = $("#bind-msg");
+  msg.textContent = text || "";
+  msg.classList.toggle("ok", !!ok);
+};
+
+function bindAuthExpired(r, d) {
+  return r.status === 401 && d.detail !== "当前密码错误";
+}
+
+function values() {
+  return {
+    email: ($("#bind-email").value || "").trim().toLowerCase(),
+    pwd: $("#bind-pass").value || "",
+    code: ($("#bind-code").value || "").trim(),
+    token: localStorage.getItem("token")
+  };
+}
+
+async function loadMe() {
+  const token = localStorage.getItem("token");
+  if (!token) { location.href = "/login.html?v=18"; return; }
+  try {
+    const r = await fetch("/api/auth/me", {
+      headers: { Authorization: "Bearer " + token }
+    });
+    if (r.status === 401) {
+      localStorage.removeItem("token");
+      location.href = "/login.html?v=18";
+      return;
+    }
+    if (!r.ok) throw new Error("me failed");
+    const me = await r.json();
+    if (me.role === "admin") {
+      $("#bind-title").textContent = "绑定邮箱";
+      $("#bind-hint").textContent = "管理员账号不支持在个人中心修改邮箱。";
+      $("#bind-form").style.display = "none";
+      return;
+    }
+    if (me.has_email) {
+      $("#bind-title").textContent = "更换邮箱";
+      $("#bind-hint").textContent = "更换邮箱需要验证当前密码，并向新邮箱发送验证码。";
+      $(".header h1").textContent = "更换邮箱";
+      document.title = "更换邮箱 · 体育分析";
+    }
+  } catch (e) {
+    showMsg("网络错误，请刷新页面重试");
+  }
+}
+
+let codeTimer = null;
+function stopCountdown() {
+  if (codeTimer) { clearInterval(codeTimer); codeTimer = null; }
+  const btn = $("#btn-send-bind-code");
+  if (btn) { btn.disabled = false; btn.textContent = "发送验证码"; }
+}
+function startCountdown(seconds) {
+  stopCountdown();
+  const btn = $("#btn-send-bind-code");
+  let left = seconds;
+  const tick = () => {
+    if (left <= 0) {
+      clearInterval(codeTimer);
+      codeTimer = null;
+      btn.textContent = "发送验证码";
+      btn.disabled = false;
+      return;
+    }
+    btn.textContent = "重新发送(" + left + "s)";
+    left--;
+  };
+  btn.disabled = true;
+  tick();
+  codeTimer = setInterval(tick, 1000);
+}
+
+$("#btn-send-bind-code").onclick = async () => {
+  const {email, pwd, token} = values();
+  if (!email) { showMsg("请填写新邮箱"); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { showMsg("邮箱格式不正确"); return; }
+  if (!pwd) { showMsg("请输入当前密码"); return; }
+  if (!token) { location.href = "/login.html?v=18"; return; }
+  const btn = $("#btn-send-bind-code");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "发送中...";
+  try {
+    const r = await fetch("/api/auth/email/bind-code", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+      body: JSON.stringify({email, password: pwd})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      if (d.changed === false) {
+        showMsg("邮箱未变化，无需更换", true);
+        btn.disabled = false;
+        btn.textContent = "发送验证码";
+      } else {
+        showMsg(d.msg || "验证码已发送到新邮箱，请查收（含垃圾邮件箱）", true);
+        $("#bind-code").value = "";
+        startCountdown(60);
+      }
+    } else if (bindAuthExpired(r, d)) {
+      localStorage.removeItem("token");
+      location.href = "/login.html?v=18";
+    } else {
+      showMsg(d.detail || "发送失败，请稍后再试");
+      btn.disabled = false;
+      btn.textContent = "发送验证码";
+    }
+  } catch (e) {
+    showMsg("网络错误，请稍后重试");
+    btn.disabled = false;
+    btn.textContent = "发送验证码";
+  }
+};
+
+$("#btn-bind-email").onclick = async () => {
+  const {email, pwd, code, token} = values();
+  if (!email) { showMsg("请填写新邮箱"); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { showMsg("邮箱格式不正确"); return; }
+  if (!pwd) { showMsg("请输入当前密码"); return; }
+  if (!/^\d{6}$/.test(code)) { showMsg("请输入邮箱验证码（6位），没有收到请点「发送验证码」"); return; }
+  if (!token) { location.href = "/login.html?v=18"; return; }
+  const btn = $("#btn-bind-email");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "保存中...";
+  try {
+    const r = await fetch("/api/auth/email/bind", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+      body: JSON.stringify({email, password: pwd, code})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      stopCountdown();
+      showMsg(d.changed === false ? "邮箱未变化" : "邮箱已保存，正在返回个人中心…", true);
+      setTimeout(() => { location.href = "/center.html"; }, 900);
+    } else if (bindAuthExpired(r, d)) {
+      localStorage.removeItem("token");
+      location.href = "/login.html?v=18";
+    } else {
+      showMsg(d.detail || "保存失败，请稍后再试");
+    }
+  } catch (e) {
+    showMsg("网络错误，请稍后重试");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "保存邮箱";
+  }
+};
+
+loadMe();
+</script>
+</body>
+</html>

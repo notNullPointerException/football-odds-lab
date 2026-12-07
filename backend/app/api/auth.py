@@ -722,6 +722,11 @@ class BindEmailIn(BaseModel):
     code: str = Field(default="", max_length=16)
 
 
+class ChangePasswordIn(BaseModel):
+    old_password: str = Field(default="", max_length=64)
+    new_password: str = Field(default="", max_length=64)
+
+
 # 发信失败对用户只说这两句（不暴露 Resend/额度/状态码等内部信息）
 _MAIL_QUOTA_MSG = "今日验证码邮件发送次数已达上限，请明天再试；如急需处理，请联系客服"
 _MAIL_FAIL_MSG = "验证码邮件暂时发送失败，请稍后重试；如持续失败，请联系客服处理"
@@ -819,6 +824,52 @@ def reset_password_by_email(
         ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
     )
     return {"ok": True, "msg": "密码已重置，请用新密码登录"}
+
+
+@router.post("/password/change")
+def change_password(
+    body: ChangePasswordIn,
+    request: Request,
+    user: User = Depends(require_login),
+    db: Session = Depends(get_db),
+):
+    """登录用户修改密码：先验当前密码，成功后其他会话全部失效。"""
+    ip = client_ip(request)
+    if not hit(f"pwdchange:user:{user.id}", 10, 600):
+        raise HTTPException(429, "尝试过多，请稍后再试")
+
+    old = body.old_password or ""
+    if not old or not verify_password(old, user.password_hash):
+        log_action(
+            user_id=user.id, username=user.username, action_type="auth",
+            action="修改密码失败：当前密码错误", method="POST",
+            path="/api/auth/password/change", status_code=401, ip=ip,
+            ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
+        )
+        raise HTTPException(401, "当前密码错误")
+
+    pwd = body.new_password or ""
+    if len(pwd) > 12:
+        raise HTTPException(400, "密码最长12位")
+    if _password_has_fullwidth_or_edge_space(pwd):
+        raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
+    if is_weak_password(pwd):
+        raise HTTPException(400, "密码太简单，请包含字母和数字，且不少于6位")
+    if pwd == old:
+        raise HTTPException(400, "新密码不能和当前密码相同")
+
+    user.password_hash = hash_password(pwd)
+    db.commit()
+    # 改密码后所有旧登录态失效；给当前页面发一个新 token，避免本机也被踢下线。
+    revoke_user_tokens(user.id)
+    token = create_token(user.id)
+    log_action(
+        user_id=user.id, username=user.username, action_type="auth",
+        action="修改密码", method="POST",
+        path="/api/auth/password/change", status_code=200, ip=ip,
+        ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
+    )
+    return {"ok": True, "msg": "密码已修改", "token": token}
 
 
 @router.post("/email/register-code")
