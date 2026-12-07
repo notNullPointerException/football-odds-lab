@@ -4,8 +4,10 @@
 只读：不写库、不改配置、不触发预测。服务器没起时整组 skip，
 所以 `python -m unittest discover -s tests` 在任何环境都能跑完。
 """
+import random
 import time
 import unittest
+import uuid
 
 import httpx
 
@@ -46,10 +48,51 @@ class ApiSmokeTest(unittest.TestCase):
             ("/audit.html", "<html"),
             ("/cs-admin.html", "<html"),
             ("/legal.html", "关于"),
+            ("/cs-support.svg", "<svg"),
+            ("/maintenance.html", "contact@zq168ai.com"),
         ]:
             r = self.c.get(path)
             self.assertEqual(r.status_code, 200, path)
             self.assertIn(needle, r.text, path)
+
+    def test_login_guest_support_and_captcha_placeholders(self):
+        r = self.c.get("/login.html")
+        html = r.text
+        # 注册：邮箱和邮箱验证码紧挨着，中间不能再隔密码框
+        i_cap = html.index('id="reg-captcha"')
+        i_email = html.index('id="reg-email"')
+        i_code = html.index('id="reg-email-code"')
+        self.assertLess(i_cap, i_email)
+        self.assertLess(i_email, i_code)
+        self.assertNotIn('type="password"', html[i_email:i_code])
+        # 图形验证码加载期间是转圈，不是破图
+        self.assertIn("captcha-spinner", html)
+        self.assertIn(".captcha-box.ready", html)
+        # 未登录也能联系客服：登录页自带访客聊天窗，不依赖登录态
+        self.assertIn('id="cs-guest-modal"', html)
+        self.assertIn("游客咨询", html)
+        self.assertIn("cs_guest_token", html)
+        self.assertIn("/api/cs/guest/session", html)
+
+        idx = self.c.get("/").text
+        self.assertIn('login.html?v=18&cs=1', idx)
+        self.assertIn("cap-spin", idx)
+        self.assertLess(idx.index('id="reg-email"'), idx.index('id="reg-email-code"'))
+
+    # ---------------- 系统错误兜底（不向用户泄露内部细节） ----------------
+    def test_friendly_404(self):
+        r = self.c.get("/api/definitely-no-such-endpoint")
+        self.assertEqual(r.status_code, 404)
+        self.assertIn("不存在", r.json().get("detail", ""))
+        self.assertNotIn("Not Found", r.text)
+
+    def test_friendly_validation_error(self):
+        r = self.c.get("/api/fixtures", params={"page": 0})
+        self.assertEqual(r.status_code, 422)
+        detail = r.json().get("detail", "")
+        self.assertIn("参数", detail)
+        self.assertIn("客服", detail)
+        self.assertNotIn("greater_than_equal", r.text)
 
     def test_menus(self):
         r = self.c.get("/api/auth/menus")
@@ -59,6 +102,100 @@ class ApiSmokeTest(unittest.TestCase):
     def test_admin_requires_auth(self):
         r = self.c.get("/api/auth/admin/users")
         self.assertIn(r.status_code, (401, 403))
+
+    # ---------------- 邮箱找回密码（只做零副作用校验） ----------------
+    def _fresh_ip(self):
+        # 直接连本机时 client_ip() 认 CF-Connecting-IP；
+        # 用 TEST-NET-2 随机地址，避免多次跑测试把限流桶打满
+        return {"CF-Connecting-IP": f"198.51.100.{random.randint(1, 254)}"}
+
+    def test_email_recovery_ui(self):
+        r = self.c.get("/login.html")
+        for needle in ('id="panel-forgot"', 'id="reg-email"', 'id="login-agree"',
+                       'id="btn-send-code"', 'id="reg-email-code"',
+                       'id="btn-send-reg-email-code"', "忘记密码",
+                       "redirectToMaintenanceIfDown"):
+            self.assertIn(needle, r.text, needle)
+        r = self.c.get("/index.html")
+        for needle in ('id="reg-email-code"', 'id="btn-send-reg-email-code"',
+                       "contact@zq168ai.com", "/maintenance.html"):
+            self.assertIn(needle, r.text, needle)
+        r = self.c.get("/center.html")
+        for needle in ('id="bind-email"', 'id="bind-code"',
+                       'id="btn-send-bind-code"', "找回邮箱"):
+            self.assertIn(needle, r.text, needle)
+        r = self.c.get("/legal.html")
+        for needle in ("Resend", "邮箱", "验证码", "2026-12-07"):
+            self.assertIn(needle, r.text, needle)
+
+    def test_login_requires_privacy_consent(self):
+        r = self.c.post("/api/auth/login", json={
+            "username": "__smoke_no_such_user__", "password": "abc12345",
+            "privacy_agree": False,
+        })
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("隐私政策", r.json().get("detail", ""))
+
+    def test_register_requires_email_and_privacy(self):
+        headers = self._fresh_ip()
+        r = self.c.post("/api/auth/register", headers=headers, json={
+            "username": "__smk", "password": "abc12345", "privacy_agree": True,
+        })
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("邮箱", r.json().get("detail", ""))
+
+        r = self.c.post("/api/auth/register", headers=headers, json={
+            "username": "__smk", "email": "smoke@example.com",
+            "password": "abc12345", "privacy_agree": False,
+        })
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("隐私政策", r.json().get("detail", ""))
+
+    def test_register_requires_email_code(self):
+        """格式正确、勾了隐私，但没有邮箱验证码 → 不允许注册。"""
+        r = self.c.post("/api/auth/register", headers=self._fresh_ip(), json={
+            "username": "__" + uuid.uuid4().hex[:6],
+            "email": f"verify-{uuid.uuid4().hex[:8]}@example.com",
+            "password": "abc12345", "privacy_agree": True,
+        })
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("邮箱验证码", r.json().get("detail", ""))
+
+    def test_register_code_rejects_bad_captcha(self):
+        r = self.c.post("/api/auth/email/register-code", headers=self._fresh_ip(), json={
+            "email": "verify-smoke@example.com", "captcha_id": "nope",
+            "captcha_code": "XXXX",
+        })
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("验证码", r.json().get("detail", ""))
+
+    def test_forgot_rejects_bad_captcha_without_sending(self):
+        r = self.c.post("/api/auth/password/forgot", headers=self._fresh_ip(), json={
+            "email": "smoke@example.com", "captcha_id": "nope",
+            "captcha_code": "XXXX",
+        })
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("验证码", r.json().get("detail", ""))
+
+    def test_reset_rejects_bad_code(self):
+        r = self.c.post("/api/auth/password/reset", headers=self._fresh_ip(), json={
+            "email": f"nobody-{uuid.uuid4().hex[:8]}@example.com",
+            "code": "123456", "new_password": "abc12345",
+        })
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("验证码", r.json().get("detail", ""))
+
+    def test_bind_email_requires_auth(self):
+        r = self.c.post("/api/auth/email/bind", json={
+            "email": "smoke@example.com", "password": "abc12345",
+        })
+        self.assertEqual(r.status_code, 401)
+
+    def test_bind_email_code_requires_auth(self):
+        r = self.c.post("/api/auth/email/bind-code", json={
+            "email": "smoke@example.com", "password": "abc12345",
+        })
+        self.assertEqual(r.status_code, 401)
 
     # ---------------- 体彩实时盘口 + 精选 ----------------
     def test_jc_matches_shape_and_picks(self):
@@ -130,6 +267,35 @@ class ApiSmokeTest(unittest.TestCase):
             self.assertIsInstance(x["match_id"], int)
         s = d["summary"]
         self.assertAlmostEqual(s["home_pct"] + s["draw_pct"] + s["away_pct"], 1.0, places=3)
+        self.assertGreater(s["market_fav_n"], 0)
+        self.assertIn("market_fav_pct", s)
+        # 每行市场块来自真实收盘赔率；模型块没有真实记录就是 null
+        for x in d["data"]:
+            if x["odds"]["h"] is not None:
+                self.assertIsNotNone(x["market"])
+                self.assertAlmostEqual(sum(x["market"]["prob"].values()), 1.0, places=3)
+            self.assertIn("model", x)
+        cov = d["model_coverage"]
+        self.assertGreater(cov["total"], 0)
+        self.assertFalse(cov["error"])
+        self.assertEqual(cov["page_matched"],
+                         sum(1 for x in d["data"] if x["model"] is not None))
+        # S 档真实统计随历史接口返回（与竞彩页精选同一份）
+        ps = d["pick_stats"]
+        self.assertIsNotNone(ps)
+        self.assertGreater(ps["sample"], 80000)
+        self.assertTrue(any(t["tier"] == "S" and t["n"] > 0 for t in ps["tiers"]))
+
+    def test_jc_history_model_only(self):
+        r = self.c.get("/api/jc/history", params={
+            "page": 1, "page_size": 10, "settled": 1, "model_only": 1})
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertGreater(d["total"], 0)
+        self.assertLessEqual(d["total"], d["model_coverage"]["total"])
+        for x in d["data"]:
+            self.assertIsNotNone(x["model"])
+            self.assertIn(x["model"]["match_source"], ("match_num", "team_name"))
 
     def test_jc_history_filters(self):
         r = self.c.get("/api/jc/history", params={

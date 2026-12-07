@@ -24,6 +24,8 @@ USERNAME_CACHE_SECONDS = 600
 _SENSITIVE_KEYS = {
     "password", "passwd", "pwd", "token", "access_token", "refresh_token",
     "authorization", "auth", "secret", "captcha_code",
+    # 邮箱相关：邮箱、6 位验证码（找回/注册/换绑）、新密码
+    "email", "code", "email_code", "new_password",
 }
 
 _name_cache: dict[int, tuple[str | None, float]] = {}

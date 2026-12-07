@@ -60,11 +60,17 @@ async def predict_match(fixture_id: int, _member=Depends(require_member)):
     # ③ 每小时 120 次 —— 保留原有总量上限（14 场批量≈8 批/小时）。
     uid = _member.id
     if not hit(f"predict:u:{uid}:f:{fixture_id}", 1, 15):
-        raise HTTPException(status_code=429, detail="同一场比赛 15 秒内只能预测一次，请稍后再试")
+        raise HTTPException(
+            status_code=429,
+            detail="操作太快了，同一场比赛 15 秒内只能预测一次，请稍后再试")
     if not hit(f"predict:u:{uid}:min", 30, 60):
-        raise HTTPException(status_code=429, detail="预测请求过于频繁（每分钟最多 30 次），请稍后再试")
+        raise HTTPException(
+            status_code=429,
+            detail="预测请求太频繁了，请稍后再试；如一直无法预测，请联系客服处理")
     if not hit(f"predict:u:{uid}", 120, 3600):
-        raise HTTPException(status_code=429, detail="预测请求过于频繁（每小时最多 120 次），请稍后再试")
+        raise HTTPException(
+            status_code=429,
+            detail="本小时预测次数已用完，请稍后再试；如确有需要，请联系客服处理")
     def _run():
         from prediction.predict import predict_fixture
         return predict_fixture(fixture_id)

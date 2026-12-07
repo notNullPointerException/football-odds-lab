@@ -22,6 +22,7 @@ from app.api.auth import router as auth_router, touch_token, get_user_id_from_to
 from app.api.audit import router as audit_router
 from app.api.cs import router as cs_router
 from app.core.config import settings
+from app.core.error_handlers import register_exception_handlers
 from app.core.rate_limit import client_ip
 from app.services.audit_service import log_action, sanitize_query
 from app.services.scheduler import init_scheduler, shutdown_scheduler
@@ -53,6 +54,13 @@ async def lifespan(app: FastAPI):
         ThreadPoolExecutor(max_workers=_THREAD_WORKERS, thread_name_prefix="worker"))
     logger.info(f"线程池 worker 数 = {_THREAD_WORKERS}（asyncio.to_thread 用）")
 
+    # 邮件后端：线上若还是 console，发送会被拒绝，这里提前告警，避免部署后才发现
+    logger.info(f"邮件后端 MAIL_BACKEND={settings.mail_backend}")
+    if settings.app_env == "master" and settings.mail_backend.strip().lower() != "resend":
+        logger.warning(
+            "生产环境 MAIL_BACKEND 不是 resend，找回密码邮件将无法发送；"
+            "请在 .env.master 配置 RESEND_API_KEY 与 MAIL_BACKEND=resend")
+
     if settings.scheduler_enabled:
         logger.info("正在注册定时任务...")
         init_scheduler()
@@ -75,6 +83,10 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+# 全局兜底：未捕获异常 / 参数校验 / 框架默认英文 404 都换成用户能看懂的中文；
+# 系统细节只写日志，绝不随响应返回（用户 2026-12-07 要求）。
+register_exception_handlers(app)
 
 # ⚠️ 不再开后门 CORS：前端与 API 同源（同一个 8000 端口），不需要跨域。
 # 原来的 allow_origins=["*"] + allow_credentials=True 等于允许任意网站带凭据调本 API。

@@ -95,12 +95,43 @@ input:focus { border-color: #4a9eff; }
   align-items: center;
 }
 .captcha-row input { flex: 1; margin-bottom: 0; }
-.captcha-row img {
+/* 验证码图片加载前只显示转圈：img 初始透明，加载成功后 .ready 才淡入。
+   否则 <img> 没 src 时浏览器会先画一个破图图标，马上又被真图替换。 */
+.captcha-box {
+  position: relative;
+  flex: none;
+  width: 160px;
   height: 60px;
   border-radius: 6px;
-  cursor: pointer;
   background: #1e222b;
+  overflow: hidden;
+  cursor: pointer;
 }
+.captcha-box img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: fill;
+  opacity: 0;
+  transition: opacity .15s ease;
+  cursor: pointer;
+}
+.captcha-box.ready img { opacity: 1; }
+.captcha-spinner {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  border: 2px solid rgba(255,255,255,.15);
+  border-top-color: #4a9eff;
+  border-radius: 50%;
+  animation: captcha-spin .8s linear infinite;
+  pointer-events: none;
+}
+.captcha-box.ready .captcha-spinner { display: none; }
+@keyframes captcha-spin { to { transform: rotate(360deg); } }
 .pass-wrap {
   position: relative;
   margin-bottom: 12px;
@@ -174,6 +205,42 @@ input:focus { border-color: #4a9eff; }
   transform: rotate(45deg);
 }
 .remember .tip { margin-left: auto; color: #6b7383; font-size: 12px; }
+/* 隐私政策勾选：文字可能换行，复选框和第一行对齐 */
+.remember.agree { align-items: flex-start; gap: 7px; line-height: 1.5; }
+.remember.agree input[type="checkbox"] { margin-top: 1px; }
+.remember.agree a { color: #4a9eff; text-decoration: none; }
+.remember.agree a:hover { text-decoration: underline; }
+.linklike {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: #4a9eff;
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: none;
+}
+.linklike:hover { text-decoration: underline; }
+.panel-hint {
+  color: #8b93a5;
+  font-size: 12px;
+  line-height: 1.6;
+  margin-bottom: 12px;
+}
+.code-row {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+  align-items: center;
+}
+.code-row input { flex: 1; min-width: 0; margin-bottom: 0; }
+.code-row .btn {
+  width: auto;
+  flex: none;
+  margin-top: 0;
+  padding: 12px 14px;
+  font-size: 13px;
+  white-space: nowrap;
+}
 .btn {
   width: 100%;
   padding: 12px;
@@ -187,6 +254,7 @@ input:focus { border-color: #4a9eff; }
   margin-top: 8px;
 }
 .btn:hover { background: #3a8eef; }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
 .msg {
   color: #f87171;
   font-size: 13px;
@@ -194,6 +262,7 @@ input:focus { border-color: #4a9eff; }
   margin-top: 12px;
   min-height: 18px;
 }
+.msg.ok { color: #4ade80; }
 .hint {
   text-align: center;
   margin-top: 16px;
@@ -210,7 +279,7 @@ input:focus { border-color: #4a9eff; }
 @media (max-width: 360px) {
   /* 极窄机型：验证码图原生 160x56，会把输入框挤到放不下「验证码」占位符 */
   .captcha-row { gap: 8px; }
-  .captcha-row img { height: 50px; width: auto; max-width: 145px; }
+  .captcha-box { width: 145px; height: 50px; }
   .captcha-row input { min-width: 0; }
 }
 </style>
@@ -248,15 +317,25 @@ input:focus { border-color: #4a9eff; }
         <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
       </button>
     </div>
+    <div style="text-align:right;margin:-4px 0 10px;">
+      <a class="linklike" id="link-forgot" href="javascript:void(0)">忘记密码？</a>
+    </div>
     <div class="captcha-row">
       <input id="login-captcha" placeholder="验证码"
              autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
-      <img id="login-captcha-img" title="点击刷新">
+      <div class="captcha-box" id="login-captcha-box" title="点击刷新验证码" role="button" aria-label="刷新验证码">
+        <span class="captcha-spinner" aria-hidden="true"></span>
+        <img id="login-captcha-img" alt="">
+      </div>
     </div>
     <label class="remember" for="login-remember">
       <input type="checkbox" id="login-remember" checked>
       <span>保持登录</span>
       <span class="tip">30 天内免密码</span>
+    </label>
+    <label class="remember agree" for="login-agree">
+      <input type="checkbox" id="login-agree">
+      <span>我已阅读并同意<a href="/legal.html#privacy" target="_blank" rel="noopener">《隐私政策》</a></span>
     </label>
     <button class="btn" id="btn-login">登录</button>
     <p class="msg" id="login-msg"></p>
@@ -285,12 +364,59 @@ input:focus { border-color: #4a9eff; }
       </button>
     </div>
     <div class="captcha-row">
-      <input id="reg-captcha" placeholder="验证码"
+      <input id="reg-captcha" placeholder="图形验证码"
              autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
-      <img id="reg-captcha-img" title="点击刷新">
+      <div class="captcha-box" id="reg-captcha-box" title="点击刷新验证码" role="button" aria-label="刷新验证码">
+        <span class="captcha-spinner" aria-hidden="true"></span>
+        <img id="reg-captcha-img" alt="">
+      </div>
     </div>
+    <!-- 邮箱和邮箱验证码放一起：先填上面的图形验证码，再在这里收邮箱码 -->
+    <input id="reg-email" type="email" placeholder="邮箱（用于找回密码）" maxlength="254"
+           autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <div class="code-row">
+      <input id="reg-email-code" placeholder="邮箱验证码（6位）" maxlength="6"
+             inputmode="numeric" autocomplete="one-time-code" autocapitalize="none"
+             autocorrect="off" spellcheck="false">
+      <button class="btn" id="btn-send-reg-email-code" type="button">发送验证码</button>
+    </div>
+    <p class="panel-hint" style="margin-top:-4px;">先填上方图形验证码，再点「发送验证码」；邮箱码 10 分钟内有效。</p>
+    <label class="remember agree" for="reg-agree">
+      <input type="checkbox" id="reg-agree">
+      <span>我已阅读并同意<a href="/legal.html#privacy" target="_blank" rel="noopener">《隐私政策》</a></span>
+    </label>
     <button class="btn" id="btn-register">注册</button>
     <p class="msg" id="reg-msg"></p>
+  </div>
+
+  <!-- 找回密码：登录面板的替换视图，不占 tab -->
+  <div id="panel-forgot" style="display:none">
+    <p class="panel-hint">输入注册时填写的邮箱，获取 6 位验证码后即可重置密码。</p>
+    <input id="forgot-email" type="email" placeholder="注册邮箱" maxlength="254"
+           autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <div class="captcha-row">
+      <input id="forgot-captcha" placeholder="验证码"
+             autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
+      <div class="captcha-box" id="forgot-captcha-box" title="点击刷新验证码" role="button" aria-label="刷新验证码">
+        <span class="captcha-spinner" aria-hidden="true"></span>
+        <img id="forgot-captcha-img" alt="">
+      </div>
+    </div>
+    <div class="code-row">
+      <input id="forgot-code" placeholder="邮箱验证码（6位）" maxlength="6"
+             inputmode="numeric" autocomplete="one-time-code" autocapitalize="none"
+             autocorrect="off" spellcheck="false">
+      <button class="btn" id="btn-send-code" type="button">发送验证码</button>
+    </div>
+    <input id="forgot-pass" type="password" placeholder="新密码（最长12位）" maxlength="12"
+           autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <input id="forgot-pass2" type="password" placeholder="确认新密码" maxlength="12"
+           autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <button class="btn" id="btn-reset">重置密码</button>
+    <p class="msg" id="forgot-msg"></p>
+    <div style="text-align:center;margin-top:12px;">
+      <a class="linklike" id="forgot-back" href="javascript:void(0)">← 返回登录</a>
+    </div>
   </div>
 
   <!-- 放在卡片里：body 是 flex 容器，放 body 末尾会变成第二个 flex item，
@@ -314,30 +440,52 @@ input:focus { border-color: #4a9eff; }
 <script>
 const $ = s => document.querySelector(s);
 
-// 切登录/注册页时把上一页的错误提示清掉：否则「没注册先登录 → 当前用户名不存在」
+// 切面板时把上一页的提示清掉：否则「没注册先登录 → 当前用户名不存在」
 // 会跟着用户去注册，注册完切回登录页时红字还挂着，看起来像刚报的错。
+function setMsg(el, text, ok) {
+  if (!el) return;
+  el.textContent = text || "";
+  el.classList.toggle("ok", !!ok);
+}
 function clearAuthMsgs() {
-  const lm = $("#login-msg"), rm = $("#reg-msg");
-  if (lm) lm.textContent = "";
-  if (rm) rm.textContent = "";
+  ["login-msg", "reg-msg", "forgot-msg"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.textContent = ""; el.classList.remove("ok"); }
+  });
 }
 
-// tabs
-$("#tab-login").onclick = () => {
+// 整个后端/网关挂掉时，把用户带到维护页（生产环境由 nginx 直接返回静态维护页）。
+// 先探一次 /api/health，避免一次瞬时网络抖动就把人踢走。
+async function redirectToMaintenanceIfDown() {
+  try {
+    const r = await fetch("/api/health", { cache: "no-store" });
+    const ct = (r.headers.get("content-type") || "").toLowerCase();
+    if (r.ok && ct.includes("application/json")) {
+      const b = await r.json().catch(() => null);
+      if (b && b.status === "ok") return false;
+    }
+  } catch (e) {}
+  location.href = "/maintenance.html";
+  return true;
+}
+
+// 登录 / 注册 / 找回密码三个视图，不增加第三个 tab
+function showPanel(name) {
+  ["login", "register", "forgot"].forEach(n => {
+    const p = document.getElementById("panel-" + n);
+    if (p) p.style.display = n === name ? "block" : "none";
+  });
+  $("#tab-login").classList.toggle("on", name === "login");
+  $("#tab-register").classList.toggle("on", name === "register");
   clearAuthMsgs();
-  $("#tab-login").classList.add("on");
-  $("#tab-register").classList.remove("on");
-  $("#panel-login").style.display = "block";
-  $("#panel-register").style.display = "none";
-};
-$("#tab-register").onclick = () => {
-  clearAuthMsgs();
-  $("#tab-register").classList.add("on");
-  $("#tab-login").classList.remove("on");
-  $("#panel-register").style.display = "block";
-  $("#panel-login").style.display = "none";
-  loadCaptcha();
-};
+  if (name === "register") loadCaptcha();
+  else if (name === "forgot") loadForgotCaptcha();
+  else loadLoginCaptcha();
+}
+$("#tab-login").onclick = () => showPanel("login");
+$("#tab-register").onclick = () => showPanel("register");
+$("#link-forgot").onclick = () => showPanel("forgot");
+$("#forgot-back").onclick = () => showPanel("login");
 
 // captcha
 // 统一入口：① 带时间戳 + no-store，防止 WebView/代理缓存旧图旧 cid；
@@ -347,22 +495,45 @@ async function refreshCaptcha(img) {
   if (!img) return;
   img._capSeq = (img._capSeq || 0) + 1;
   const seq = img._capSeq;
+  const box = img.closest(".captcha-box");
   try {
     const r = await fetch("/api/auth/captcha?t=" + Date.now(), { cache: "no-store" });
     const cid = r.headers.get("X-Captcha-Id");
     if (!r.ok || !cid) throw new Error("HTTP " + r.status);
     const blob = await r.blob();
     if (seq !== img._capSeq) return;   // 已有更新的请求，丢弃这次结果
-    img.src = URL.createObjectURL(blob);
-    img.dataset.cid = cid;
+    // 先让浏览器把新图解码完再换 src：换图过程中不会露出破图/空白，
+    // 首次加载期间验证码框里只显示转圈。
+    const url = URL.createObjectURL(blob);
+    const pre = new Image();
+    pre.onload = () => {
+      if (seq !== img._capSeq) { URL.revokeObjectURL(url); return; }
+      if (img._objUrl) URL.revokeObjectURL(img._objUrl);
+      img._objUrl = url;
+      img.src = url;
+      img.dataset.cid = cid;
+      box?.classList.add("ready");
+    };
+    pre.onerror = () => {
+      URL.revokeObjectURL(url);
+      console.warn("验证码图片解码失败");
+    };
+    pre.src = url;
   } catch (e) {
     console.warn("验证码加载失败", e);
+    // 首次加载失败就保持转圈；已经显示过旧图时保留旧图（旧 cid 仍是有效的）
   }
 }
 function loadCaptcha() { refreshCaptcha($("#reg-captcha-img")); }
 function loadLoginCaptcha() { refreshCaptcha($("#login-captcha-img")); }
+function loadForgotCaptcha() { refreshCaptcha($("#forgot-captcha-img")); }
+$("#reg-captcha-box")?.addEventListener("click", loadCaptcha);
+$("#login-captcha-box")?.addEventListener("click", loadLoginCaptcha);
+$("#forgot-captcha-box")?.addEventListener("click", loadForgotCaptcha);
+// 图片透明时点击命中盒子本身，保留图片上的事件作为兼容
 $("#reg-captcha-img").onclick = loadCaptcha;
 $("#login-captcha-img")?.addEventListener("click", loadLoginCaptcha);
+$("#forgot-captcha-img")?.addEventListener("click", loadForgotCaptcha);
 loadLoginCaptcha();
 
 // 页面从往返缓存恢复（重定向/后退回来，脚本不会重新执行）或切后台超过 4 分钟：
@@ -370,12 +541,15 @@ loadLoginCaptcha();
 // 否则第一次提交必报「验证码错误或已过期」。
 let _hiddenAt = 0;
 function refreshVisibleCaptcha() {
-  if ($("#panel-login").style.display !== "none") {
-    $("#login-captcha").value = "";
-    loadLoginCaptcha();
-  } else {
+  if ($("#panel-forgot").style.display !== "none") {
+    $("#forgot-captcha").value = "";
+    loadForgotCaptcha();
+  } else if ($("#panel-register").style.display !== "none") {
     $("#reg-captcha").value = "";
     loadCaptcha();
+  } else {
+    $("#login-captcha").value = "";
+    loadLoginCaptcha();
   }
 }
 document.addEventListener("visibilitychange", () => {
@@ -412,7 +586,10 @@ function bindPasteReplace(id) {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
-["login-user", "login-pass", "reg-user", "reg-pass", "reg-pass2"].forEach(bindPasteReplace);
+["login-user", "login-pass", "reg-user", "reg-email", "reg-captcha", "reg-email-code",
+ "reg-pass", "reg-pass2", "forgot-email", "forgot-captcha", "forgot-code",
+ "forgot-pass", "forgot-pass2"]
+  .forEach(bindPasteReplace);
 
 // 密码框的眼睛图标：登录 + 注册两个密码框共用一套逻辑。
 // 图标状态由 .on 控制（CSS 切换睁眼/闭眼），title/aria 只做无障碍提示。
@@ -487,11 +664,13 @@ $("#btn-login").onclick = async () => {
   const ccode = halfWidth($("#login-captcha")?.value || "").trim();
   const cid = $("#login-captcha-img")?.dataset.cid || "";
   const remember = !!$("#login-remember")?.checked;
+  const agree = !!$("#login-agree")?.checked;
   const msg = $("#login-msg");
-  if (!u || !p) { msg.textContent = "请填写用户名和密码"; return; }
-  if (!ccode) { msg.textContent = "请输入验证码"; return; }
+  if (!u || !p) { setMsg(msg, "请填写用户名和密码"); return; }
+  if (!ccode) { setMsg(msg, "请输入验证码"); return; }
   // 验证码还没取到（首次加载失败/被限流）：直接提交必然报验证码错误，先补一张
-  if (!cid) { msg.textContent = "验证码还没加载好，请点一下图片刷新"; loadLoginCaptcha(); return; }
+  if (!cid) { setMsg(msg, "验证码还没加载好，请点一下图片刷新"); loadLoginCaptcha(); return; }
+  if (!agree) { setMsg(msg, "请先阅读并同意隐私政策"); return; }
   const btn = $("#btn-login");
   if (btn.disabled) return;
   btn.disabled = true;
@@ -499,7 +678,8 @@ $("#btn-login").onclick = async () => {
     const r = await fetch("/api/auth/login", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({username: u, password: p, captcha_id: cid, captcha_code: ccode, remember})
+      body: JSON.stringify({username: u, password: p, captcha_id: cid,
+                            captcha_code: ccode, remember, privacy_agree: true})
     });
     const d = await r.json().catch(() => ({}));
     if (r.ok) {
@@ -515,13 +695,14 @@ $("#btn-login").onclick = async () => {
     } else {
       // 只显示服务端原话，不夹带用户名/密码长度/首尾字符等诊断信息：
       //   没注册 →「当前用户名不存在」；密码错 →「用户名或密码错误」
-      msg.textContent = d.detail || "登录失败";
+      setMsg(msg, d.detail || "登录失败");
       document.getElementById("login-captcha").value = "";
       loadLoginCaptcha();
     }
   } catch (e) {
     // fetch 本身失败（断网/网关 502）时旧代码是未处理的 Promise，页面毫无反馈
-    msg.textContent = "网络错误，请稍后重试";
+    setMsg(msg, "网络错误，请稍后重试");
+    redirectToMaintenanceIfDown();
     document.getElementById("login-captcha").value = "";
     loadLoginCaptcha();
   } finally {
@@ -529,26 +710,111 @@ $("#btn-login").onclick = async () => {
   }
 };
 
+// ── 注册邮箱验证码 ───────────────────────────────────────
+let regEmailCountdownTimer = null;
+
+function stopRegEmailCountdown() {
+  if (regEmailCountdownTimer) {
+    clearInterval(regEmailCountdownTimer);
+    regEmailCountdownTimer = null;
+  }
+  const btn = $("#btn-send-reg-email-code");
+  if (btn) { btn.disabled = false; btn.textContent = "发送验证码"; }
+}
+
+function startRegEmailCountdown(seconds) {
+  stopRegEmailCountdown();
+  const btn = $("#btn-send-reg-email-code");
+  let left = seconds;
+  const tick = () => {
+    if (left <= 0) {
+      clearInterval(regEmailCountdownTimer);
+      regEmailCountdownTimer = null;
+      btn.textContent = "发送验证码";
+      btn.disabled = false;
+      return;
+    }
+    btn.textContent = "重新发送(" + left + "s)";
+    left--;
+  };
+  btn.disabled = true;
+  tick();
+  regEmailCountdownTimer = setInterval(tick, 1000);
+}
+
+function regEmailValue() {
+  return stripInvisible(halfWidth($("#reg-email").value)).trim().toLowerCase();
+}
+
+$("#btn-send-reg-email-code").onclick = async () => {
+  const email = regEmailValue();
+  const ccode = halfWidth($("#reg-captcha")?.value || "").trim();
+  const cid = $("#reg-captcha-img")?.dataset.cid || "";
+  const msg = $("#reg-msg");
+  if (!email) { setMsg(msg, "请填写邮箱（用于找回密码）"); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    setMsg(msg, "邮箱格式不正确"); return;
+  }
+  if (!ccode) { setMsg(msg, "请先输入上方图形验证码"); return; }
+  if (!cid) { setMsg(msg, "图形验证码还没加载好，请点一下图片刷新"); loadCaptcha(); return; }
+  const btn = $("#btn-send-reg-email-code");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "发送中...";
+  try {
+    const r = await fetch("/api/auth/email/register-code", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({email, captcha_id: cid, captcha_code: ccode})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      setMsg(msg, d.msg || "邮箱验证码已发送，请查收（含垃圾邮件箱）", true);
+      $("#reg-captcha").value = "";
+      loadCaptcha();
+      startRegEmailCountdown(60);
+    } else {
+      setMsg(msg, d.detail || "发送失败，请稍后再试");
+      $("#reg-captcha").value = "";
+      loadCaptcha();
+      btn.disabled = false;
+      btn.textContent = "发送验证码";
+    }
+  } catch (e) {
+    setMsg(msg, "网络错误，请稍后重试");
+    redirectToMaintenanceIfDown();
+    $("#reg-captcha").value = "";
+    loadCaptcha();
+    btn.disabled = false;
+    btn.textContent = "发送验证码";
+  }
+};
+
 // register
 $("#btn-register").onclick = async () => {
   const u = stripInvisible(halfWidth($("#reg-user").value)).trim();
+  const email = stripInvisible(halfWidth($("#reg-email").value)).trim().toLowerCase();
   const p = stripInvisible($("#reg-pass").value);
   const p2 = stripInvisible($("#reg-pass2").value);
-  const ccode = halfWidth($("#reg-captcha").value).trim();
-  const cid = $("#reg-captcha-img").dataset.cid || "";
+  const ecode = halfWidth($("#reg-email-code").value).trim();
+  const agree = !!$("#reg-agree")?.checked;
   const msg = $("#reg-msg");
-  if (!u || !p) { msg.textContent = "请填写用户名和密码"; return; }
+  if (!u || !p) { setMsg(msg, "请填写用户名和密码"); return; }
+  if (!email) { setMsg(msg, "请填写邮箱（用于找回密码）"); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    setMsg(msg, "邮箱格式不正确"); return;
+  }
   if (passwordNeedsRetry(p)) {
-    msg.textContent = "密码里有全角字符或首尾空格，请切英文键盘重输（全角会被存成别的字符）";
+    setMsg(msg, "密码里有全角字符或首尾空格，请切英文键盘重输（全角会被存成别的字符）");
     return;
   }
-  if (u.length > 8) { msg.textContent = "用户名最长8位"; return; }
-  if (p.length < 6) { msg.textContent = "密码至少6位"; return; }
-  if (p.length > 12) { msg.textContent = "密码最长12位"; return; }
-  if (p !== p2) { msg.textContent = "两次密码不一致"; return; }
-  if (/^\d+$/.test(p) || /^[a-zA-Z]+$/.test(p)) { msg.textContent = "密码需包含字母和数字"; return; }
-  if (!ccode) { msg.textContent = "请输入验证码"; return; }
-  if (!cid) { msg.textContent = "验证码还没加载好，请点一下图片刷新"; loadCaptcha(); return; }
+  if (u.length > 8) { setMsg(msg, "用户名最长8位"); return; }
+  if (p.length < 6) { setMsg(msg, "密码至少6位"); return; }
+  if (p.length > 12) { setMsg(msg, "密码最长12位"); return; }
+  if (p !== p2) { setMsg(msg, "两次密码不一致"); return; }
+  if (/^\d+$/.test(p) || /^[a-zA-Z]+$/.test(p)) { setMsg(msg, "密码需包含字母和数字"); return; }
+  if (!agree) { setMsg(msg, "请先阅读并同意隐私政策"); return; }
+  if (!/^\d{6}$/.test(ecode)) { setMsg(msg, "请输入邮箱验证码（6位），没有收到请点「发送验证码」"); return; }
   const btn = $("#btn-register");
   if (btn.disabled) return;   // 连点只发一次：验证码一次性，第二次必失败会覆盖成功提示
   btn.disabled = true;
@@ -556,26 +822,169 @@ $("#btn-register").onclick = async () => {
     const r = await fetch("/api/auth/register", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({username: u, password: p, plan: "week", captcha_id: cid, captcha_code: ccode})
+      body: JSON.stringify({username: u, email, password: p, plan: "week",
+                            email_code: ecode, privacy_agree: true})
     });
     const d = await r.json().catch(() => ({}));
     if (r.ok) {
-      // 注册成功后切回登录页，账号和密码都清空，让用户自己输。
+      // 注册成功后切回登录页，所有输入都清空，让用户自己输。
       // 不清的话会留着本机「记住密码」里旧账号（比如 admin）的用户名+密码，
       // 用户以为填的是新账号，一点登录就是「用户名或密码错误」。
       $("#login-user").value = "";
       $("#login-pass").value = "";
       $("#login-captcha").value = "";
+      $("#login-agree").checked = false;
+      $("#reg-user").value = "";
+      $("#reg-email").value = "";
+      $("#reg-pass").value = "";
+      $("#reg-pass2").value = "";
+      $("#reg-captcha").value = "";
+      $("#reg-email-code").value = "";
+      $("#reg-agree").checked = false;
+      stopRegEmailCountdown();
+      loadCaptcha();
       document.getElementById("success-modal").style.display = "flex";
     } else {
-      msg.textContent = d.detail || "注册失败";
-      document.getElementById("reg-captcha").value = "";
-      loadCaptcha();
+      setMsg(msg, d.detail || "注册失败");
     }
   } catch (e) {
-    msg.textContent = "网络错误，请稍后重试";
-    document.getElementById("reg-captcha").value = "";
-    loadCaptcha();
+    setMsg(msg, "网络错误，请稍后重试");
+    redirectToMaintenanceIfDown();
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+// ── 找回密码 ─────────────────────────────────────────────
+let forgotCountdownTimer = null;
+
+function stopForgotCountdown() {
+  if (forgotCountdownTimer) {
+    clearInterval(forgotCountdownTimer);
+    forgotCountdownTimer = null;
+  }
+  const btn = $("#btn-send-code");
+  if (btn) { btn.disabled = false; btn.textContent = "发送验证码"; }
+}
+
+function startForgotCountdown(seconds) {
+  stopForgotCountdown();
+  const btn = $("#btn-send-code");
+  let left = seconds;
+  const tick = () => {
+    if (left <= 0) {
+      clearInterval(forgotCountdownTimer);
+      forgotCountdownTimer = null;
+      btn.textContent = "发送验证码";
+      btn.disabled = false;
+      return;
+    }
+    btn.textContent = "重新发送(" + left + "s)";
+    left--;
+  };
+  btn.disabled = true;
+  tick();
+  forgotCountdownTimer = setInterval(tick, 1000);
+}
+
+function forgotEmailValue() {
+  return stripInvisible(halfWidth($("#forgot-email").value)).trim().toLowerCase();
+}
+
+$("#btn-send-code").onclick = async () => {
+  const email = forgotEmailValue();
+  const ccode = halfWidth($("#forgot-captcha")?.value || "").trim();
+  const cid = $("#forgot-captcha-img")?.dataset.cid || "";
+  const msg = $("#forgot-msg");
+  if (!email) { setMsg(msg, "请填写注册邮箱"); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    setMsg(msg, "邮箱格式不正确"); return;
+  }
+  if (!ccode) { setMsg(msg, "请输入图形验证码"); return; }
+  if (!cid) { setMsg(msg, "验证码还没加载好，请点一下图片刷新"); loadForgotCaptcha(); return; }
+  const btn = $("#btn-send-code");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "发送中...";
+  try {
+    const r = await fetch("/api/auth/password/forgot", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({email, captcha_id: cid, captcha_code: ccode})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      setMsg(msg, d.msg || "如果该邮箱已注册，验证码已发送，请查收", true);
+      // 图形验证码已验证即作废，换一张给「重新发送」用
+      $("#forgot-captcha").value = "";
+      loadForgotCaptcha();
+      startForgotCountdown(60);
+    } else {
+      setMsg(msg, d.detail || "发送失败，请稍后再试");
+      $("#forgot-captcha").value = "";
+      loadForgotCaptcha();
+      btn.disabled = false;
+      btn.textContent = "发送验证码";
+    }
+  } catch (e) {
+    setMsg(msg, "网络错误，请稍后重试");
+    redirectToMaintenanceIfDown();
+    $("#forgot-captcha").value = "";
+    loadForgotCaptcha();
+    btn.disabled = false;
+    btn.textContent = "发送验证码";
+  }
+};
+
+$("#btn-reset").onclick = async () => {
+  const email = forgotEmailValue();
+  const code = halfWidth($("#forgot-code").value || "").trim();
+  const p = stripInvisible($("#forgot-pass").value);
+  const p2 = stripInvisible($("#forgot-pass2").value);
+  const msg = $("#forgot-msg");
+  if (!email) { setMsg(msg, "请填写注册邮箱"); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    setMsg(msg, "邮箱格式不正确"); return;
+  }
+  if (!/^\d{6}$/.test(code)) { setMsg(msg, "请输入 6 位邮箱验证码"); return; }
+  if (passwordNeedsRetry(p)) {
+    setMsg(msg, "新密码里有全角字符或首尾空格，请切英文键盘重输");
+    return;
+  }
+  if (p.length < 6) { setMsg(msg, "新密码至少6位"); return; }
+  if (p.length > 12) { setMsg(msg, "新密码最长12位"); return; }
+  if (p !== p2) { setMsg(msg, "两次新密码不一致"); return; }
+  if (/^\d+$/.test(p) || /^[a-zA-Z]+$/.test(p)) {
+    setMsg(msg, "新密码需包含字母和数字"); return;
+  }
+  const btn = $("#btn-reset");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/auth/password/reset", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({email, code, new_password: p})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      // 清掉本机保存的旧密码，否则下次进登录页又会自动回填旧密码
+      clearSavedLogin();
+      $("#login-user").value = "";
+      $("#login-pass").value = "";
+      $("#login-captcha").value = "";
+      $("#forgot-code").value = "";
+      $("#forgot-pass").value = "";
+      $("#forgot-pass2").value = "";
+      stopForgotCountdown();
+      showPanel("login");
+      setMsg($("#login-msg"), d.msg || "密码已重置，请用新密码登录", true);
+    } else {
+      setMsg(msg, d.detail || "重置失败，请稍后再试");
+    }
+  } catch (e) {
+    setMsg(msg, "网络错误，请稍后重试");
+    redirectToMaintenanceIfDown();
   } finally {
     btn.disabled = false;
   }
@@ -587,10 +996,19 @@ if (location.hash === "#register") {
 }
 // enter key
 document.addEventListener("keydown", e => {
-  if (e.key === "Enter") {
-    if ($("#panel-login").style.display !== "none") $("#btn-login").click();
-    else $("#btn-register").click();
+  if (e.key !== "Enter") return;
+  if ($("#panel-forgot").style.display !== "none") {
+    const ae = document.activeElement;
+    // 在邮箱/图形验证码框里回车 = 发送验证码；其余（6位码/新密码）= 重置
+    if (ae && (ae.id === "forgot-email" || ae.id === "forgot-captcha")) {
+      if (!$("#btn-send-code").disabled) $("#btn-send-code").click();
+      return;
+    }
+    $("#btn-reset").click();
+    return;
   }
+  if ($("#panel-login").style.display !== "none") $("#btn-login").click();
+  else $("#btn-register").click();
 });
 </script>
 
@@ -655,35 +1073,328 @@ document.addEventListener("keydown", e => {
 </div>
 
 
-<div id="cs-btn" title="联系客服" style="position:fixed;right:20px;bottom:80px;width:52px;height:52px;background:#4a9eff;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 12px rgba(74,158,255,.4);z-index:9999;">
-  <svg viewBox="0 0 48 48" style="width:52px;height:52px;display:block;fill:none" aria-hidden="true">
-    <defs>
-      <linearGradient id="cs-avatar-bg" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" stop-color="#eaf3ff"/>
-        <stop offset="1" stop-color="#cfe2ff"/>
-      </linearGradient>
-    </defs>
-    <circle cx="24" cy="24" r="24" fill="url(#cs-avatar-bg)"/>
-    <path d="M24 6.8c-7.4 0-12.6 5.4-12.6 13.2 0 4.4.7 8.3 2 11.8L24 34l10.6-2.2c1.3-3.5 2-7.4 2-11.8 0-7.8-5.2-13.2-12.6-13.2z" fill="#4a2f27"/>
-    <path d="M21 29.6h6v6.4c0 1.6-1.3 2.9-3 2.9s-3-1.3-3-2.9z" fill="#f2c39e"/>
-    <ellipse cx="24" cy="22.4" rx="8.6" ry="9.8" fill="#ffd8b8"/>
-    <path d="M15 21.6c0-5.8 3.7-9.6 9-9.6s9 3.8 9 9.6c-1.2-3.6-4.3-5.7-9-5.7s-7.8 2.1-9 5.7z" fill="#4a2f27"/>
-    <circle cx="20.7" cy="22.4" r="1.05" fill="#33231e"/>
-    <circle cx="27.3" cy="22.4" r="1.05" fill="#33231e"/>
-    <ellipse cx="18.8" cy="25.6" rx="1.4" ry=".9" fill="#ffb9a0" opacity=".7"/>
-    <ellipse cx="29.2" cy="25.6" rx="1.4" ry=".9" fill="#ffb9a0" opacity=".7"/>
-    <path d="M21.5 26.9c.7.8 1.5 1.2 2.5 1.2s1.8-.4 2.5-1.2" fill="none" stroke="#c46a4a" stroke-width="1" stroke-linecap="round"/>
-    <path d="M8.5 48c.7-7.2 6.6-12 15.5-12s14.8 4.8 15.5 12z" fill="#33518f"/>
-    <path d="M19 36.6c1.4 1.5 3 2.3 5 2.3s3.6-.8 5-2.3l2 1.4c-1.9 2-4.2 3.1-7 3.1s-5.1-1.1-7-3.1z" fill="#fff"/>
-    <path d="M12.2 23.2v-1.9a11.8 11.8 0 0 1 23.6 0v1.9" fill="none" stroke="#2f3b4f" stroke-width="2.6" stroke-linecap="round"/>
-    <rect x="9.4" y="20.2" width="5" height="9.4" rx="2.5" fill="#2f3b4f"/>
-    <rect x="33.6" y="20.2" width="5" height="9.4" rx="2.5" fill="#2f3b4f"/>
-    <rect x="10.4" y="21.4" width="2" height="7" rx="1" fill="#4a5a75"/>
-    <rect x="34.6" y="21.4" width="2" height="7" rx="1" fill="#4a5a75"/>
-    <path d="M11.9 29.2v.8c0 2.3 1.9 4.2 4.2 4.2h4" fill="none" stroke="#2f3b4f" stroke-width="1.8" stroke-linecap="round"/>
-    <circle cx="20.5" cy="34.2" r="1.6" fill="#2f3b4f"/>
-  </svg>
+<style>
+#cs-btn{
+  position:fixed;right:20px;bottom:80px;width:52px;height:52px;
+  background:linear-gradient(135deg,#63b7ff,#3389ff 52%,#1a5ce0);
+  border-radius:50%;display:flex;align-items:center;justify-content:center;
+  cursor:pointer;box-shadow:0 6px 18px rgba(30,107,255,.42),0 1px 3px rgba(0,0,0,.3);
+  z-index:9999;transition:transform .18s ease,box-shadow .18s ease;
+}
+#cs-btn:hover{transform:translateY(-2px) scale(1.05);box-shadow:0 10px 24px rgba(30,107,255,.5),0 2px 4px rgba(0,0,0,.3)}
+#cs-btn:active{transform:scale(.97)}
+#cs-btn img{width:100%;height:100%;display:block;border-radius:50%;user-select:none}
+#cs-unread{
+  position:absolute;top:-3px;right:-3px;min-width:16px;height:16px;padding:0 4px;
+  border-radius:8px;background:#f87171;color:#fff;font-size:10px;line-height:16px;
+  text-align:center;display:none;
+}
+#cs-guest-modal{
+  display:none;position:fixed;inset:0;z-index:10050;background:rgba(0,0,0,.45);
+  align-items:flex-end;justify-content:flex-end;padding:20px;
+}
+#cs-guest-box{
+  width:380px;max-width:calc(100vw - 32px);height:min(560px,calc(100dvh - 40px));
+  background:#12141a;border:1px solid rgba(255,255,255,.1);border-radius:14px;
+  display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.5);
+}
+#cs-guest-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:13px 14px;border-bottom:1px solid rgba(255,255,255,.08);flex:none;
+}
+#cs-guest-head b{font-size:14px}
+#cs-guest-sub{font-size:11px;color:#8b93a5;margin-top:3px}
+#cs-guest-close{
+  background:none;border:0;color:#8b93a5;font-size:18px;line-height:1;
+  cursor:pointer;padding:4px 6px;font-family:inherit;
+}
+#cs-guest-close:hover{color:#e6e9ef}
+#cs-guest-msgs{flex:1;overflow-y:auto;padding:12px;background:#0d0f14;font-size:14px;color:#e6e9ef}
+.cs-g-msg{margin:7px 0}
+.cs-g-msg.mine{text-align:right}
+.cs-g-bubble{
+  display:inline-block;background:#2a3040;color:#fff;padding:6px 10px;border-radius:8px;
+  max-width:82%;text-align:left;word-break:break-word;white-space:pre-wrap;
+}
+.cs-g-msg.mine .cs-g-bubble{background:#4a9eff}
+.cs-g-msg.bot .cs-g-bubble{background:#1f3a2c}
+.cs-g-time{font-size:10px;color:#6b7383;margin:2px 4px 0}
+.cs-g-system{text-align:center;font-size:11px;color:#6b7383;margin:10px 0;line-height:1.6}
+.cs-g-empty{text-align:center;font-size:12px;color:#6b7383;margin:24px 8px;line-height:1.7}
+#cs-guest-err{display:none;color:#f87171;font-size:12px;padding:6px 12px 0;flex:none}
+#cs-guest-inputrow{padding:10px;border-top:1px solid rgba(255,255,255,.08);display:flex;gap:8px;flex:none}
+#cs-guest-input{
+  flex:1;min-width:0;margin:0;background:#0a0c10;border:1px solid rgba(255,255,255,.1);
+  color:#e6e9ef;padding:10px;border-radius:6px;font-size:14px;
+}
+#cs-guest-input:focus{border-color:#4a9eff}
+#cs-guest-send{
+  width:auto;margin:0;padding:10px 16px;font-size:14px;flex:none;border-radius:6px;
+}
+#cs-guest-tip{
+  padding:0 12px 10px;color:#6b7383;font-size:10px;line-height:1.6;flex:none;
+}
+@media(max-width:720px){
+  #cs-guest-modal{padding:0;align-items:stretch;justify-content:stretch}
+  #cs-guest-box{width:100%;max-width:none;height:100%;height:100dvh;border-radius:0;border:0}
+  #cs-guest-input{font-size:16px}
+}
+</style>
+<div id="cs-btn" title="联系客服" role="button" aria-label="联系客服">
+  <img src="/cs-support.svg?v=3" alt="" width="52" height="52" draggable="false">
+  <span id="cs-unread"></span>
 </div>
-<script>document.getElementById("cs-btn").onclick=function(){alert("如需帮助请联系：contact@zq168ai.com\n登录后可使用站内客服留言");};</script>
+<div id="cs-guest-modal" role="dialog" aria-modal="true" aria-label="在线客服">
+  <div id="cs-guest-box">
+    <div id="cs-guest-head">
+      <div>
+        <b>在线客服</b>
+        <div id="cs-guest-sub">游客咨询 · 无需登录，可直接留言</div>
+      </div>
+      <button id="cs-guest-close" type="button" aria-label="关闭客服窗口">✕</button>
+    </div>
+    <div id="cs-guest-msgs"></div>
+    <div id="cs-guest-err"></div>
+    <div id="cs-guest-inputrow">
+      <input id="cs-guest-input" type="text" maxlength="2000" placeholder="输入消息，回车发送..."
+             autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+      <button type="button" id="cs-guest-send" class="btn">发送</button>
+    </div>
+    <div id="cs-guest-tip">如注册/登录遇到问题，请留下用户名或注册邮箱，方便客服核对。长时间没回复可发邮件：contact@zq168ai.com</div>
+  </div>
+</div>
+<script>
+(function () {
+  const TOKEN_KEY = "cs_guest_token";
+  const SEEN_KEY = "cs_guest_last_seen";
+  const btn = document.getElementById("cs-btn");
+  const modal = document.getElementById("cs-guest-modal");
+  const box = document.getElementById("cs-guest-box");
+  const msgsEl = document.getElementById("cs-guest-msgs");
+  const input = document.getElementById("cs-guest-input");
+  const sendBtn = document.getElementById("cs-guest-send");
+  const closeBtn = document.getElementById("cs-guest-close");
+  const errEl = document.getElementById("cs-guest-err");
+  const subEl = document.getElementById("cs-guest-sub");
+  const unreadEl = document.getElementById("cs-unread");
+  let timer = null;
+  let msgs = [];
+  let sig = "";
+  let sessionId = null;
+  let opening = false;
+  let memToken = "";
+
+  function newToken() {
+    const b = new Uint8Array(24);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+    else for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
+    return Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+  }
+  function guestToken() {
+    try {
+      let t = localStorage.getItem(TOKEN_KEY);
+      if (!t || !/^[a-f0-9]{32,128}$/.test(t)) {
+        t = newToken();
+        localStorage.setItem(TOKEN_KEY, t);
+      }
+      return t;
+    } catch (e) {
+      if (!memToken) memToken = newToken();
+      return memToken;
+    }
+  }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c];
+    });
+  }
+  function fmtTime(iso) {
+    if (!iso) return "";
+    const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z");
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleString("zh-CN", {
+      month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
+    });
+  }
+  function setErr(text) {
+    errEl.textContent = text || "";
+    errEl.style.display = text ? "block" : "none";
+  }
+  function showUnread(n) {
+    unreadEl.textContent = n > 99 ? "99+" : String(n);
+    unreadEl.style.display = "block";
+  }
+  function hideUnread() { unreadEl.style.display = "none"; }
+
+  async function api(path, opts) {
+    opts = opts || {};
+    const headers = Object.assign({}, opts.headers || {});
+    headers["X-CS-Guest"] = guestToken();
+    if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+    const r = await fetch(path, Object.assign({}, opts, { headers: headers, cache: "no-store" }));
+    if (!r.ok) {
+      let msg = r.status === 429 ? "操作太频繁，请稍后再试"
+        : "客服连接失败，请稍后重试；如持续无法使用，请联系客服";
+      try {
+        const d = await r.json();
+        if (d && d.detail) msg = d.detail;
+      } catch (e) {}
+      const err = new Error(msg);
+      err.status = r.status;
+      throw err;
+    }
+    return r.json();
+  }
+
+  function render() {
+    if (!msgs.length) {
+      msgsEl.innerHTML = '<div class="cs-g-empty">您好，请直接留言，客服看到后会尽快回复。</div>';
+      return;
+    }
+    let prevSid = null;
+    const parts = [];
+    for (const m of msgs) {
+      if (prevSid !== null && m.session_id !== prevSid) {
+        parts.push('<div class="cs-g-system">会话断开 · ' + esc(fmtTime(m.created_at)) + ' 起</div>');
+      }
+      prevSid = m.session_id;
+      if (m.sender === "system") {
+        parts.push('<div class="cs-g-system">' + esc(m.content) + ' · ' + esc(fmtTime(m.created_at)) + '</div>');
+        continue;
+      }
+      const mine = m.sender === "user";
+      const who = m.sender === "bot" ? "提示" : (m.sender === "admin" ? "客服" : "");
+      parts.push(
+        '<div class="cs-g-msg ' + (mine ? "mine" : (m.sender === "bot" ? "bot" : "")) + '">' +
+        (who ? '<div class="cs-g-time">' + who + '</div>' : '') +
+        '<span class="cs-g-bubble">' + esc(m.content) + '</span>' +
+        '<div class="cs-g-time" style="text-align:' + (mine ? "right" : "left") + '">' +
+        esc(fmtTime(m.created_at)) + '</div></div>'
+      );
+    }
+    msgsEl.innerHTML = parts.join("");
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+  }
+
+  async function load(force) {
+    try {
+      const list = await api("/api/cs/guest/history");
+      if (!Array.isArray(list)) return;
+      const have = new Set(msgs.map(m => m.id));
+      const add = list.filter(m => !have.has(m.id));
+      if (!add.length && !force) return;
+      msgs = msgs.concat(add).sort((a, b) => a.id - b.id);
+      const s = msgs.map(m => m.id).join(",");
+      if (force || s !== sig) {
+        sig = s;
+        render();
+      }
+      if (msgs.length) {
+        try { localStorage.setItem(SEEN_KEY, String(msgs[msgs.length - 1].id)); } catch (e) {}
+        hideUnread();
+      }
+    } catch (e) {
+      if (force) setErr(e.message);
+    }
+  }
+
+  function startPoll() {
+    clearInterval(timer);
+    timer = setInterval(function () {
+      if (document.hidden || modal.style.display === "none") return;
+      load(false);
+    }, 3000);
+  }
+  function stopPoll() {
+    clearInterval(timer);
+    timer = null;
+  }
+
+  async function refreshService() {
+    try {
+      const d = await api("/api/cs/guest/service-status");
+      subEl.textContent = "游客咨询 · " + (d.online ? "客服在线" : "客服当前离线，留言后上线会回复");
+    } catch (e) {}
+  }
+
+  async function open() {
+    if (opening) return;
+    modal.style.display = "flex";
+    hideUnread();
+    setErr("");
+    if (!msgs.length) msgsEl.innerHTML = '<div class="cs-g-empty">正在连接客服…</div>';
+    opening = true;
+    try {
+      const d = await api("/api/cs/guest/session", { method: "POST" });
+      sessionId = d.session_id;
+      await load(true);
+      startPoll();
+      refreshService();
+      setTimeout(function () { input.focus(); }, 50);
+    } catch (e) {
+      setErr(e.message);
+      msgsEl.innerHTML = '<div class="cs-g-empty">暂时连不上客服，请稍后点右下角客服图标重试。</div>';
+    } finally {
+      opening = false;
+    }
+  }
+
+  function close() {
+    modal.style.display = "none";
+    stopPoll();
+    pollUnread();
+  }
+
+  async function send() {
+    const text = input.value.trim();
+    if (!text || sendBtn.disabled) return;
+    sendBtn.disabled = true;
+    setErr("");
+    try {
+      const d = await api("/api/cs/guest/message", {
+        method: "POST",
+        body: JSON.stringify({ content: text, session_id: sessionId })
+      });
+      if (d && d.session_id) sessionId = d.session_id;
+      input.value = "";
+      await load(true);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      sendBtn.disabled = false;
+    }
+  }
+
+  async function pollUnread() {
+    if (document.hidden || modal.style.display !== "none") return;
+    try {
+      const seen = Number(localStorage.getItem(SEEN_KEY) || 0);
+      const d = await api("/api/cs/guest/unread?after=" + seen);
+      if (d.count > 0) showUnread(d.count); else hideUnread();
+    } catch (e) {}
+  }
+
+  btn.addEventListener("click", open);
+  closeBtn.addEventListener("click", close);
+  modal.addEventListener("click", function (e) { if (e.target === modal) close(); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && modal.style.display !== "none") close();
+  });
+  sendBtn.addEventListener("click", send);
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); send(); }
+  });
+  setInterval(pollUnread, 20000);
+  setTimeout(pollUnread, 2000);
+
+  // 首页未登录点客服会跳到 /login.html?cs=1：进来直接打开访客客服窗
+  try {
+    if (new URLSearchParams(location.search).get("cs") === "1") {
+      setTimeout(open, 0);
+    }
+  } catch (e) {}
+})();
+</script>
 </body>
 </html>

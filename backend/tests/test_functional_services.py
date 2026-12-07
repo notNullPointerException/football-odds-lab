@@ -26,6 +26,42 @@ class HistoryServiceTest(unittest.TestCase):
         self.assertEqual(r["summary"]["matches"], r["total"])
         dates = [x["date"] for x in r["data"]]
         self.assertEqual(dates, sorted(dates, reverse=True))
+        # 市场块 = 真实收盘赔率去水；有赔率的行概率和必须为 1
+        with_market = [x for x in r["data"] if x["market"]]
+        self.assertGreater(len(with_market), 0)
+        for x in with_market:
+            self.assertAlmostEqual(sum(x["market"]["prob"].values()), 1.0, places=3)
+            self.assertIn(x["market"]["fav"], ("h", "d", "a"))
+            self.assertIn(x["market"]["hit"], (True, False, None))
+        # 模型覆盖：本地库确有真实 predictions 能与历史对上
+        cov = r["model_coverage"]
+        self.assertGreater(cov["total"], 0)
+        self.assertTrue(cov["first_date"] and cov["last_date"])
+        self.assertFalse(cov["error"])
+        self.assertEqual(cov["page_matched"],
+                         sum(1 for x in r["data"] if x["model"] is not None))
+
+    def test_market_favorite_summary(self):
+        r = h.list_matches(page=1, page_size=20, settled=True)
+        s = r["summary"]
+        self.assertGreater(s["market_fav_n"], 0)
+        self.assertGreater(s["market_fav_hits"], 0)
+        self.assertAlmostEqual(s["market_fav_pct"],
+                               s["market_fav_hits"] / s["market_fav_n"], places=3)
+        self.assertGreater(s["market_fav_pct"], 0.4)
+        self.assertLess(s["market_fav_pct"], 0.8)
+
+    def test_model_only_filter(self):
+        r = h.list_matches(page=1, page_size=20, settled=True, model_only=True)
+        self.assertGreater(r["total"], 0)
+        self.assertLessEqual(r["total"], r["model_coverage"]["total"])
+        for x in r["data"]:
+            self.assertIsNotNone(x["model"], x["match_id"])
+            self.assertIn(x["model"]["match_source"], ("match_num", "team_name"))
+            self.assertIn("prob", x["model"])
+            # 公开历史接口不带 LLM 长文/伤停原文
+            self.assertNotIn("brief", x["model"]["llm"])
+            self.assertNotIn("injuries", x["model"]["llm"])
 
     def test_pagination_moves(self):
         a = h.list_matches(page=1, page_size=10)

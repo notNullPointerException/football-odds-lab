@@ -496,6 +496,24 @@
   button.eye .eye-off{display:none}
   button.eye.on .eye-on{display:none}
   button.eye.on .eye-off{display:block}
+  /* 验证码占位：图片没加载出来前只显示转圈，避免先露出破图再被真图替换 */
+  .cap-wrap{
+    position:relative;flex:none;width:160px;height:60px;border-radius:4px;
+    background:#1e222b;overflow:hidden;cursor:pointer;
+  }
+  .cap-wrap img{
+    width:100%;height:100%;display:block;object-fit:fill;opacity:0;
+    transition:opacity .15s ease;cursor:pointer;
+  }
+  .cap-wrap.ready img{opacity:1}
+  .cap-spin{
+    position:absolute;left:50%;top:50%;width:22px;height:22px;
+    margin:-11px 0 0 -11px;border:2px solid rgba(255,255,255,.15);
+    border-top-color:var(--acc);border-radius:50%;
+    animation:cap-spin .8s linear infinite;pointer-events:none;
+  }
+  .cap-wrap.ready .cap-spin{display:none}
+  @keyframes cap-spin{to{transform:rotate(360deg)}}
 
 /* 客服浮动按钮 */
 #cs-btn {
@@ -504,18 +522,19 @@
   bottom: 80px;
   width: 52px;
   height: 52px;
-  background: #4a9eff;
+  background: linear-gradient(135deg,#63b7ff,#3389ff 52%,#1a5ce0);
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(74,158,255,.4);
+  box-shadow: 0 6px 18px rgba(30,107,255,.42), 0 1px 3px rgba(0,0,0,.3);
   z-index: 9999;
-  transition: transform .2s;
+  transition: transform .18s ease, box-shadow .18s ease;
 }
-#cs-btn:hover { transform: scale(1.08); }
-#cs-btn svg { width: 26px; height: 26px; fill: #fff; }
+#cs-btn:hover { transform: translateY(-2px) scale(1.05); box-shadow: 0 10px 24px rgba(30,107,255,.5), 0 2px 4px rgba(0,0,0,.3); }
+#cs-btn:active { transform: scale(.97); }
+#cs-btn img { width: 100%; height: 100%; display: block; border-radius: 50%; user-select: none; }
 #cs-modal {
   display: none;
   position: fixed;
@@ -561,14 +580,14 @@
     const icon = document.getElementById("btn-user-icon");
     if (icon) {
       icon.onclick = () => {
-        location.href = "/login.html?v=14";
+        location.href = "/login.html?v=18";
       };
     }
     // 个人中心里的登录按钮也跳独立页
     const ucLogin = document.getElementById("uc-to-login");
-    if (ucLogin) ucLogin.onclick = () => location.href = "/login.html?v=14";
+    if (ucLogin) ucLogin.onclick = () => location.href = "/login.html?v=18";
     const ucReg = document.getElementById("uc-to-register");
-    if (ucReg) ucReg.onclick = () => location.href = "/login.html?v=14#register";
+    if (ucReg) ucReg.onclick = () => location.href = "/login.html?v=18#register";
   });
 })();
 </script>
@@ -577,7 +596,7 @@
 <script>
 // 会话失效检查：页面加载时 + 接口 401 时跳转登录页
 (function(){
-  const LOGIN = "/login.html?v=14";
+  const LOGIN = "/login.html?v=18";
   async function checkSession() {
     const token = localStorage.getItem("token");
     if (!token) return false;
@@ -722,6 +741,9 @@
       <input id="h-q" type="search" placeholder="队名 / 联赛" autocomplete="off" hidden>
       <label id="h-settled-lab" hidden style="font-size:12px;white-space:nowrap">
         <input id="h-settled" type="checkbox" checked style="width:auto;margin:0 4px 0 0;vertical-align:-2px">只看完赛
+      </label>
+      <label id="h-model-lab" hidden style="font-size:12px;white-space:nowrap">
+        <input id="h-model" type="checkbox" style="width:auto;margin:0 4px 0 0;vertical-align:-2px">只看有模型
       </label>
       <label for="h-size">每页</label>
       <select id="h-size">
@@ -877,6 +899,8 @@ function ensureTunnelFallback() {
       <h1>连接暂时中断</h1>
       <p>页面还在，但与服务器的连接断开了。</p>
       <p>通常是网络或隧道临时波动，恢复后会自动刷新。</p>
+      <p>如长时间没有恢复，请联系客服：<a href="mailto:contact@zq168ai.com" style="color:#7fb3ff">contact@zq168ai.com</a></p>
+      <p><a href="/maintenance.html" style="color:#7fb3ff">查看维护公告</a></p>
       <div class="tf-status" id="tf-status">5 秒后自动重试…</div>
       <button class="tf-btn" id="tf-retry" type="button">立即重试</button>
       <div class="tf-detail" id="tf-detail"></div>
@@ -950,9 +974,10 @@ async function api(path, opts) {
     res = await fetch(path, withAuth(opts));
   } catch (e) {
     showTunnelFallback("网络连接失败");
-    const err = new Error(`网络错误：${e.message}`);
+    const friendly = "网络连接失败，请稍后重试；如持续无法访问，请联系客服处理";
+    const err = new Error(friendly);
     err.gateway = true;
-    err.detail = "网络连接失败";
+    err.detail = friendly;
     throw err;
   }
   const ms = Math.round(performance.now() - t0);
@@ -961,9 +986,9 @@ async function api(path, opts) {
   const looksHtml = ct.includes("text/html") ||
                     /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(text);
   if (looksHtml) {
-    const detail = `HTTP ${res.status} · 网关/隧道返回错误页`;
+    const detail = "服务器暂时无法连接，请稍后重试；如持续无法访问，请联系客服处理";
     showTunnelFallback(detail);
-    const err = new Error("连接暂时中断");
+    const err = new Error(detail);
     err.status = res.status; err.ms = ms; err.body = text;
     err.gateway = true; err.detail = detail;
     throw err;
@@ -976,9 +1001,10 @@ async function api(path, opts) {
     // detail 不一定是字符串（FastAPI 的参数校验错误是数组）——直接塞进模板串会变成
     // "[object Object]"，所以先归一成字符串再拼。
     const detail = typeof raw === "string" ? raw : JSON.stringify(raw);
-    const err = new Error(`HTTP ${res.status} · ${detail}`);
+    // 提示只放 detail（后端已保证是用户话术），不要把 HTTP 状态码塞进用户可见文案
+    const err = new Error(detail);
     err.status = res.status; err.ms = ms; err.body = body;
-    err.detail = raw;   // 原样的 detail，给页面直接用，不用从 "HTTP 502 · xxx" 里抠
+    err.detail = raw;   // 原样的 detail，给页面直接用
     throw err;
   }
   return { body, ms, status: res.status };
@@ -1458,7 +1484,7 @@ function bookCell(b) {
 function predCell(pred, st) {
   if (st === "loading") return `<span class="spin" title="正在调用预测接口…"></span>`;
   if (st) {
-    // st.detail 是后端原样给的原因（api() 挂上去的）——「LLM 未返回完整预测」和
+    // st.detail 是后端原样给的原因（api() 挂上去的）——「预测服务暂时不可用」和
     // 「联赛没有可用模型」是两回事，别只显示一句「跑失败」让人去翻日志。
     const why = st.detail ? String(st.detail) : (st.message || String(st));
     // 用 class="small rerun" 不用 jump：a.jump 在 renderSfc 里被绑成了「跳到预测页」，
@@ -1973,7 +1999,7 @@ $("#sfc-archive").onclick = async () => {
 async function runOneSfcPredict(fid) {
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=14";
+    location.href = "/login.html?v=18";
     return false;
   }
   const at = "跑于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
@@ -2033,7 +2059,7 @@ async function runSfcPredict() {
   // 未登录提示，不跳转
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=14";
+    location.href = "/login.html?v=18";
     return;
   }
   // 先弹窗提示
@@ -2181,15 +2207,14 @@ document.getElementById("fid")?.addEventListener("keydown", e => { if (e.key ===
 
 /* ---------------- 历史预测 ---------------- */
 const state = { page: 1, size: 20, date: "", cat: "", range: "", q: "",
-                settled: true, total: 0, loaded: false };
+                settled: true, modelOnly: false, total: 0, loaded: false };
 let historySeq = 0;   // 请求序号：快速改筛选时，丢弃迟到响应的结果
 
 /* 「体彩历史」专用的年份/搜索控件只在那个分类下出现。
    其它分类的筛选条保持原样（手机上多两个控件会把网格挤乱）。 */
 function toggleJcHistoryFilters(on) {
-  ["#h-range-lab", "#h-range", "#h-q-lab", "#h-q", "#h-settled-lab"].forEach(sel => {
-    $(sel).hidden = !on;
-  });
+  ["#h-range-lab", "#h-range", "#h-q-lab", "#h-q", "#h-settled-lab", "#h-model-lab"]
+    .forEach(sel => { $(sel).hidden = !on; });
 }
 
 async function loadHistory(page) {
@@ -2200,6 +2225,7 @@ async function loadHistory(page) {
   state.range = $("#h-range").value;
   state.q    = $("#h-q").value.trim();
   state.settled = $("#h-settled").checked;
+  state.modelOnly = $("#h-model").checked;
   state.size = parseInt($("#h-size").value, 10);
   toggleJcHistoryFilters(state.cat === "jch");
 
@@ -2271,7 +2297,7 @@ async function loadHistory(page) {
     // 401=没登录（历史现在要求登录，免费注册即可看）；403=没会员（如后续收紧）
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看预测记录<br>
-        <a href="/login.html?v=14">去登录</a> · <a href="/login.html?v=14#register">免费注册</a></div>`;
+        <a href="/login.html?v=18">去登录</a> · <a href="/login.html?v=18#register">免费注册</a></div>`;
     } else if (e.status === 403) {
       out.innerHTML = `<div class="empty">开通会员后可查看预测记录<br>
         <a href="/center.html">去个人中心开通</a></div>`;
@@ -2345,7 +2371,7 @@ async function loadSfcHistory(seq) {
     if (seq !== historySeq) return;
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看胜负14场复盘<br>
-        <a href="/login.html?v=14">去登录</a> · <a href="/login.html?v=14#register">免费注册</a></div>`;
+        <a href="/login.html?v=18">去登录</a> · <a href="/login.html?v=18#register">免费注册</a></div>`;
     } else {
       out.innerHTML = `<div class="err">加载失败\n${esc(e.message)}</div>`;
     }
@@ -2361,50 +2387,167 @@ async function loadSfcHistory(seq) {
    只读、分页走 match_date 索引，不再实时打上游。 */
 
 const JC_RES_NAME = { "3": "主胜", "1": "平局", "0": "客胜" };
+const JC_SIDE_NAME = { h: "主胜", d: "平局", a: "客胜" };
+const JC_MODEL_NAME = { home: "主胜", draw: "平局", away: "客胜" };
 const jcOdds = v => (v === null || v === undefined) ? "–" : Number(v).toFixed(2);
 // 三个都缺 = 这场没开售/没抓到，显示一个「–」；缺一两个才逐位补「–」。
 const jcOddsLine = o => (!o || (o.h == null && o.d == null && o.a == null))
   ? "–" : `${jcOdds(o.h)} · ${jcOdds(o.d)} · ${jcOdds(o.a)}`;
 
-function jcSummaryBar(s) {
+const jcHitTag = hit => hit === true ? `<span class="tag ok">命中</span>`
+  : hit === false ? `<span class="tag bad">未中</span>`
+  : `<span class="tag">待定</span>`;
+
+function jcResultTag(result) {
+  if (!result || !JC_RES_NAME[result]) return `<span class="tag">未完赛</span>`;
+  return `<span class="tag acc">赛果 ${JC_RES_NAME[result]}</span>`;
+}
+
+function jcSummaryBar(s, cov) {
   if (!s || !s.settled) return "";
-  const pct = v => (v === null || v === undefined) ? "–" : (v * 100).toFixed(1) + "%";
-  const over = s.over25_pct === null || s.over25_pct === undefined
-    ? "–" : (s.over25_pct * 100).toFixed(1) + "%";
+  const over = pct(s.over25_pct);
+  const matched = cov && cov.error
+    ? "读取失败"
+    : (cov && cov.total !== undefined
+        ? Number(cov.total).toLocaleString("en-US") : "–");
   return `<div class="dl">
     <span><b>${Number(s.matches).toLocaleString("en-US")}</b> 场（有赛果 ${Number(s.settled).toLocaleString("en-US")}）</span>
     <span>主胜 <b>${pct(s.home_pct)}</b> · 平 <b>${pct(s.draw_pct)}</b> · 客胜 <b>${pct(s.away_pct)}</b></span>
     <span>场均 <b>${s.avg_goals ?? "–"}</b> 球 · 大 2.5 球 <b>${over}</b></span>
-    <span class="hint">赔率是竞彩收盘价（h/d/a），让球线负数=主队让球</span>
+    <span>市场热门命中 <b>${pct(s.market_fav_pct)}</b>
+      <span class="hint">（${Number(s.market_fav_n || 0).toLocaleString("en-US")} 场）</span></span>
+    <span>模型记录（全库）<b>${matched}</b> 场</span>
+    ${cov && cov.page_matched === 0 && !state.modelOnly && !cov.error && cov.total > 0
+      ? `<span class="hint" style="flex-basis:100%">本页没有真实模型记录；
+           勾选上方「只看有模型」可查看全部 ${Number(cov.total).toLocaleString("en-US")} 场（不补数）。</span>`
+      : ""}
+    <span class="hint">赔率=竞彩收盘价；「市场」= 去水概率，不是模型；模型只显示库里真实跑过的记录</span>
   </div>`;
 }
 
-function renderJcHistoryTable(rows) {
-  const body = rows.map(r => {
-    const res = r.result
-      ? `<span class="pk ${r.result === "3" ? "home" : r.result === "1" ? "draw" : "away"}">${JC_RES_NAME[r.result]}</span>`
-      : `<span class="off">–</span>`;
-    const line = (r.line === null || r.line === undefined) ? "–"
-      : (r.line > 0 ? "+" : "") + r.line;
-    return `<tr>
-      <td data-label="日期">${esc(r.date)}</td>
-      <td data-label="场次">${esc(r.num || "–")}</td>
-      <td data-label="联赛">${esc(r.league || "–")}</td>
-      <td data-label="主队">${esc(r.home)}</td>
-      <td data-label="比分"><b>${esc(r.score || "–")}</b>
-        ${r.half_score ? `<span class="hint">(半 ${esc(r.half_score)})</span>` : ""}</td>
-      <td data-label="客队">${esc(r.away)}</td>
-      <td data-label="赛果">${res}</td>
-      <td data-label="竞彩赔率">${jcOddsLine(r.odds)}</td>
-      <td data-label="让球">${line}</td>
-    </tr>`;
+/* 真实历史高命中档位（与赛事页「高命中精选」同一份统计）。
+   数字现算、不写死；这里只展示，不构成投注建议。 */
+function jcTierBar(ps) {
+  if (!ps || !ps.sample || !Array.isArray(ps.tiers)) return "";
+  const items = ps.tiers.filter(t => Number(t.n) > 0).map(t => {
+    const lo = Number(t.lo), hi = Number(t.hi);
+    const range = lo === 0 ? `< ${hi.toFixed(2)}` : `${lo.toFixed(2)}-${hi.toFixed(2)}`;
+    return `<span><b>${esc(t.tier)}</b> ${range} · <b>${pct(t.rate)}</b>
+      <span class="hint">n=${Number(t.n).toLocaleString("en-US")}</span></span>`;
   }).join("");
-  return `<div class="card"><div class="bd" style="padding:0;overflow:auto">
-    <table class="rtable">
-      <thead><tr><th>日期</th><th>场次</th><th>联赛</th><th>主队</th><th>比分</th>
-        <th>客队</th><th>赛果</th><th>竞彩赔率</th><th>让球</th></tr></thead>
-      <tbody>${body}</tbody>
-    </table></div></div>`;
+  const tierN = ps.tiers.reduce((a, t) => a + Number(t.n || 0), 0);
+  return `<div class="dl" style="background:rgba(74,158,255,.05);border-color:rgba(74,158,255,.22)">
+    <span class="hint" style="flex-basis:100%">真实历史高命中档位（按收盘最低赔率分档：档内
+      ${tierN.toLocaleString("en-US")} 场，全库 ${Number(ps.sample).toLocaleString("en-US")} 场有赛果；
+      历史统计，不代表未来，不构成投注建议）</span>
+    ${items}
+  </div>`;
+}
+
+function jcProbBoxes(prob, top) {
+  return ["h", "d", "a"].map(k => `<div class="prob ${k === top ? "top" : ""}">
+    <span class="lbl">${JC_SIDE_NAME[k]}</span>
+    <span class="val num">${pct(prob[k])}</span>
+  </div>`).join("");
+}
+
+function jcMarketHtml(m, line) {
+  if (!m) return `<div class="blk"><h3>竞彩市场 · 收盘赔率</h3>
+    <div class="hint">这场没有收盘赔率，无法计算市场概率。</div></div>`;
+  const lineTxt = (line === null || line === undefined) ? "–"
+    : (line > 0 ? "+" : "") + line;
+  return `<div class="blk">
+    <h3>竞彩市场 · 收盘赔率</h3>
+    <div class="probs">${jcProbBoxes(m.prob, m.fav)}</div>
+    <div class="row"><span class="k">赔率 h / d / a</span>
+      <span class="v num">${jcOddsLine(m.odds)}</span></div>
+    <div class="row"><span class="k">市场热门</span>
+      <span class="v">${esc(m.fav_label)} @ ${jcOdds(m.fav_odds)} ${jcHitTag(m.hit)}</span></div>
+    <div class="row"><span class="k">竞彩让球</span><span class="v num">${lineTxt}</span></div>
+    <div class="row"><span class="k">返还率</span><span class="v num">${pct(m.payback)}</span></div>
+    <div class="hint" style="margin-top:8px">「市场」= 收盘赔率去水后的概率，不是模型预测；命中按真实赛果统计。</div>
+  </div>`;
+}
+
+function jcModelHtml(md, cov) {
+  // 查询失败 ≠ 没跑过模型：必须说「读取失败」，不能落进「未跑模型」的空态。
+  if (!md && cov && cov.error) {
+    return `<div class="blk">
+      <h3>XGBoost 模型</h3>
+      <div class="row"><span class="k">模型记录</span><span class="v">读取失败</span></div>
+      <div class="hint" style="margin-top:8px">模型记录查询失败，暂时无法判断这场有没有跑过模型；
+        这不是「未跑模型」。</div>
+    </div>`;
+  }
+  if (!md) {
+    const span = cov && cov.first_date && cov.last_date
+      ? `真实模型记录只覆盖 ${esc(cov.first_date)} ~ ${esc(cov.last_date)} 的
+         ${Number(cov.total).toLocaleString("en-US")} 场（与竞彩历史真实对上的 predictions）。`
+      : "库里没有和这场对得上的真实预测记录。";
+    return `<div class="blk">
+      <h3>XGBoost 模型</h3>
+      <div class="row"><span class="k">模型记录</span><span class="v">未跑模型</span></div>
+      <div class="hint" style="margin-top:8px">${span}
+        其余场次不补数、不按赛果反推。</div>
+    </div>`;
+  }
+  const p = md.prob || {};
+  const top = Math.max(p.home ?? -1, p.draw ?? -1, p.away ?? -1);
+  const probs = ["home", "draw", "away"].map(k => `<div class="prob ${p[k] === top ? "top" : ""}">
+    <span class="lbl">${JC_MODEL_NAME[k]}</span>
+    <span class="val num">${pct(p[k])}</span>
+  </div>`).join("");
+  const pick = md.prob_pick ? JC_MODEL_NAME[md.prob_pick] : "–";
+  const pickHit = md.prob_correct === null || md.prob_correct === undefined
+    ? "" : jcHitTag(!!md.prob_correct);
+  const top3 = (Array.isArray(md.top3) ? md.top3 : [])
+    .map(t => `<span class="tag">${esc(t.score)} ${pct(t.prob)}</span>`).join(" ");
+  const l = md.llm || {};
+  const llmHit = l.win_correct === null || l.win_correct === undefined
+    ? "" : jcHitTag(l.win_correct === 1);
+  return `<div class="blk">
+    <h3>XGBoost 模型 · 真实记录</h3>
+    <div class="probs">${probs}</div>
+    <div class="row"><span class="k">模型最看好</span>
+      <span class="v">${pick} ${pickHit}</span></div>
+    <div class="row"><span class="k">预期进球 λ</span>
+      <span class="v num">${md.lambda ? `${fnum(md.lambda.home)} / ${fnum(md.lambda.away)}` : "–"}</span></div>
+    <div class="row"><span class="k">大小球 2.5</span>
+      <span class="v num">${md.over25 ? `大 ${pct(md.over25.over)} / 小 ${pct(md.over25.under)}` : "–"}</span></div>
+    <div class="row"><span class="k">模型净胜球</span><span class="v">${esc(md.handicap || "–")}</span></div>
+    <div class="row" style="display:block"><span class="k">最可能比分 Top3</span>
+      <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${top3 || '<span class="hint">–</span>'}</div></div>
+    <div class="row"><span class="k">LLM 方向</span>
+      <span class="v">${esc(l.win || "–")}
+        <span style="color:var(--acc)">${esc(l.win_pct || "")}</span> ${llmHit}</span></div>
+    <div class="hint" style="margin-top:8px">真实预测 #${esc(md.fixture_id)} ·
+      ${esc(md.model_group || "–")} · 匹配键：${md.match_source === "match_num" ? "场次编号+日期" : "中文队名+日期"}。
+      LLM 对错位按 LLM 头，不是上面的概率头。</div>
+  </div>`;
+}
+
+function renderJcHistoryCard(r, cov) {
+  const m = r.market, md = r.model;
+  const head = `<summary style="padding:11px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;cursor:pointer;list-style:none">
+      <div class="teams">
+        <span class="vs">${esc(r.home)}</span>
+        <span class="num" style="font-size:14px;font-weight:600;color:var(--fg)">${esc(r.score || "–")}</span>
+        <span class="vs">${esc(r.away)}</span>
+      </div>
+      <span class="tag acc">${esc(r.league || "–")}</span>
+      ${r.num ? `<span class="tag">${esc(r.num)}</span>` : ""}
+      <span class="hint">${esc(r.date)}</span>
+      ${jcResultTag(r.result)}
+      ${m ? `<span class="tag">市场热门 ${esc(m.fav_label)}</span>${jcHitTag(m.hit)}` : ""}
+      ${md ? `<span class="tag acc">模型记录</span>` : `<span class="tag">未跑模型</span>`}
+    </summary>`;
+  return `<details class="card" data-date="${esc(r.date)}" data-result="${esc(r.result || "")}"
+      data-model="${md ? 1 : 0}">${head}
+    <div class="bd"><div class="grid">
+      ${jcMarketHtml(m, r.line)}
+      ${jcModelHtml(md, cov)}
+    </div></div>
+  </details>`;
 }
 
 async function loadJcHistory(seq) {
@@ -2420,11 +2563,13 @@ async function loadJcHistory(seq) {
   }
   if (state.q) qs.set("q", state.q);
   if (state.settled) qs.set("settled", "1");
+  if (state.modelOnly) qs.set("model_only", "1");
 
   try {
     const res = await api(`/api/jc/history?${qs}`);
     if (seq !== historySeq) return;
-    const { data = [], total = 0, summary = {} } = res.body || {};
+    const { data = [], total = 0, summary = {}, model_coverage = {},
+            pick_stats = null } = res.body || {};
     state.total = total;
     state.loaded = true;
     showNet(`竞彩历史 · ${res.status} · ${res.ms}ms`);
@@ -2434,8 +2579,14 @@ async function loadJcHistory(seq) {
       out.innerHTML = total
         ? `<div class="empty">本页没有数据 —— 当前共 ${total} 场、${pages} 页，
              请回到第 1~${pages} 页</div>`
-        : `<div class="empty">没有符合条件的历史比赛。<br>
-             数据库覆盖 2014-12 至今（每期由 tools/jc_history_sync.py 补齐）。</div>`;
+        : state.modelOnly && model_coverage.error
+          ? `<div class="empty">模型记录读取失败，暂时无法筛选。<br>
+               请稍后重试；这不是「没有模型记录」。</div>`
+          : state.modelOnly
+          ? `<div class="empty">没有匹配到真实模型记录。<br>
+               模型记录只覆盖库里确实跑过预测的场次，不补数、不按赛果反推。</div>`
+          : `<div class="empty">没有符合条件的历史比赛。<br>
+               数据库覆盖 2014-12 至今（每期由 tools/jc_history_sync.py 补齐）。</div>`;
       $("#h-total").textContent = total
         ? `共 ${total} 场 · 第 ${state.page}/${pages} 页` : "共 0 场";
       if (total) renderPager(pages);
@@ -2444,8 +2595,11 @@ async function loadJcHistory(seq) {
 
     $("#h-total").textContent =
       `共 ${total} 场 · 第 ${state.page}/${pages} 页` +
+      (state.modelOnly ? " · 只看有模型" : "") +
       (state.date ? ` · ${state.date}` : (state.range ? ` · ${state.range} 年` : ""));
-    out.innerHTML = jcSummaryBar(summary) + renderJcHistoryTable(data);
+    out.innerHTML = jcSummaryBar(summary, model_coverage)
+      + jcTierBar(pick_stats)
+      + data.map(r => renderJcHistoryCard(r, model_coverage)).join("");
     renderPager(pages);
   } catch (e) {
     if (seq !== historySeq) return;
@@ -2657,6 +2811,7 @@ $("#h-search").onclick = () => loadHistory(1);
 $("#h-reset").onclick = () => {
   $("#h-date").value = ""; $("#h-cat").value = "";
   $("#h-range").value = ""; $("#h-q").value = ""; $("#h-settled").checked = true;
+  $("#h-model").checked = false;
   toggleJcHistoryFilters(false);
   $("#h-size").value = "20"; loadHistory(1);
 };
@@ -2664,6 +2819,7 @@ $("#h-size").onchange = () => loadHistory(1);
 $("#h-date").onchange = () => loadHistory(1);
 $("#h-range").onchange = () => loadHistory(1);
 $("#h-settled").onchange = () => loadHistory(1);
+$("#h-model").onchange = () => loadHistory(1);
 $("#h-cat").onchange = () => {
   const jch = $("#h-cat").value === "jch";
   toggleJcHistoryFilters(jch);
@@ -2711,16 +2867,13 @@ document.getElementById("login-user")?.addEventListener("blur", async () => {
 async function loadCaptcha() {
   const img = document.getElementById("captcha-img");
   if (!img) return;
-  const r = await fetch("/api/auth/captcha");
-  const cid = r.headers.get("X-Captcha-Id");
-  const blob = await r.blob();
-  img.src = URL.createObjectURL(blob);
-  img.dataset.cid = cid;
   document.getElementById("captcha-box").style.display = "flex";
+  return loadCaptchaImage(img);
 }
 document.getElementById("btn-register")?.addEventListener("click", () => {
   if (!document.getElementById("captcha-img")?.src) loadCaptcha();
 });
+document.getElementById("cap-wrap-login")?.addEventListener("click", loadCaptcha);
 document.getElementById("captcha-img")?.addEventListener("click", loadCaptcha);
 
 
@@ -2767,7 +2920,10 @@ setInterval(loadTicker, 5 * 60 * 1000);
     <div id="captcha-box" style="display:none;margin-bottom:8px;gap:8px;align-items:center;">
       <input id="captcha-code" type="text" placeholder="验证码" style="flex:1"
              autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
-      <img id="captcha-img" style="height:60px;border-radius:4px;cursor:pointer" title="点击刷新">
+      <div class="cap-wrap" id="cap-wrap-login" title="点击刷新验证码" role="button" aria-label="刷新验证码">
+        <span class="cap-spin" aria-hidden="true"></span>
+        <img id="captcha-img" alt="">
+      </div>
     </div>
     <div id="reg-plans" style="display:none;margin-bottom:12px;">
       <label style="font-size:12px;color:var(--dim)">选择套餐</label>
@@ -2810,7 +2966,7 @@ window.checkAuth = async function checkAuth() {
   return null;
 }
 function requireLogin() {
-  location.href = "/login.html?v=14";
+  location.href = "/login.html?v=18";
   return false;
 }
 /* kind: "expired" = 开过会员但已到期，需续费；"open" = 从未开通；空 = 通用支付框 */
@@ -2908,7 +3064,7 @@ document.getElementById("open-audit")?.addEventListener("click", () => openAudit
 // 客服工作台同样是新页面：左侧会话列表 + 右侧回复窗
 document.getElementById("open-cs")?.addEventListener("click", () => {
   // 带版本号：HTML 曾被浏览器启发式缓存，旧页面会一直卡「加载中」
-  const url = "/cs-admin.html?v=20261206c";
+  const url = "/cs-admin.html?v=20261207b";
   const w = window.open(url, "_blank");
   if (!w) location.href = url;
 });
@@ -2960,15 +3116,15 @@ document.getElementById("btn-close-login").onclick = () => {
   document.getElementById("login-modal").style.display = "none";
 };
 document.getElementById("btn-login").onclick = () => {
-  location.href = "/login.html?v=14";
+  location.href = "/login.html?v=18";
 };
 // login-page 那套没有配套的登录逻辑（登录要验证码），登录按钮统一指到 /login.html。
 // 注意：#login-page 的 DOM 在这段脚本之后才解析，必须用事件委托，不能直接 getElementById
 document.addEventListener("click", ev => {
-  if (ev.target.closest("#btn-do-login")) location.href = "/login.html?v=14";
+  if (ev.target.closest("#btn-do-login")) location.href = "/login.html?v=18";
 });
 document.getElementById("btn-register").onclick = () => {
-  location.href = "/login.html?v=14#register";
+  location.href = "/login.html?v=18#register";
 };
 
 // 拦截需要登录的按钮
@@ -3016,16 +3172,13 @@ document.getElementById("login-user")?.addEventListener("blur", async () => {
 async function loadCaptcha() {
   const img = document.getElementById("captcha-img");
   if (!img) return;
-  const r = await fetch("/api/auth/captcha");
-  const cid = r.headers.get("X-Captcha-Id");
-  const blob = await r.blob();
-  img.src = URL.createObjectURL(blob);
-  img.dataset.cid = cid;
   document.getElementById("captcha-box").style.display = "flex";
+  return loadCaptchaImage(img);
 }
 document.getElementById("btn-register")?.addEventListener("click", () => {
   if (!document.getElementById("captcha-img")?.src) loadCaptcha();
 });
+document.getElementById("cap-wrap-login")?.addEventListener("click", loadCaptcha);
 document.getElementById("captcha-img")?.addEventListener("click", loadCaptcha);
 
 
@@ -3071,18 +3224,19 @@ setInterval(loadTicker, 5 * 60 * 1000);
   bottom: 80px;
   width: 52px;
   height: 52px;
-  background: #4a9eff;
+  background: linear-gradient(135deg,#63b7ff,#3389ff 52%,#1a5ce0);
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(74,158,255,.4);
+  box-shadow: 0 6px 18px rgba(30,107,255,.42), 0 1px 3px rgba(0,0,0,.3);
   z-index: 9999;
-  transition: transform .2s;
+  transition: transform .18s ease, box-shadow .18s ease;
 }
-#cs-btn:hover { transform: scale(1.08); }
-#cs-btn svg { width: 26px; height: 26px; fill: #fff; }
+#cs-btn:hover { transform: translateY(-2px) scale(1.05); box-shadow: 0 10px 24px rgba(30,107,255,.5), 0 2px 4px rgba(0,0,0,.3); }
+#cs-btn:active { transform: scale(.97); }
+#cs-btn img { width: 100%; height: 100%; display: block; border-radius: 50%; user-select: none; }
 #cs-modal {
   display: none;
   position: fixed;
@@ -3199,7 +3353,7 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
 
 
 <div id="register-page" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:100;align-items:center;justify-content:center;">
-  <div style="background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:28px;width:360px;max-width:calc(100vw - 32px);">
+  <div style="background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:28px;width:360px;max-width:calc(100vw - 32px);max-height:calc(100vh - 32px);overflow-y:auto;">
     <h3 style="margin:0 0 16px;text-align:center">注册</h3>
     <input id="reg-user" type="text" placeholder="用户名（最长8位）" maxlength="8" style="width:100%;margin-bottom:8px;padding:8px"
            autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
@@ -3221,11 +3375,31 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
         <svg class="eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
       </button>
     </div>
-    <div style="margin-bottom:12px;display:flex;gap:8px;align-items:center;">
-      <input id="reg-captcha" type="text" placeholder="验证码" style="flex:1;padding:8px"
+    <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;">
+      <input id="reg-captcha" type="text" placeholder="图形验证码" style="flex:1;padding:8px"
              autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
-      <img id="reg-captcha-img" style="height:60px;border-radius:4px;cursor:pointer" title="点击刷新">
+      <div class="cap-wrap" id="cap-wrap-reg" title="点击刷新验证码" role="button" aria-label="刷新验证码">
+        <span class="cap-spin" aria-hidden="true"></span>
+        <img id="reg-captcha-img" alt="">
+      </div>
     </div>
+    <!-- 邮箱和邮箱验证码放在一起，别隔着一整段密码框 -->
+    <input id="reg-email" type="email" placeholder="邮箱（用于找回密码）" maxlength="254" style="width:100%;margin-bottom:8px;padding:8px"
+           autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <div style="margin-bottom:8px;display:flex;gap:8px;align-items:center;">
+      <input id="reg-email-code" type="text" placeholder="邮箱验证码（6位）" maxlength="6"
+             inputmode="numeric" autocomplete="one-time-code" autocapitalize="none"
+             autocorrect="off" spellcheck="false" style="flex:1;min-width:0;padding:8px">
+      <button class="act" id="btn-send-reg-email-code" type="button"
+              style="flex:none;white-space:nowrap;padding:8px 10px;font-size:12px;">发送验证码</button>
+    </div>
+    <p style="font-size:11px;color:var(--dim);line-height:1.5;margin:0 0 12px;">
+      先填图形验证码，再点「发送验证码」；邮箱码 10 分钟内有效。
+    </p>
+    <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--dim);margin-bottom:12px;line-height:1.5;cursor:pointer;">
+      <input type="checkbox" id="reg-agree" style="margin-top:2px;flex:none;">
+      <span>我已阅读并同意<a href="/legal.html#privacy" target="_blank" rel="noopener" style="color:var(--acc);text-decoration:none;">《隐私政策》</a></span>
+    </label>
     <button class="act" id="btn-do-register" style="width:100%;margin-bottom:12px">注册</button>
     <p style="text-align:center;font-size:13px;color:var(--dim)">
       已有账号？ <a href="#" id="to-login" style="color:var(--acc)" onclick="
@@ -3242,29 +3416,45 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
 
 
 <script>
-// 注册页逻辑：验证码和提交各只有一套绑定。
-// 旧版同时存在 addEventListener + onclick 两套注册 handler，点一次会并发提交
-// 两次（验证码一次性，其中一次必失败，成功/失败提示互相覆盖）；验证码图片
-// 也被绑了两次，点一次刷新会发两个请求。
-async function loadRegCaptcha() {
-  const img = document.getElementById("reg-captcha-img");
+// 验证码图片加载：先在 .cap-wrap 里转圈，图片解码成功后才淡入；
+// 首次加载期间不会出现浏览器破图图标。刷新失败时保留上一张有效图片。
+async function loadCaptchaImage(img) {
   if (!img) return;
-  // 同一张图并发刷新只认最后一次，避免图片和 cid 来自不同请求
   img._capSeq = (img._capSeq || 0) + 1;
   const seq = img._capSeq;
+  const box = img.closest(".cap-wrap");
   try {
     const r = await fetch("/api/auth/captcha?t=" + Date.now(), { cache: "no-store" });
     const cid = r.headers.get("X-Captcha-Id");
     if (!r.ok || !cid) throw new Error("HTTP " + r.status);
     const blob = await r.blob();
     if (seq !== img._capSeq) return;
-    img.src = URL.createObjectURL(blob);
-    img.dataset.cid = cid;
-  } catch(e) {
+    const url = URL.createObjectURL(blob);
+    const pre = new Image();
+    pre.onload = () => {
+      if (seq !== img._capSeq) { URL.revokeObjectURL(url); return; }
+      if (img._objUrl) URL.revokeObjectURL(img._objUrl);
+      img._objUrl = url;
+      img.src = url;
+      img.dataset.cid = cid;
+      box?.classList.add("ready");
+    };
+    pre.onerror = () => URL.revokeObjectURL(url);
+    pre.src = url;
+  } catch (e) {
+    // 首次失败保持转圈；已显示过旧图时保留旧图（旧 cid 仍可用）
     console.warn("验证码加载失败", e);
-    // 失败时保留上一张可用验证码（不清空 cid），别拿必错的号去提交
   }
 }
+
+// 注册页逻辑：验证码和提交各只有一套绑定。
+// 旧版同时存在 addEventListener + onclick 两套注册 handler，点一次会并发提交
+// 两次（验证码一次性，其中一次必失败，成功/失败提示互相覆盖）；验证码图片
+// 也被绑了两次，点一次刷新会发两个请求。
+async function loadRegCaptcha() {
+  return loadCaptchaImage(document.getElementById("reg-captcha-img"));
+}
+document.getElementById("cap-wrap-reg")?.addEventListener("click", loadRegCaptcha);
 document.getElementById("reg-captcha-img")?.addEventListener("click", loadRegCaptcha);
 
 // 注册页每次从隐藏变成显示时刷新验证码（用户中心/下拉菜单/登录页链接都走这里）
@@ -3287,14 +3477,100 @@ const regHalfWidth = s => s
 const regStripInvisible = s => s.replace(
   /[\u0000-\u001F\u007F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "");
 
-document.getElementById("btn-do-register")?.addEventListener("click", async () => {
-  const msg = document.getElementById("reg-msg");
-  const u = regStripInvisible(regHalfWidth(document.getElementById("reg-user").value)).trim();
-  const p = regStripInvisible(document.getElementById("reg-pass").value);
-  const p2 = regStripInvisible(document.getElementById("reg-pass2").value);
+// ── 注册邮箱验证码 ───────────────────────────────────────
+let regEmailCodeTimer = null;
+
+function regMsg(text, ok) {
+  const el = document.getElementById("reg-msg");
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = ok ? "#4ade80" : "var(--bad)";
+}
+
+function stopRegEmailCountdown() {
+  if (regEmailCodeTimer) {
+    clearInterval(regEmailCodeTimer);
+    regEmailCodeTimer = null;
+  }
+  const btn = document.getElementById("btn-send-reg-email-code");
+  if (btn) { btn.disabled = false; btn.textContent = "发送验证码"; }
+}
+
+function startRegEmailCountdown(seconds) {
+  stopRegEmailCountdown();
+  const btn = document.getElementById("btn-send-reg-email-code");
+  let left = seconds;
+  const tick = () => {
+    if (left <= 0) {
+      clearInterval(regEmailCodeTimer);
+      regEmailCodeTimer = null;
+      btn.textContent = "发送验证码";
+      btn.disabled = false;
+      return;
+    }
+    btn.textContent = "重新发送(" + left + "s)";
+    left--;
+  };
+  btn.disabled = true;
+  tick();
+  regEmailCodeTimer = setInterval(tick, 1000);
+}
+
+document.getElementById("btn-send-reg-email-code")?.addEventListener("click", async () => {
+  const email = regStripInvisible(regHalfWidth(document.getElementById("reg-email").value)).trim().toLowerCase();
   const ccode = regHalfWidth(document.getElementById("reg-captcha").value).trim();
   const cid = document.getElementById("reg-captcha-img")?.dataset.cid || "";
+  const btn = document.getElementById("btn-send-reg-email-code");
+  if (!email) { regMsg("请填写邮箱（用于找回密码）", false); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    regMsg("邮箱格式不正确", false); return;
+  }
+  if (!ccode) { regMsg("请先输入上方图形验证码", false); return; }
+  if (!cid) { regMsg("图形验证码还没加载好，请点一下图片刷新", false); loadRegCaptcha(); return; }
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "发送中...";
+  try {
+    const r = await fetch("/api/auth/email/register-code", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({email, captcha_id: cid, captcha_code: ccode})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      regMsg(d.msg || "邮箱验证码已发送，请查收（含垃圾邮件箱）", true);
+      document.getElementById("reg-captcha").value = "";
+      loadRegCaptcha();
+      startRegEmailCountdown(60);
+    } else {
+      regMsg(d.detail || "发送失败，请稍后再试", false);
+      document.getElementById("reg-captcha").value = "";
+      loadRegCaptcha();
+      btn.disabled = false;
+      btn.textContent = "发送验证码";
+    }
+  } catch (e) {
+    regMsg("网络错误，请稍后重试", false);
+    document.getElementById("reg-captcha").value = "";
+    loadRegCaptcha();
+    btn.disabled = false;
+    btn.textContent = "发送验证码";
+  }
+});
+
+document.getElementById("btn-do-register")?.addEventListener("click", async () => {
+  const msg = document.getElementById("reg-msg");
+  msg.style.color = "var(--bad)";
+  const u = regStripInvisible(regHalfWidth(document.getElementById("reg-user").value)).trim();
+  const email = regStripInvisible(regHalfWidth(document.getElementById("reg-email").value)).trim().toLowerCase();
+  const p = regStripInvisible(document.getElementById("reg-pass").value);
+  const p2 = regStripInvisible(document.getElementById("reg-pass2").value);
+  const ecode = regStripInvisible(regHalfWidth(document.getElementById("reg-email-code").value)).trim();
+  const agree = !!document.getElementById("reg-agree")?.checked;
   if (!u || !p) { msg.textContent = "请填写用户名和密码"; return; }
+  if (!email) { msg.textContent = "请填写邮箱（用于找回密码）"; return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+    msg.textContent = "邮箱格式不正确"; return;
+  }
   if (p !== p.trim() || /[！-～　]/.test(p)) {
     msg.textContent = "密码里有全角字符或首尾空格，请切英文键盘重输";
     return;
@@ -3304,25 +3580,33 @@ document.getElementById("btn-do-register")?.addEventListener("click", async () =
   if (p.length > 12) { msg.textContent = "密码最长12位"; return; }
   if (p !== p2) { msg.textContent = "两次密码不一致"; return; }
   if (/^\d+$/.test(p) || /^[a-zA-Z]+$/.test(p)) { msg.textContent = "密码需包含字母和数字"; return; }
-  if (!ccode) { msg.textContent = "请输入验证码"; return; }
-  if (!cid) { msg.textContent = "验证码还没加载好，请点一下图片刷新"; loadRegCaptcha(); return; }
+  if (!agree) { msg.textContent = "请先阅读并同意隐私政策"; return; }
+  if (!/^\d{6}$/.test(ecode)) {
+    msg.textContent = "请输入邮箱验证码（6位），没有收到请点「发送验证码」"; return;
+  }
   const btn = document.getElementById("btn-do-register");
   if (btn.disabled) return;   // 连点只发一次：验证码一次性，第二次必失败会覆盖成功提示
   btn.disabled = true;
   try {
     const r = await fetch("/api/auth/register", {
       method: "POST", headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({username:u, password:p, plan:"week", captcha_id:cid, captcha_code:ccode})
+      body: JSON.stringify({username:u, email, password:p, plan:"week",
+                            email_code:ecode, privacy_agree:true})
     });
     const d = await r.json().catch(() => ({}));
     if (r.ok) {
       document.getElementById("register-page").style.display = "none";
+      document.getElementById("reg-user").value = "";
+      document.getElementById("reg-email").value = "";
+      document.getElementById("reg-pass").value = "";
+      document.getElementById("reg-pass2").value = "";
       document.getElementById("reg-captcha").value = "";
+      document.getElementById("reg-email-code").value = "";
+      document.getElementById("reg-agree").checked = false;
+      stopRegEmailCountdown();
       showModal("注册成功，请登录后在个人中心充值");
     } else {
       msg.textContent = d.detail || "注册失败";
-      document.getElementById("reg-captcha").value = "";
-      loadRegCaptcha();
     }
   } catch (e) {
     msg.textContent = "网络错误，请稍后重试";
@@ -3399,7 +3683,7 @@ document.getElementById("dd-center")?.addEventListener("click", () => {
 });
 document.getElementById("dd-logout")?.addEventListener("click", () => {
   localStorage.removeItem("token");
-  location.href = "/login.html?v=14";
+  location.href = "/login.html?v=18";
 });
 
 // 确保个人中心按钮可点
@@ -3523,7 +3807,7 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
   if(logout){
     logout.onclick = function(){
       localStorage.removeItem("token");
-      location.href = "/login.html?v=14";
+      location.href = "/login.html?v=18";
     };
   }
 })();
@@ -3548,7 +3832,7 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
       try {
         if(token) await fetch("/api/auth/logout", {method:"POST", headers:{Authorization:"Bearer "+token}});
       } catch(e) {}
-      location.href = "/login.html?v=14";
+      location.href = "/login.html?v=18";
     };
   }
   // 退出按钮固定在 header 右上角（CSS 定位），不再随菜单换行移动。
@@ -3605,7 +3889,7 @@ document.addEventListener("click", async function(e) {
   btn.dataset.busy = "1";
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=14";
+    location.href = "/login.html?v=18";
     return;
   }
   // 检查会员状态
@@ -3970,41 +4254,8 @@ function showModal(msg, opts = {}) {
 }
 </style>
 <!-- 客服浮动按钮 -->
-<div id="cs-btn" title="联系客服">
-  <svg viewBox="0 0 48 48" style="width:52px;height:52px;display:block;fill:none" aria-hidden="true">
-    <defs>
-      <linearGradient id="cs-avatar-bg" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" stop-color="#eaf3ff"/>
-        <stop offset="1" stop-color="#cfe2ff"/>
-      </linearGradient>
-    </defs>
-    <circle cx="24" cy="24" r="24" fill="url(#cs-avatar-bg)"/>
-    <!-- 头发（后层） -->
-    <path d="M24 6.8c-7.4 0-12.6 5.4-12.6 13.2 0 4.4.7 8.3 2 11.8L24 34l10.6-2.2c1.3-3.5 2-7.4 2-11.8 0-7.8-5.2-13.2-12.6-13.2z" fill="#4a2f27"/>
-    <!-- 脖子 -->
-    <path d="M21 29.6h6v6.4c0 1.6-1.3 2.9-3 2.9s-3-1.3-3-2.9z" fill="#f2c39e"/>
-    <!-- 脸 -->
-    <ellipse cx="24" cy="22.4" rx="8.6" ry="9.8" fill="#ffd8b8"/>
-    <!-- 刘海 -->
-    <path d="M15 21.6c0-5.8 3.7-9.6 9-9.6s9 3.8 9 9.6c-1.2-3.6-4.3-5.7-9-5.7s-7.8 2.1-9 5.7z" fill="#4a2f27"/>
-    <!-- 眼睛 / 腮红 / 微笑 -->
-    <circle cx="20.7" cy="22.4" r="1.05" fill="#33231e"/>
-    <circle cx="27.3" cy="22.4" r="1.05" fill="#33231e"/>
-    <ellipse cx="18.8" cy="25.6" rx="1.4" ry=".9" fill="#ffb9a0" opacity=".7"/>
-    <ellipse cx="29.2" cy="25.6" rx="1.4" ry=".9" fill="#ffb9a0" opacity=".7"/>
-    <path d="M21.5 26.9c.7.8 1.5 1.2 2.5 1.2s1.8-.4 2.5-1.2" fill="none" stroke="#c46a4a" stroke-width="1" stroke-linecap="round"/>
-    <!-- 西装 / 白领 -->
-    <path d="M8.5 48c.7-7.2 6.6-12 15.5-12s14.8 4.8 15.5 12z" fill="#33518f"/>
-    <path d="M19 36.6c1.4 1.5 3 2.3 5 2.3s3.6-.8 5-2.3l2 1.4c-1.9 2-4.2 3.1-7 3.1s-5.1-1.1-7-3.1z" fill="#fff"/>
-    <!-- 耳机头梁 / 耳罩 / 麦克风 -->
-    <path d="M12.2 23.2v-1.9a11.8 11.8 0 0 1 23.6 0v1.9" fill="none" stroke="#2f3b4f" stroke-width="2.6" stroke-linecap="round"/>
-    <rect x="9.4" y="20.2" width="5" height="9.4" rx="2.5" fill="#2f3b4f"/>
-    <rect x="33.6" y="20.2" width="5" height="9.4" rx="2.5" fill="#2f3b4f"/>
-    <rect x="10.4" y="21.4" width="2" height="7" rx="1" fill="#4a5a75"/>
-    <rect x="34.6" y="21.4" width="2" height="7" rx="1" fill="#4a5a75"/>
-    <path d="M11.9 29.2v.8c0 2.3 1.9 4.2 4.2 4.2h4" fill="none" stroke="#2f3b4f" stroke-width="1.8" stroke-linecap="round"/>
-    <circle cx="20.5" cy="34.2" r="1.6" fill="#2f3b4f"/>
-  </svg>
+<div id="cs-btn" title="联系客服" role="button" aria-label="联系客服">
+  <img src="/cs-support.svg?v=3" alt="" width="52" height="52" draggable="false">
   <span id="cs-unread"></span>
 </div>
 <div id="cs-modal" style="display:none">
@@ -4186,6 +4437,11 @@ function showModal(msg, opts = {}) {
             <div class="cs-time" style="text-align:${mine ? "right" : "left"}">${csEsc(fmtCsTime(m.created_at))}</div>
           </div>`);
         }
+        if (!csMsgs.length) {
+          // 兜底：后端在首次打开聊天框时会自动写入欢迎语（bot 消息）；
+          // 这里只在没拿到任何消息时显示本地文字，不是消息、不入库。
+          parts.push('<div style="text-align:center;font-size:11px;color:var(--dim2);margin:16px 10px;line-height:1.7">您好，请直接留言，客服看到后会尽快回复。</div>');
+        }
         msgsEl.innerHTML = parts.join("");
         msgsEl.scrollTop = msgsEl.scrollHeight;
         if (isOpen() && added) resetIdle();   // 收到新消息也算还在聊
@@ -4232,7 +4488,8 @@ function showModal(msg, opts = {}) {
 
   btn.onclick = async function() {
     const token = localStorage.getItem("token");
-    if (!token) { location.href = "/login.html?v=14"; return; }
+    // 未登录也能联系客服：登录页会直接打开访客留言窗（无需注册/登录）
+    if (!token) { location.href = "/login.html?v=18&cs=1"; return; }
     modal.style.display = "flex";
     hideUnread();
     csErrClear();
@@ -4257,7 +4514,7 @@ function showModal(msg, opts = {}) {
       startPoll();
       resetIdle();
     } else if (r.status === 401) {
-      location.href = "/login.html?v=14";
+      location.href = "/login.html?v=18";
     } else {
       csErr("连接客服失败，请稍后重试");
     }
@@ -4310,7 +4567,7 @@ function showModal(msg, opts = {}) {
         comment: rateComment.value.trim()
       })
     }).then(function(r) {
-      if (r.status === 401) { location.href = "/login.html?v=14"; throw new Error("401"); }
+      if (r.status === 401) { location.href = "/login.html?v=18"; throw new Error("401"); }
       if (!r.ok) throw new Error("rate failed");
       return r.json();
     }).then(function() {
@@ -4378,7 +4635,7 @@ function showModal(msg, opts = {}) {
         });
       }
       if (r.status === 401) {
-        location.href = "/login.html?v=14";
+        location.href = "/login.html?v=18";
         return;
       }
       if (r.status === 422) {
@@ -4410,7 +4667,7 @@ function showModal(msg, opts = {}) {
           headers: { Authorization: "Bearer " + token }
         });
         if (!r0.ok) {
-          if (r0.status === 401) { location.href = "/login.html?v=14"; return; }
+          if (r0.status === 401) { location.href = "/login.html?v=18"; return; }
           csErr("连接客服失败，请稍后重试");
           return;
         }
@@ -4490,8 +4747,8 @@ function showModal(msg, opts = {}) {
     if (!fab) return;
     fab.onclick = function() {
       // 手机端同一页打开（返回键就能回分析台）；电脑端开新标签，边看分析边回消息
-      if (window.matchMedia("(max-width:720px)").matches) location.href = "/cs-admin.html?v=20261206c";
-      else window.open("/cs-admin.html?v=20261206c", "_blank");
+      if (window.matchMedia("(max-width:720px)").matches) location.href = "/cs-admin.html?v=20261207b";
+      else window.open("/cs-admin.html?v=20261207b", "_blank");
     };
     try {
       const r = await fetch("/api/auth/me", {

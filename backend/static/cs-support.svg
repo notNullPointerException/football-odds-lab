@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 56 56" width="56" height="56">
+  <!-- 人像戴耳机：glyph from Coolicons (MIT License, © Kryston Schwarze), 白底蓝渐变适配 -->
+  <defs>
+    <linearGradient id="cs-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#63b7ff"/><stop offset=".52" stop-color="#3389ff"/><stop offset="1" stop-color="#1a5ce0"/>
+    </linearGradient>
+    <radialGradient id="cs-gloss" cx=".28" cy=".16" r=".92">
+      <stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset=".62" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="cs-clip"><circle cx="28" cy="28" r="28"/></clipPath>
+  </defs>
+  <circle cx="28" cy="28" r="28" fill="url(#cs-bg)"/>
+  <circle cx="28" cy="28" r="28" fill="url(#cs-gloss)"/>
+  <circle cx="28" cy="28" r="27.2" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="1"/>
+  <g clip-path="url(#cs-clip)">
+    <g transform="scale(2.3333)" fill="#fff">
+      <path d="M19.939 9H20a2 2 0 0 1 2 2v2c0 .787-.459 1.5-1.177 1.823A2 2 0 0 1 19 16h-1a1 1 0 0 1 0-2h.267A2 2 0 0 1 18 13v-3a6 6 0 1 0-12 0v3a2 2 0 1 1-4 0v-2a2 2 0 0 1 2-2h.061a8.002 8.002 0 0 1 15.878 0"/>
+      <path d="M7.393 8.053a5.001 5.001 0 1 1 9.213 3.896a5.001 5.001 0 0 1-9.213-3.896"/>
+      <path d="M20 22H4a1 1 0 0 1-1-1c0-.829.336-1.577.865-2.203c.552-.651 1.272-1.14 2.031-1.52C7.741 16.355 9.953 16 12 16s4.259.355 6.104 1.277c.759.38 1.479.869 2.031 1.52c.529.626.865 1.374.865 2.203a1 1 0 0 1-1 1"/>
+    </g>
+  </g>
+</svg>

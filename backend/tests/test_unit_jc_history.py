@@ -85,6 +85,78 @@ class WhereTest(unittest.TestCase):
         self.assertEqual(params["league"], "英超")
         self.assertEqual(params["q"], "%阿森纳%")
 
+    def test_model_ids_filter(self):
+        where, params = h._where(None, None, None, None,
+                                 model_ids=frozenset({5, 2, 5}))
+        self.assertIn("match_id IN (2,5)", where)
+        self.assertEqual(params, {})
+        # 空集合 = 没有任何一场有真实模型，必须变成恒假，而不是漏掉条件
+        where, _ = h._where(None, None, None, None, model_ids=frozenset())
+        self.assertIn("1 = 0", where)
+
+
+class MarketTest(unittest.TestCase):
+    def test_devig_sums_to_one_and_payback(self):
+        p, payback = h.devig(1.33, 4.75, 5.70)
+        self.assertAlmostEqual(sum(p), 1.0, places=9)
+        self.assertAlmostEqual(payback, 1.0 / (1 / 1.33 + 1 / 4.75 + 1 / 5.70), places=9)
+        self.assertEqual(h.devig(None, 3.2, 4.0), (None, None))
+        self.assertEqual(h.devig(1.0, 0, 2.0), (None, None))
+
+    def test_market_fav_and_hit(self):
+        m = h.market_block(1.33, 4.75, 5.70, "3")
+        self.assertEqual(m["fav"], "h")
+        self.assertTrue(m["hit"])
+        self.assertAlmostEqual(sum(m["prob"].values()), 1.0, places=6)
+        self.assertFalse(h.market_block(1.33, 4.75, 5.70, "0")["hit"])
+        # 没赛果 = 待定，不是「没中」
+        self.assertIsNone(h.market_block(1.33, 4.75, 5.70, None)["hit"])
+
+    def test_tie_prefers_home(self):
+        # 与 pick_service 的 CASE 顺序一致：同赔时主胜优先
+        self.assertEqual(h.market_block(2.0, 2.0, 2.0, "1")["fav"], "h")
+
+
+class PageModelsErrorTest(unittest.TestCase):
+    class BadDB:
+        def execute(self, *a, **k):
+            raise RuntimeError("db down")
+
+    def test_query_failure_is_not_empty_result(self):
+        models, err = h._page_models(self.BadDB(), [1], {1: "3"})
+        self.assertEqual(models, {})
+        self.assertTrue(err)   # 失败必须能和「没有模型记录」区分开
+
+    def test_no_ids_is_not_error(self):
+        self.assertEqual(h._page_models(object(), [], {}), ({}, False))
+
+
+class ModelBlockTest(unittest.TestCase):
+    def test_prob_pick_and_correctness(self):
+        row = {
+            "win_home": 0.2, "win_draw": 0.2, "win_away": 0.6,
+            "top3_scores": '[{"score": "0-1", "prob": 0.1}]',
+            "lambda_home": 1.2, "lambda_away": 1.1, "over25_prob": 0.5,
+            "llm_win": "客胜", "win_correct": 1,
+            "handicap_correct": 0, "over25_correct": 1, "score_in_top3": 1,
+        }
+        m = h._model_block(row, "0")
+        self.assertEqual(m["prob_pick"], "away")
+        self.assertTrue(m["prob_correct"])
+        self.assertEqual(m["top3"][0]["score"], "0-1")
+        self.assertEqual(m["llm"]["win_correct"], 1)
+        self.assertEqual(m["llm"]["top3_correct"], 1)
+        self.assertNotIn("brief", m["llm"])   # 公开历史接口不带 LLM 长文
+
+        wrong = h._model_block(row, "3")
+        self.assertFalse(wrong["prob_correct"])
+
+    def test_bad_top3_and_no_result(self):
+        m = h._model_block({"win_home": 0.6, "win_draw": 0.2, "win_away": 0.2,
+                            "top3_scores": "not-json"}, None)
+        self.assertEqual(m["top3"], [])
+        self.assertIsNone(m["prob_correct"])
+
 
 class EnsureOnceTest(unittest.TestCase):
     def test_ddl_runs_once_per_process(self):

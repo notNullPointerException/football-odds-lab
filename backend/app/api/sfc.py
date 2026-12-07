@@ -442,9 +442,11 @@ async def sfc_matches(request: Request, refresh: bool = False):
             logger.error(f"多场预测接口拉取失败: {type(e).__name__}: {e}")
             # 拉不到时退回上一次结果，避免页面直接空白
             if _cache["payload"] is None:
-                raise HTTPException(status_code=502, detail=f"多场预测接口拉取失败：{e}")
+                raise HTTPException(
+                    status_code=502,
+                    detail="多场预测数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
             payload = _cache["payload"]
-            flags = {"cached": True, "stale": True, "error": f"{type(e).__name__}: {e}"}
+            flags = {"cached": True, "stale": True, "error": "多场预测数据暂时不可用"}
         else:
             _cache.update(at=now, payload=payload)
             flags = {"cached": False}
@@ -467,12 +469,16 @@ async def sfc_archive_now(_admin=Depends(require_admin)):
         payload = await asyncio.to_thread(_build_payload)
     except Exception as e:
         logger.error(f"多场预测存档拉取失败: {type(e).__name__}: {e}")
-        raise HTTPException(status_code=502, detail=f"多场预测接口拉取失败：{e}")
+        raise HTTPException(
+            status_code=502,
+            detail="多场预测数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
 
     _cache.update(at=time.time(), payload=payload)
     r = await asyncio.to_thread(_archive_best_effort, payload, True)
     if r is None:
-        raise HTTPException(status_code=502, detail="存档失败，详见后端日志")
+        raise HTTPException(
+            status_code=502,
+            detail="存档暂时失败，请稍后重试；如持续失败，请联系客服处理")
     return {**r, "lottery_name": payload.get("lottery_name"),
             "sale_end": payload.get("sale_end")}
 

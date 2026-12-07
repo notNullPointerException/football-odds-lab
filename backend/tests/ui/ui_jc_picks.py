@@ -104,8 +104,10 @@ def desktop():
         navs = pg.js("[...document.querySelectorAll('nav button[data-tab]')].map(b=>b.textContent.trim())")
         check("菜单显示竞彩/胜负14场", "竞彩" in navs and "胜负14场" in navs and "体彩" not in "".join(navs), navs)
         check("客服按钮是耳机客服图标",
-              pg.js("!!document.querySelector('#cs-btn') && document.querySelectorAll('#cs-btn svg path, #cs-btn svg circle, #cs-btn svg rect').length >= 8"),
-              pg.js("document.querySelectorAll('#cs-btn svg *').length"))
+              pg.js("(() => {const i=document.querySelector('#cs-btn img');"
+                    "return !!i && i.getAttribute('src').indexOf('cs-support.svg')>=0"
+                    " && i.complete && i.naturalWidth>0;})()"),
+              pg.js("document.querySelector('#cs-btn img')?.getAttribute('src')"))
         check("精选卡出现", bool(pg.wait("!!document.querySelector('#jc-picks .picks')", 15)))
         n = pg.js("document.querySelectorAll('#jc-picks .pick').length")
         check("精选卡片数量 = 接口返回", n == pg.js("(jc.payload.picks||[]).length"), n)

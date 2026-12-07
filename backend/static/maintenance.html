@@ -3,26 +3,29 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5, user-scalable=yes">
-  <title>维护升级中</title>
+  <title>系统维护中 · AI Football</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
       background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
       min-height: 100vh;
       display: flex;
       align-items: center;
       justify-content: center;
       color: #e0e0e0;
+      padding: 20px;
     }
     .container { text-align: center; padding: 40px 20px; max-width: 480px; }
-    .emoji { font-size: 80px; margin-bottom: 24px; animation: bounce 2s infinite; }
+    .emoji { font-size: 72px; margin-bottom: 20px; animation: bounce 2s infinite; }
     @keyframes bounce {
       0%, 100% { transform: translateY(0); }
       50% { transform: translateY(-10px); }
     }
-    h1 { font-size: 28px; font-weight: 600; margin-bottom: 16px; color: #fff; }
-    p { font-size: 16px; line-height: 1.6; color: #a0a0a0; margin-bottom: 12px; }
+    h1 { font-size: 26px; font-weight: 600; margin-bottom: 16px; color: #fff; }
+    p { font-size: 15px; line-height: 1.7; color: #a0a0a0; margin-bottom: 12px; }
+    a { color: #7fb3ff; text-decoration: none; }
+    a:hover { text-decoration: underline; }
     .status {
       display: inline-block;
       background: rgba(255, 193, 7, 0.15);
@@ -30,19 +33,50 @@
       padding: 6px 16px;
       border-radius: 20px;
       font-size: 14px;
-      margin-top: 20px;
+      margin-top: 18px;
     }
-    .footer { margin-top: 40px; font-size: 13px; color: #666; }
+    .btn {
+      display: inline-block;
+      margin-top: 22px;
+      padding: 10px 26px;
+      border: 1px solid rgba(127, 179, 255, 0.5);
+      border-radius: 8px;
+      background: rgba(127, 179, 255, 0.12);
+      color: #dbe9ff;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .btn:hover { background: rgba(127, 179, 255, 0.22); }
+    .footer { margin-top: 36px; font-size: 12px; line-height: 1.8; color: #666; }
   </style>
 </head>
 <body>
   <div class="container">
-    <div class="emoji">😢</div>
-    <h1>系统维护升级中</h1>
-    <p>服务暂时不可用，可能正在维护或遇到异常。</p>
-    <p>请稍后再试，感谢您的耐心等待。</p>
-    <div class="status">维护中 · 预计很快恢复</div>
-    <div class="footer">AI Football · 预测台</div>
+    <div class="emoji">🛠️</div>
+    <h1>系统暂时无法访问</h1>
+    <p>我们正在紧急处理，恢复后页面会自动刷新。</p>
+    <p>如果长时间没有恢复，请联系客服：<a href="mailto:contact@zq168ai.com">contact@zq168ai.com</a></p>
+    <div class="status" id="status">30 秒后自动重新连接…</div>
+    <div><button class="btn" id="retry" type="button">立即刷新</button></div>
+    <div class="footer">AI Football · 感谢您的耐心等待</div>
   </div>
+  <script>
+    (function () {
+      var left = 30;
+      var statusEl = document.getElementById("status");
+      document.getElementById("retry").addEventListener("click", function () {
+        location.reload();
+      });
+      setInterval(function () {
+        left -= 1;
+        if (left <= 0) {
+          statusEl.textContent = "正在重新连接…";
+          location.reload();
+          return;
+        }
+        statusEl.textContent = left + " 秒后自动重新连接…";
+      }, 1000);
+    })();
+  </script>
 </body>
 </html>

@@ -253,17 +253,32 @@ def _valid_date(name: str, v: str | None) -> str | None:
 async def jc_history(page: int = 1, page_size: int = 20,
                      start: str | None = None, end: str | None = None,
                      league: str | None = None, q: str | None = None,
-                     settled: bool = False):
+                     settled: bool = False, model_only: bool = False):
     """竞彩（体彩）历史比赛结果 —— 本地库分页查询 + 当前筛选范围汇总。
 
     数据由 tools/jc_history_sync.py 从上游一次性落库（2014-12 至今），
     这里只读本地表，单页走 idx_jc_hist_date，不碰上游。
+
+    每行 market = 真实收盘赔率去水后的市场概率（不是模型）；model = 库里
+    真实存在的预测记录，没有就是 null。model_only=1 只筛这些真实记录，
+    不补数、不按赛果反推。
     """
     start, end = _valid_date("start", start), _valid_date("end", end)
-    return await asyncio.to_thread(
-        jc_history_service.list_matches, page, page_size,
-        start.strip() if start else None, end.strip() if end else None,
-        league.strip() if league else None, q.strip() if q else None, settled)
+
+    def _load():
+        payload = jc_history_service.list_matches(
+            page, page_size,
+            start.strip() if start else None, end.strip() if end else None,
+            league.strip() if league else None, q.strip() if q else None,
+            settled, model_only)
+        # 真实高命中分档统计（与竞彩页「高命中精选」同一份，10 分钟缓存）
+        try:
+            payload["pick_stats"] = pick_service.public_stats()
+        except Exception:
+            payload["pick_stats"] = None
+        return payload
+
+    return await asyncio.to_thread(_load)
 
 
 @router.get("/jc/history/meta")
@@ -291,8 +306,10 @@ async def jc_matches(request: Request, refresh: bool = False):
         # 拉不到时退回上一次结果，避免页面直接空白
         if _cache["payload"] is not None:
             return {**_cache["payload"], "cached": True, "stale": True,
-                    "error": f"{type(e).__name__}: {e}"}
-        raise HTTPException(status_code=502, detail=f"赛事接口拉取失败：{e}")
+                    "error": "赛事数据暂时不可用"}
+        raise HTTPException(
+            status_code=502,
+            detail="赛事数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
 
     _cache.update(at=now, payload=payload)
     return {**payload, "cached": False}

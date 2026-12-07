@@ -18,14 +18,28 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import threading
+import time
 from datetime import date, datetime
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 # 比分形如 "2:1"；体彩对取消/延期场次会给空或非数字，一律当 NULL，不猜。
 _SCORE_RE = re.compile(r"^\s*(\d+)\s*:\s*(\d+)\s*$")
+
+_SIDE_KEYS = ("h", "d", "a")
+_SIDE_LABELS = {"h": "主胜", "d": "平局", "a": "客胜"}
+_RESULT_OF_SIDE = {"h": "3", "d": "1", "a": "0"}
+_SIDE_OF_RESULT = {v: k for k, v in _RESULT_OF_SIDE.items()}
+
+# 真实模型记录的覆盖范围（10 分钟缓存）。只用来展示「哪些场次真的跑过模型」，
+# 匹配不上就是没有，不补数、不按赛果反推。
+_MODEL_TTL = 600.0
+_model_cache = {"at": 0.0, "ids": frozenset(), "first_date": None, "last_date": None,
+                "error": False}
+_model_lock = threading.Lock()
 
 # 读接口每请求都跑一遍 CREATE TABLE IF NOT EXISTS 是浪费（DDL 要拿元数据锁）。
 # 进程内只建一次；表不存在时第一次请求顺手建，之后全跳过。
@@ -100,6 +114,248 @@ def _line(v):
         return float(s)
     except ValueError:
         return None
+
+
+def devig(h, d, a):
+    """竞彩收盘赔率 -> 去水概率 + 返还率。
+
+    与 app/api/jc.py 的 _devig 同一公式（赔率倒数等比归一化）。这是【市场】
+    概率，不是模型概率；展示时必须分开标。
+    """
+    try:
+        inv = [1.0 / float(x) for x in (h, d, a)]
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None, None
+    s = sum(inv)
+    if not s:
+        return None, None
+    return [x / s for x in inv], 1.0 / s
+
+
+def market_block(h, d, a, result):
+    """一条历史比赛的竞彩市场解读：收盘赔率、去水概率、热门方向、是否命中。
+
+    result 来自真实赛果（3/1/0）；没有赛果时 hit=None，不当作没中。
+    """
+    p, payback = devig(h, d, a)
+    if not p:
+        return None
+    odds = {"h": round(float(h), 3), "d": round(float(d), 3), "a": round(float(a), 3)}
+    # 与 pick_service 的 CASE 顺序一致：主胜优先，其次平、客。
+    fav = min(_SIDE_KEYS, key=lambda k: odds[k])
+    hit = None
+    if result in _SIDE_OF_RESULT:
+        hit = result == _RESULT_OF_SIDE[fav]
+    return {
+        "odds": odds,
+        "prob": {"h": round(p[0], 4), "d": round(p[1], 4), "a": round(p[2], 4)},
+        "payback": round(payback, 4),
+        "fav": fav,
+        "fav_label": _SIDE_LABELS[fav],
+        "fav_odds": odds[fav],
+        "hit": hit,
+    }
+
+
+def _model_block(d: dict, result) -> dict:
+    """把 predictions 的一行压成历史卡片要用的模型摘要。
+
+    只带概率/λ/最可能比分/LLM 方向这些「预测结论」，不返回 llm_deep_report、
+    伤停/首发原文 —— /api/jc/history 是公开只读接口，完整分析在登录后的
+    「全部」历史里看。
+    """
+    probs = {"home": d.get("win_home"), "draw": d.get("win_draw"),
+             "away": d.get("win_away")}
+    prob_pick = None
+    prob_correct = None
+    if all(v is not None for v in probs.values()):
+        prob_pick = max(probs, key=probs.get)
+        side = _SIDE_OF_RESULT.get(result)
+        if side:
+            prob_correct = prob_pick == {"h": "home", "d": "draw", "a": "away"}[side]
+
+    top3 = d.get("top3_scores")
+    if isinstance(top3, str):
+        try:
+            top3 = json.loads(top3)
+        except Exception:
+            top3 = []
+    over = d.get("over25_prob")
+    lam_h, lam_a = d.get("lambda_home"), d.get("lambda_away")
+    return {
+        "fixture_id": d.get("fixture_id"),
+        "model_group": d.get("model_group"),
+        "prob": probs,
+        "prob_pick": prob_pick,
+        "prob_correct": prob_correct,
+        "over25": {"over": over, "under": 1 - over} if over is not None else None,
+        "lambda": {"home": lam_h, "away": lam_a} if lam_h is not None else None,
+        "top3": top3 if isinstance(top3, list) else [],
+        "handicap": d.get("handicap"),
+        # 🔴 win_correct / handicap_correct / score_in_top3 都是 LLM 头的对错，
+        #    不是上面 XGB 概率头的。字段名照实标注，别混。
+        "llm": {
+            "win": d.get("llm_win"),
+            "win_pct": d.get("llm_win_pct"),
+            "score": d.get("llm_score"),
+            "win_correct": d.get("win_correct"),
+            "handicap": d.get("llm_handicap"),
+            "handicap_num": d.get("llm_handicap_num"),
+            "handicap_team": d.get("llm_handicap_team"),
+            "handicap_pct": d.get("llm_handicap_pct"),
+            "handicap_correct": d.get("handicap_correct"),
+            "over_under": d.get("llm_over_under"),
+            "ou_line": d.get("llm_ou_line"),
+            "ou_type": d.get("llm_ou_type"),
+            "ou_pct": d.get("llm_ou_pct"),
+            "over25_correct": d.get("over25_correct"),
+            "top3_correct": d.get("score_in_top3"),
+        },
+        "status_short": d.get("status_short"),
+        "category": d.get("category"),
+    }
+
+
+def _query_model_rows(db):
+    """真实 predictions 行能对上哪些历史场次。
+
+    两条路，宁缺毋滥：
+      ① jc_meta.match_num + fixtures.date 同日（竞彩场次，最强键）
+      ② teams.name_zh 把中文队名映射回 fixtures 的 home_id/away_id + 同日
+    两边都只认库里真实存在的 predictions 行；匹配不是猜测，不做模糊兜底。
+    """
+    return db.execute(text("""
+        SELECT DISTINCT j.match_id AS match_id, j.match_date AS match_date
+        FROM jc_history_matches j
+        JOIN teams th ON th.name_zh = j.home
+        JOIN teams ta ON ta.name_zh = j.away
+        JOIN fixtures f ON f.home_id = th.id AND f.away_id = ta.id
+                       AND DATE(f.date) = j.match_date
+        JOIN predictions p ON p.fixture_id = f.id
+        UNION
+        SELECT DISTINCT j.match_id, j.match_date
+        FROM predictions p
+        JOIN fixtures f ON f.id = p.fixture_id
+        JOIN jc_history_matches j
+          ON j.match_date = DATE(f.date)
+         AND JSON_VALID(p.jc_meta)
+         AND j.match_num = JSON_UNQUOTE(JSON_EXTRACT(p.jc_meta, '$.match_num'))
+    """)).fetchall()
+
+
+def model_coverage(db, force: bool = False) -> dict:
+    """模型记录覆盖范围（默认 10 分钟缓存）。DB 缺表时返回空覆盖，不挡历史页。"""
+    now = time.time()
+    if not force and now - _model_cache["at"] < _MODEL_TTL:
+        return _model_cache
+    with _model_lock:
+        if not force and time.time() - _model_cache["at"] < _MODEL_TTL:
+            return _model_cache
+        error = False
+        try:
+            rows = _query_model_rows(db)
+        except Exception:
+            # 查询失败 ≠ 没有模型记录。保留 error 标记，前端据此说「读取失败」，
+            # 不能把失败展示成「未跑模型」。
+            rows, error = [], True
+        ids = frozenset(int(r[0]) for r in rows)
+        dates = [r[1] for r in rows if r[1] is not None]
+        _model_cache.update(
+            at=time.time(),
+            ids=ids,
+            first_date=min(dates).isoformat() if dates else None,
+            last_date=max(dates).isoformat() if dates else None,
+            error=error,
+        )
+        return _model_cache
+
+
+def _page_models(db, match_ids, results: dict | None = None) -> tuple[dict, bool]:
+    """给当前页的历史场次取真实模型记录。返回 ({match_id: model_block}, error)。
+
+    match_num 命中优先于队名命中；同一场若两路指向不同 fixture（理论上不该发生），
+    只取优先路，不合并、不平均。查询失败时 error=True，调用方必须区分
+    「没有记录」和「读取失败」。
+    """
+    if not match_ids:
+        return {}, False
+    results = results or {}
+    try:
+        cand = db.execute(
+            text("""
+                SELECT m.match_id, p.fixture_id, 0 AS prio
+                FROM jc_history_matches m
+                JOIN predictions p
+                  ON JSON_VALID(p.jc_meta)
+                 AND JSON_UNQUOTE(JSON_EXTRACT(p.jc_meta, '$.match_num')) = m.match_num
+                JOIN fixtures f ON f.id = p.fixture_id AND DATE(f.date) = m.match_date
+                WHERE m.match_id IN :ids
+                UNION ALL
+                SELECT m.match_id, p.fixture_id, 1 AS prio
+                FROM jc_history_matches m
+                JOIN teams th ON th.name_zh = m.home
+                JOIN teams ta ON ta.name_zh = m.away
+                JOIN fixtures f ON f.home_id = th.id AND f.away_id = ta.id
+                               AND DATE(f.date) = m.match_date
+                JOIN predictions p ON p.fixture_id = f.id
+                WHERE m.match_id IN :ids
+            """).bindparams(bindparam("ids", expanding=True)),
+            {"ids": list(match_ids)},
+        ).mappings().all()
+    except Exception:
+        return {}, True
+
+    best = {}
+    for r in cand:
+        mid = int(r["match_id"])
+        cur = best.get(mid)
+        if (cur is None or int(r["prio"]) < cur["prio"]
+                or (int(r["prio"]) == cur["prio"] and int(r["fixture_id"]) < cur["fixture_id"])):
+            best[mid] = {"fixture_id": int(r["fixture_id"]), "prio": int(r["prio"])}
+    if not best:
+        return {}, False
+
+    fids = sorted({v["fixture_id"] for v in best.values()})
+    try:
+        rows = db.execute(
+            text("""
+                SELECT p.fixture_id, p.model_group,
+                       p.win_home, p.win_draw, p.win_away, p.over25_prob,
+                       p.top3_scores, p.lambda_home, p.lambda_away, p.handicap,
+                       p.llm_win, p.llm_win_pct, p.llm_score,
+                       p.llm_handicap, p.llm_handicap_num, p.llm_handicap_team,
+                       p.llm_handicap_pct, p.llm_over_under, p.llm_ou_line,
+                       p.llm_ou_type, p.llm_ou_pct,
+                       p.win_correct, p.over25_correct, p.handicap_correct,
+                       p.score_in_top3,
+                       f.status_short, f.category
+                FROM predictions p
+                LEFT JOIN fixtures f ON f.id = p.fixture_id
+                WHERE p.fixture_id IN :fids
+            """).bindparams(bindparam("fids", expanding=True)),
+            {"fids": fids},
+        ).mappings().all()
+    except Exception:
+        return {}, True
+
+    fixture_to_match = {v["fixture_id"]: mid for mid, v in best.items()}
+    details = {}
+    for r in rows:
+        d = dict(r)
+        fid = int(d["fixture_id"])
+        mid = fixture_to_match.get(fid)
+        if mid is not None:
+            details[mid] = _model_block(d, results.get(mid))
+
+    out = {}
+    for mid, v in best.items():
+        if mid not in details:
+            continue
+        out[mid] = {
+            **details[mid],
+            "match_source": "match_num" if v["prio"] == 0 else "team_name",
+        }
+    return out, False
 
 
 def result_of(score) -> str | None:
@@ -208,7 +464,7 @@ def upsert_rows(db, rows: list, batch: int = 1000) -> int:
     return n
 
 
-def _where(start, end, league, q, settled=False) -> tuple[str, dict]:
+def _where(start, end, league, q, settled=False, model_ids=None) -> tuple[str, dict]:
     cond, params = [], {}
     if start:
         cond.append("match_date >= :start")
@@ -224,27 +480,41 @@ def _where(start, end, league, q, settled=False) -> tuple[str, dict]:
         params["q"] = f"%{q}%"
     if settled:
         cond.append("result IS NOT NULL")
+    if model_ids is not None:
+        # model_ids 全部来自本地库的整数主键，不是用户输入；空集合表示没有一场有模型。
+        ids = sorted(int(x) for x in model_ids)
+        if ids:
+            cond.append("match_id IN (" + ",".join(str(x) for x in ids) + ")")
+        else:
+            cond.append("1 = 0")
     return (" WHERE " + " AND ".join(cond)) if cond else "", params
 
 
 def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                  end: str | None = None, league: str | None = None,
-                 q: str | None = None, settled: bool = False) -> dict:
+                 q: str | None = None, settled: bool = False,
+                 model_only: bool = False) -> dict:
     """分页读历史比赛，附当前筛选条件下的汇总统计。
 
     两个查询都走 idx_jc_hist_date / idx_jc_hist_league_date：
     COUNT(*) 与统计只在筛选范围内聚合；列表 `ORDER BY match_date DESC, match_id DESC`
     与索引方向一致，翻到很后面的页也只是一次索引范围扫描 + LIMIT。
+
+    每行额外带：
+      · market = 真实收盘赔率去水后的【市场】概率/热门/命中（不是模型）
+      · model  = 库里真实存在的 predictions 记录，匹配不上为 null（不补数）
     """
     from app.db.session import SessionLocal
 
     page = max(1, int(page or 1))
     page_size = min(100, max(1, int(page_size or 20)))
-    where, params = _where(start, end, league, q, settled)
 
     db = SessionLocal()
     try:
         ensure_once(db)
+        coverage = model_coverage(db)
+        where, params = _where(start, end, league, q, settled,
+                               coverage["ids"] if model_only else None)
         total = db.execute(
             text(f"SELECT COUNT(*) FROM jc_history_matches{where}"), params).scalar() or 0
 
@@ -254,6 +524,17 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                    SUM(result = '3') AS home_win,
                    SUM(result = '1') AS draw,
                    SUM(result = '0') AS away_win,
+                   SUM(CASE
+                         WHEN LEAST(odds_home, odds_draw, odds_away) = odds_home
+                              AND result = '3' THEN 1
+                         WHEN LEAST(odds_home, odds_draw, odds_away) = odds_draw
+                              AND result = '1' THEN 1
+                         WHEN LEAST(odds_home, odds_draw, odds_away) = odds_away
+                              AND result = '0' THEN 1
+                         ELSE 0 END) AS market_fav_hits,
+                   SUM(CASE WHEN odds_home IS NOT NULL AND odds_draw IS NOT NULL
+                                 AND odds_away IS NOT NULL
+                            THEN 1 ELSE 0 END) AS market_fav_n,
                    AVG(CASE WHEN score REGEXP '^[0-9]+:[0-9]+$' THEN
                        CAST(SUBSTRING_INDEX(score, ':', 1) AS UNSIGNED)
                        + CAST(SUBSTRING_INDEX(score, ':', -1) AS UNSIGNED)
@@ -280,6 +561,8 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
         settled = int(agg.get("settled") or 0)
         home_win, draw, away_win = (int(agg.get(k) or 0) for k in
                                     ("home_win", "draw", "away_win"))
+        fav_n = int(agg.get("market_fav_n") or 0)
+        fav_hits = int(agg.get("market_fav_hits") or 0)
         summary = {
             "matches": total,
             "settled": settled,
@@ -291,7 +574,14 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
             "away_pct": round(away_win / settled, 4) if settled else None,
             "avg_goals": round(float(agg["avg_goals"]), 3) if agg.get("avg_goals") is not None else None,
             "over25_pct": round(float(agg["over25"]), 4) if agg.get("over25") is not None else None,
+            # 市场热门（收盘最低赔率那一路）按真实赛果统计的命中率。
+            "market_fav_n": fav_n,
+            "market_fav_hits": fav_hits,
+            "market_fav_pct": round(fav_hits / fav_n, 4) if fav_n else None,
         }
+
+        results = {int(r["match_id"]): r["result"] for r in rows}
+        models, model_error = _page_models(db, list(results.keys()), results)
 
         data = []
         for r in rows:
@@ -309,9 +599,19 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                 "score": r["score"],
                 "half_score": r["half_score"],
                 "result": r["result"],
+                "market": market_block(r["odds_home"], r["odds_draw"], r["odds_away"],
+                                       r["result"]),
+                "model": models.get(int(r["match_id"])),
             })
         return {"page": page, "page_size": page_size, "total": total,
-                "summary": summary, "data": data}
+                "summary": summary, "data": data,
+                "model_coverage": {
+                    "total": len(coverage["ids"]),
+                    "first_date": coverage["first_date"],
+                    "last_date": coverage["last_date"],
+                    "page_matched": len(models),
+                    "error": bool(coverage.get("error") or model_error),
+                }}
     finally:
         db.close()
 

@@ -35,6 +35,22 @@ body {
 .info-row:last-child { border-bottom: none; }
 .info-row .label { color: #8b93a5; }
 .info-row .value { font-weight: 500; }
+input[type="email"], input[type="password"], input[type="text"] {
+  width: 100%;
+  padding: 12px;
+  margin-top: 8px;
+  background: #1e222b;
+  border: 1px solid #2a2e38;
+  border-radius: 8px;
+  color: #e6e9ef;
+  font-size: 14px;
+  outline: none;
+}
+input[type="email"]:focus, input[type="password"]:focus, input[type="text"]:focus {
+  border-color: #4a9eff;
+}
+.msg { font-size: 13px; text-align: center; margin-top: 10px; min-height: 18px; color: #f87171; line-height: 1.6; }
+.msg.ok { color: #4ade80; }
 select, button {
   width: 100%;
   padding: 12px;
@@ -55,6 +71,10 @@ select {
   cursor: pointer;
 }
 .btn:hover { background: #3a8eef; }
+.btn:disabled { opacity: .6; cursor: not-allowed; }
+.code-row { display: flex; gap: 8px; align-items: stretch; }
+.code-row input { flex: 1; min-width: 0; }
+.code-row .btn { width: auto; flex: none; white-space: nowrap; padding: 12px 14px; margin-top: 8px; font-size: 13px; }
 .ticker {
   height: 48px;
   overflow: hidden;
@@ -99,7 +119,7 @@ select {
   .container { margin: 24px auto; padding: 0 14px; }
   .card { padding: 18px; }
   /* iOS 聚焦 <16px 的控件会自动放大页面；按手机规格提到 16px */
-  select, button { font-size: 16px; }
+  select, button, input[type="email"], input[type="password"], input[type="text"] { font-size: 16px; }
 }
 </style>
 </head>
@@ -119,8 +139,31 @@ select {
     <a href="/" style="position:absolute;top:12px;right:16px;font-size:20px;color:#8b93a5;text-decoration:none;">✕</a>
     <h2>账户信息</h2>
     <div class="info-row"><span class="label">用户</span><span class="value" id="uc-username">-</span></div>
+    <div class="info-row"><span class="label">邮箱</span><span class="value" id="uc-email">-</span></div>
     <div class="info-row"><span class="label">到期</span><span class="value" id="uc-expires">-</span></div>
   </div>
+
+  <div class="card" id="email-card">
+    <h2>找回邮箱</h2>
+    <p style="color:#8b93a5;font-size:13px;line-height:1.7;margin-bottom:4px;">
+      绑定后可用邮箱验证码重置密码。更换邮箱需要验证当前密码，并向新邮箱发送验证码。
+    </p>
+    <input id="bind-email" type="email" placeholder="新邮箱" maxlength="254"
+           autocomplete="email" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <input id="bind-pass" type="password" placeholder="当前密码" maxlength="12"
+           autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <div class="code-row">
+      <input id="bind-code" type="text" placeholder="邮箱验证码（6位）" maxlength="6"
+             inputmode="numeric" autocomplete="one-time-code" autocapitalize="none"
+             autocorrect="off" spellcheck="false">
+      <button class="btn" id="btn-send-bind-code" type="button">发送验证码</button>
+    </div>
+    <button class="btn" id="btn-bind-email">保存邮箱</button>
+    <p class="msg" id="bind-msg"></p>
+  </div>
+  <p id="admin-email-tip" style="display:none;color:#f87171;font-size:12px;line-height:1.6;margin:10px 4px;">
+    管理员账号不支持在个人中心修改邮箱。
+  </p>
 
   <div class="card" id="recharge-card" style="display:none;">
     <h2>开通分析服务</h2>
@@ -153,12 +196,27 @@ const $ = s => document.querySelector(s);
 
 async function loadUser() {
   const token = localStorage.getItem("token");
-  if (!token) { location.href = "/login.html?v=14"; return; }
+  if (!token) { location.href = "/login.html?v=18"; return; }
   try {
     const r = await fetch("/api/auth/me", { headers: { Authorization: "Bearer " + token } });
-    if (!r.ok) { location.href = "/login.html?v=14"; return; }
+    if (!r.ok) { location.href = "/login.html?v=18"; return; }
     const me = await r.json();
     $("#uc-username").textContent = me.username || "-";
+    const emailEl = $("#uc-email");
+    if (emailEl) {
+      emailEl.textContent = me.has_email ? me.email_masked : "未绑定";
+      emailEl.style.color = me.has_email ? "#4ade80" : "#8b93a5";
+    }
+    // 管理员（含内置 admin 与二级管理员）不允许在个人中心改邮箱
+    const emailCard = document.getElementById("email-card");
+    const adminTip = document.getElementById("admin-email-tip");
+    if (me.role === "admin") {
+      if (emailCard) emailCard.style.display = "none";
+      if (adminTip) adminTip.style.display = "block";
+    } else {
+      if (emailCard) emailCard.style.display = "block";
+      if (adminTip) adminTip.style.display = "none";
+    }
     const expEl = $("#uc-expires");
     if (me.role === "admin") {
       expEl.textContent = "无限制";
@@ -189,9 +247,159 @@ async function loadUser() {
       }
     }
   } catch(e) {
-    location.href = "/login.html?v=14";
+    // 后端真的挂了就跳维护页；只是 token/接口异常才回登录页
+    if (await redirectToMaintenanceIfDown()) return;
+    location.href = "/login.html?v=18";
   }
 }
+
+// ── 绑定/更换找回邮箱（当前密码 + 新邮箱验证码） ──
+const showBindMsg = (text, ok) => {
+  const msg = $("#bind-msg");
+  if (!msg) return;
+  msg.textContent = text || "";
+  msg.classList.toggle("ok", !!ok);
+};
+
+// 后端/网关整个挂掉时跳维护页；先用 /api/health 确认不是瞬时抖动。
+async function redirectToMaintenanceIfDown() {
+  try {
+    const r = await fetch("/api/health", { cache: "no-store" });
+    const ct = (r.headers.get("content-type") || "").toLowerCase();
+    if (r.ok && ct.includes("application/json")) {
+      const b = await r.json().catch(() => null);
+      if (b && b.status === "ok") return false;
+    }
+  } catch (e) {}
+  location.href = "/maintenance.html";
+  return true;
+}
+
+let bindCodeTimer = null;
+
+function stopBindCountdown() {
+  if (bindCodeTimer) {
+    clearInterval(bindCodeTimer);
+    bindCodeTimer = null;
+  }
+  const btn = $("#btn-send-bind-code");
+  if (btn) { btn.disabled = false; btn.textContent = "发送验证码"; }
+}
+
+function startBindCountdown(seconds) {
+  stopBindCountdown();
+  const btn = $("#btn-send-bind-code");
+  let left = seconds;
+  const tick = () => {
+    if (left <= 0) {
+      clearInterval(bindCodeTimer);
+      bindCodeTimer = null;
+      btn.textContent = "发送验证码";
+      btn.disabled = false;
+      return;
+    }
+    btn.textContent = "重新发送(" + left + "s)";
+    left--;
+  };
+  btn.disabled = true;
+  tick();
+  bindCodeTimer = setInterval(tick, 1000);
+}
+
+function bindEmailValues() {
+  return {
+    email: ($("#bind-email").value || "").trim().toLowerCase(),
+    pwd: $("#bind-pass").value || "",
+    code: ($("#bind-code").value || "").trim(),
+    token: localStorage.getItem("token")
+  };
+}
+
+function bindAuthExpired(r, d) {
+  return r.status === 401 && d.detail !== "当前密码错误";
+}
+
+$("#btn-send-bind-code").onclick = async () => {
+  const {email, pwd, token} = bindEmailValues();
+  if (!email) { showBindMsg("请填写新邮箱"); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { showBindMsg("邮箱格式不正确"); return; }
+  if (!pwd) { showBindMsg("请输入当前密码"); return; }
+  if (!token) { location.href = "/login.html?v=18"; return; }
+  const btn = $("#btn-send-bind-code");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = "发送中...";
+  try {
+    const r = await fetch("/api/auth/email/bind-code", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+      body: JSON.stringify({email, password: pwd})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      if (d.changed === false) {
+        showBindMsg("邮箱未变化，无需更换", true);
+        btn.disabled = false;
+        btn.textContent = "发送验证码";
+      } else {
+        showBindMsg(d.msg || "验证码已发送到新邮箱，请查收（含垃圾邮件箱）", true);
+        $("#bind-code").value = "";
+        startBindCountdown(60);
+      }
+    } else if (bindAuthExpired(r, d)) {
+      localStorage.removeItem("token");
+      location.href = "/login.html?v=18";
+    } else {
+      showBindMsg(d.detail || "发送失败，请稍后再试");
+      btn.disabled = false;
+      btn.textContent = "发送验证码";
+    }
+  } catch (e) {
+    showBindMsg("网络错误，请稍后重试");
+    redirectToMaintenanceIfDown();
+    btn.disabled = false;
+    btn.textContent = "发送验证码";
+  }
+};
+
+$("#btn-bind-email").onclick = async () => {
+  const {email, pwd, code, token} = bindEmailValues();
+  if (!email) { showBindMsg("请填写新邮箱"); return; }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { showBindMsg("邮箱格式不正确"); return; }
+  if (!pwd) { showBindMsg("请输入当前密码"); return; }
+  if (!/^\d{6}$/.test(code)) { showBindMsg("请输入邮箱验证码（6位），没有收到请点「发送验证码」"); return; }
+  if (!token) { location.href = "/login.html?v=18"; return; }
+  const btn = $("#btn-bind-email");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/auth/email/bind", {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+      body: JSON.stringify({email, password: pwd, code})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      $("#uc-email").textContent = d.email_masked || "已绑定";
+      $("#uc-email").style.color = "#4ade80";
+      $("#bind-pass").value = "";
+      $("#bind-email").value = "";
+      $("#bind-code").value = "";
+      stopBindCountdown();
+      showBindMsg(d.changed === false ? "邮箱未变化" : "邮箱已保存，可用它找回密码", true);
+    } else if (bindAuthExpired(r, d)) {
+      localStorage.removeItem("token");
+      location.href = "/login.html?v=18";
+    } else {
+      showBindMsg(d.detail || "保存失败，请稍后再试");
+    }
+  } catch (e) {
+    showBindMsg("网络错误，请稍后重试");
+    redirectToMaintenanceIfDown();
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 let tickerData = [];
 let tickerIndex = 0;
@@ -284,7 +492,7 @@ $("#pay-close").onclick = () => {
       });
       if (r.status === 401) {
         localStorage.removeItem("token");
-        location.href = "/login.html?v=14";
+        location.href = "/login.html?v=18";
       }
     } catch (e) {}
   }, 10 * 60 * 1000);
@@ -295,34 +503,12 @@ loadTicker();
 setInterval(loadTicker, 5 * 60 * 1000);
 </script>
 
-<div id="cs-btn" title="联系客服" style="position:fixed;right:20px;bottom:80px;width:52px;height:52px;background:#4a9eff;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 12px rgba(74,158,255,.4);z-index:9999;">
-  <svg viewBox="0 0 48 48" style="width:52px;height:52px;display:block;fill:none" aria-hidden="true">
-    <defs>
-      <linearGradient id="cs-avatar-bg" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" stop-color="#eaf3ff"/>
-        <stop offset="1" stop-color="#cfe2ff"/>
-      </linearGradient>
-    </defs>
-    <circle cx="24" cy="24" r="24" fill="url(#cs-avatar-bg)"/>
-    <path d="M24 6.8c-7.4 0-12.6 5.4-12.6 13.2 0 4.4.7 8.3 2 11.8L24 34l10.6-2.2c1.3-3.5 2-7.4 2-11.8 0-7.8-5.2-13.2-12.6-13.2z" fill="#4a2f27"/>
-    <path d="M21 29.6h6v6.4c0 1.6-1.3 2.9-3 2.9s-3-1.3-3-2.9z" fill="#f2c39e"/>
-    <ellipse cx="24" cy="22.4" rx="8.6" ry="9.8" fill="#ffd8b8"/>
-    <path d="M15 21.6c0-5.8 3.7-9.6 9-9.6s9 3.8 9 9.6c-1.2-3.6-4.3-5.7-9-5.7s-7.8 2.1-9 5.7z" fill="#4a2f27"/>
-    <circle cx="20.7" cy="22.4" r="1.05" fill="#33231e"/>
-    <circle cx="27.3" cy="22.4" r="1.05" fill="#33231e"/>
-    <ellipse cx="18.8" cy="25.6" rx="1.4" ry=".9" fill="#ffb9a0" opacity=".7"/>
-    <ellipse cx="29.2" cy="25.6" rx="1.4" ry=".9" fill="#ffb9a0" opacity=".7"/>
-    <path d="M21.5 26.9c.7.8 1.5 1.2 2.5 1.2s1.8-.4 2.5-1.2" fill="none" stroke="#c46a4a" stroke-width="1" stroke-linecap="round"/>
-    <path d="M8.5 48c.7-7.2 6.6-12 15.5-12s14.8 4.8 15.5 12z" fill="#33518f"/>
-    <path d="M19 36.6c1.4 1.5 3 2.3 5 2.3s3.6-.8 5-2.3l2 1.4c-1.9 2-4.2 3.1-7 3.1s-5.1-1.1-7-3.1z" fill="#fff"/>
-    <path d="M12.2 23.2v-1.9a11.8 11.8 0 0 1 23.6 0v1.9" fill="none" stroke="#2f3b4f" stroke-width="2.6" stroke-linecap="round"/>
-    <rect x="9.4" y="20.2" width="5" height="9.4" rx="2.5" fill="#2f3b4f"/>
-    <rect x="33.6" y="20.2" width="5" height="9.4" rx="2.5" fill="#2f3b4f"/>
-    <rect x="10.4" y="21.4" width="2" height="7" rx="1" fill="#4a5a75"/>
-    <rect x="34.6" y="21.4" width="2" height="7" rx="1" fill="#4a5a75"/>
-    <path d="M11.9 29.2v.8c0 2.3 1.9 4.2 4.2 4.2h4" fill="none" stroke="#2f3b4f" stroke-width="1.8" stroke-linecap="round"/>
-    <circle cx="20.5" cy="34.2" r="1.6" fill="#2f3b4f"/>
-  </svg>
+<style>
+#cs-btn:hover{transform:translateY(-2px) scale(1.05);box-shadow:0 10px 24px rgba(30,107,255,.5),0 2px 4px rgba(0,0,0,.3)}
+#cs-btn:active{transform:scale(.97)}
+</style>
+<div id="cs-btn" title="联系客服" role="button" aria-label="联系客服" style="position:fixed;right:20px;bottom:80px;width:52px;height:52px;background:linear-gradient(135deg,#63b7ff,#3389ff 52%,#1a5ce0);border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 6px 18px rgba(30,107,255,.42),0 1px 3px rgba(0,0,0,.3);z-index:9999;transition:transform .18s ease,box-shadow .18s ease;">
+  <img src="/cs-support.svg?v=3" alt="" width="52" height="52" draggable="false" style="width:100%;height:100%;display:block;border-radius:50%;user-select:none;">
 </div>
 <script>document.getElementById("cs-btn").onclick=function(){alert("如需帮助请联系：contact@zq168ai.com\n也可返回分析台，在右下角使用客服会话");};</script>
 

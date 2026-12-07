@@ -18,7 +18,13 @@ import threading
 import time
 from datetime import datetime
 
-from prediction.errors import PredictError   # 失败要带原因，别让调用方只拿到 None
+from prediction.errors import (   # 失败要带原因，别让调用方只拿到 None
+    PredictError,
+    LLM_BAD_RESPONSE_REASON,
+    LLM_INCOMPLETE_REASON,
+    LLM_TIMEOUT_REASON,
+    llm_failure_reason,
+)
 
 # 用户指定永久拉黑的对阵(blacklist.json),命中直接跳过不预测
 _BLACKLIST_FILE = os.path.join(os.path.dirname(__file__), "..", "tools", "blacklist.json")
@@ -82,8 +88,14 @@ def _poisson_top3(lambda_home: float, lambda_away: float,
 
 
 def _call_llm(prompt: str) -> dict | None:
+    """调用 DeepSeek；服务层失败抛 PredictError（用户话术），内容不完整返回 None。
+
+    额度用完 / key 失效 / 上游 429/5xx 都不能把原始错误抛给页面 —— 用户看不懂，
+    也不该看到 key、余额、状态码。原始异常只进日志，页面统一显示「联系客服」。
+    """
+    import httpx
+
     try:
-        import httpx
         resp = httpx.post(
             f"{settings.deepseek_base_url}/chat/completions",
             headers={
@@ -100,14 +112,32 @@ def _call_llm(prompt: str) -> dict | None:
             },
             timeout=90.0,
         )
-        resp.raise_for_status()
-        content = resp.json()['choices'][0]['message']['content']
-        parsed = _parse_llm_json(content)
-        if parsed and _has_required_llm_fields(parsed):
-            return parsed
-        logger.warning(f"LLM 返回缺少必要预测字段: {content[:800]}")
+    except httpx.TimeoutException as e:
+        logger.warning(f"LLM 请求超时: {e}")
+        raise PredictError(LLM_TIMEOUT_REASON, "llm") from e
     except Exception as e:
-        logger.warning(f"LLM 失败: {e}")
+        logger.warning(f"LLM 网络失败: {e}")
+        raise PredictError(llm_failure_reason(None), "llm") from e
+
+    if resp.status_code >= 400:
+        # 上游错误体可能含额度/密钥线索，只截断记日志，绝不进接口响应。
+        # 401/402/403 是 key 失效或余额耗尽 → 用 error 提醒运维，别淹没在 warning 里。
+        log = logger.error if resp.status_code in (401, 402, 403) else logger.warning
+        log(f"LLM 上游失败 status={resp.status_code} "
+            f"body={(resp.text or '')[:300]}")
+        raise PredictError(llm_failure_reason(resp.status_code), "llm")
+
+    try:
+        content = resp.json()['choices'][0]['message']['content']
+    except Exception as e:
+        logger.warning(
+            f"LLM 响应格式异常: {e} body={(resp.text or '')[:300]}")
+        raise PredictError(LLM_BAD_RESPONSE_REASON, "llm") from e
+
+    parsed = _parse_llm_json(content)
+    if parsed and _has_required_llm_fields(parsed):
+        return parsed
+    logger.warning(f"LLM 返回缺少必要预测字段: {(content or '')[:800]}")
     return None
 
 
@@ -1022,13 +1052,15 @@ def predict_fixture(fixture_id: int, db=None) -> dict | None:
                                        home_standings, away_standings,
                                        lineups_text, injuries_text)
             llm_result = _call_llm(prompt)
+        except PredictError:
+            raise                       # 服务层失败已经带好用户话术，原样透出
         except Exception as e:
-            logger.debug(f"LLM失败: {e}")
+            logger.warning(f"LLM 构建/调用异常: {e}")
+            raise PredictError(llm_failure_reason(None), "llm") from e
         if llm_result is None:
-            # 最常见的一种失败：LLM 超时/断流/返回的 JSON 缺字段。以前这里 return None，
-            # 库和 created_at 里什么都不留 —— 页面上只显示「跑失败」，看不出是网络还是没模型。
+            # LLM 回来了但 JSON 缺字段。给用户的话不提 LLM/JSON，只说重试或找客服。
             logger.warning(f"预测失败 fixture={fixture_id}: LLM 未返回完整预测，跳过入库")
-            raise PredictError("LLM 未返回完整预测（超时或返回内容不完整，可直接重跑）", "llm")
+            raise PredictError(LLM_INCOMPLETE_REASON, "llm")
 
         # 6. 写库
         _save_prediction(db, fixture, xgb_result, llm_result, odds, model_group, jc_pick,

@@ -13,6 +13,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from loguru import logger
 
@@ -23,6 +24,19 @@ from app.core.redis_client import get_redis
 from app.core.presence import mark_online
 from app.core.rate_limit import hit, client_ip
 from app.services.audit_service import log_action
+from app.services.mail_service import (
+    MailError, MailQuotaExceeded, is_valid_email, mask_email, normalize_email,
+)
+from app.services.password_reset_service import (
+    CooldownError,
+    PURPOSE_BIND,
+    PURPOSE_REGISTER,
+    PURPOSE_RESET,
+    discard,
+    send_reset_code,
+    send_verification_code,
+    verify_code,
+)
 
 router = APIRouter()
 
@@ -92,10 +106,16 @@ def needs_password_upgrade(stored: str) -> bool:
 class RegisterIn(BaseModel):
     # 长度硬上限：防大体积请求（业务规则仍由下面的 8/12 位检查兜住）
     username: str = Field(max_length=64)
+    # 不设 required：缺了由 register() 返回 400 中文提示，避免 422 的数组 detail
+    email: str = Field(default="", max_length=254)
+    # 邮箱归属验证：先调 /api/auth/email/register-code 发 6 位码，这里必须回填
+    email_code: str = Field(default="", max_length=16)
     password: str = Field(max_length=64)
     plan: str = Field(default="week", max_length=20)
+    # 图形验证码已移到发邮箱码那一步；字段保留只为兼容旧前端，注册本身不再校验
     captcha_id: str = Field(default="", max_length=64)
     captcha_code: str = Field(default="", max_length=16)
+    privacy_agree: bool = False
 
 # 价格表（单位：元）
 PLANS = {
@@ -123,6 +143,7 @@ class LoginIn(BaseModel):
     captcha_id: str = Field(default="", max_length=64)
     captcha_code: str = Field(default="", max_length=16)
     remember: bool = False   # 勾「保持登录」→ 30 天 token；否则仍是 30 分钟空闲超时
+    privacy_agree: bool = False
 
 
 class UserOut(BaseModel):
@@ -132,6 +153,9 @@ class UserOut(BaseModel):
     expires_at: Optional[datetime]
     is_active: bool
     is_member: bool = False   # 由 _user_out() 填，不是数据库列
+    # 只出脱敏邮箱，完整地址永不下发
+    email_masked: str = ""
+    has_email: bool = False
 
     class Config:
         from_attributes = True
@@ -155,6 +179,8 @@ def _user_out(user: User) -> UserOut:
     # 带 +08:00 的 ISO，前端 new Date()/切片显示都是北京时间
     out.expires_at = _to_bj(user.expires_at)
     out.is_member = is_member(user)
+    out.email_masked = mask_email(user.email) if user.email else ""
+    out.has_email = bool(user.email)
     return out
 
 
@@ -329,7 +355,9 @@ def get_current_user(
     if not user_id:
         return None
     user = db.query(User).filter(User.id == user_id).first()
-    if not user or not user.is_active:
+    # role=guest 是未登录客服用的影子账号，只允许走 /api/cs/guest/*，
+    # 绝不能凭 Bearer token 当成普通用户使用。
+    if not user or not user.is_active or user.role == "guest":
         return None
     # 滑动续期在 main.py 的 sliding_session 中间件里统一做（带 Bearer 的请求都算活跃），
     # 这里不再重复 touch，避免每个已登录请求多打一次 Redis。
@@ -403,6 +431,17 @@ def _ensure_not_builtin_admin(user: User, action: str):
     """
     if user.username == "admin":
         raise HTTPException(400, f"内置 admin 账号不允许{action}")
+
+
+def _ensure_can_change_email(user: User) -> None:
+    """管理员账号统一禁止自助修改邮箱。
+
+    用户 2026-12-07 明确「所有用户都可以修改邮箱，但是 admin 除外」。
+    这里按 role=admin 处理：内置 admin 和二级管理员都不能在个人中心换绑，
+    避免把管理员账号的找回入口交给用户侧操作。
+    """
+    if user.role == "admin":
+        raise HTTPException(403, "管理员账号不支持修改邮箱")
 
 
 
@@ -525,22 +564,42 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
     if is_weak_password(body.password):
         raise HTTPException(400, "密码太简单，请包含字母和数字，且不少于6位")
-    if not verify_captcha(body.captcha_id, body.captcha_code):
-        raise HTTPException(400, "验证码错误或已过期")
+    email = normalize_email(body.email)
+    if not email:
+        raise HTTPException(400, "请填写邮箱（用于找回密码）")
+    if not is_valid_email(email):
+        raise HTTPException(400, "邮箱格式不正确")
+    if not body.privacy_agree:
+        raise HTTPException(400, "请先阅读并同意隐私政策")
+    # 图形验证码只在「发送邮箱验证码」时校验（防止拿注册接口刷邮件）；
+    # 注册本身以邮箱验证码为准：能收到信才说明这个邮箱真实且属于本人。
     existing = db.query(User).filter(User.username == username).first()
     if existing:
         raise HTTPException(400, "用户名已存在，请换一个")
+    if db.query(User).filter(User.email == email).first():
+        raise HTTPException(400, "该邮箱已被其他账号使用")
+    if not verify_code(email, body.email_code, PURPOSE_REGISTER):
+        raise HTTPException(400, "邮箱验证码错误或已过期，请重新获取")
     # 注册即可登录/浏览（游客级权限）；会员是单独的付费开通，
     # 付款后管理员用 /activate?username=xxx&plan=week 开通。
     user = User(
         username=username,
+        email=email,
         password_hash=hash_password(body.password),
         role="user",
         is_active=True,
         expires_at=None,
+        privacy_agreed_at=datetime.utcnow(),
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # 并发注册同名/同邮箱：唯一索引是最后一道闸门
+        db.rollback()
+        if db.query(User).filter(User.username == username).first():
+            raise HTTPException(400, "用户名已存在，请换一个")
+        raise HTTPException(400, "该邮箱已被其他账号使用")
     db.refresh(user)
     token = create_token(user.id)
     log_action(
@@ -561,6 +620,9 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     username = (body.username or "").strip()
     if not username:
         raise HTTPException(400, "请填写用户名")
+    if not body.privacy_agree:
+        # 放在限流/验证码之前：补勾后可以直接重试，不用重新拉验证码
+        raise HTTPException(400, "请先阅读并同意隐私政策")
     # 用户名列是 utf8mb4_unicode_ci（大小写不敏感），限流键也按大小写归一，
     # 否则攻击者换一下大小写就能绕开「同一账号 5 次」的限制。
     if not hit(f"login:ip:{ip}", 10, 300):
@@ -571,7 +633,8 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(400, "验证码错误或已过期")
     user = db.query(User).filter(User.username == username).first()
     # 两个分支分开报：没注册 vs 密码错。登录页按原话显示，不夹带用户名/密码细节。
-    if not user:
+    # role=guest 是未登录客服的影子账号，对外表现成「用户名不存在」。
+    if not user or user.role == "guest":
         log_action(
             username=username, action_type="auth",
             action="登录失败：用户名不存在", method="POST",
@@ -595,10 +658,12 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
             ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
         )
         raise HTTPException(403, "账号已禁用")
-    # 旧格式（sha256 / pbkdf2）在成功登录后静默升级成 bcrypt（用户无感）
+    # 旧格式（sha256 / pbkdf2）在成功登录后静默升级成 bcrypt（用户无感）；
+    # 同意隐私政策的时间与哈希升级共用一次 commit。
     if needs_password_upgrade(user.password_hash):
         user.password_hash = hash_password(body.password)
-        db.commit()
+    user.privacy_agreed_at = datetime.utcnow()
+    db.commit()
     # 会员到期不影响登录，只影响预测功能（见 require_member）
     if user.expires_at and user.role != "admin":
         set_user_expiry(user.id, user.expires_at)
@@ -615,6 +680,281 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
 @router.get("/me")
 def me(user: User = Depends(require_login)):
     return _user_out(user)
+
+
+# ── 邮箱找回密码 ───────────────────────────────────────────
+# 泛化文案：不确认「这个邮箱有没有注册过」，减少账号枚举。
+_FORGOT_GENERIC_MSG = "如果该邮箱已注册，验证码已发送，请查收（含垃圾邮件箱）"
+
+
+def _email_digest(email: str) -> str:
+    """限流键/Redis 键只用哈希，键里不出现明文邮箱。"""
+    return hashlib.sha256((email or "").strip().lower().encode("utf-8")).hexdigest()
+
+
+class ForgotPasswordIn(BaseModel):
+    email: str = Field(default="", max_length=254)
+    captcha_id: str = Field(default="", max_length=64)
+    captcha_code: str = Field(default="", max_length=16)
+
+
+class ResetPasswordByEmailIn(BaseModel):
+    email: str = Field(default="", max_length=254)
+    code: str = Field(default="", max_length=16)
+    new_password: str = Field(default="", max_length=64)
+
+
+class RegisterEmailCodeIn(BaseModel):
+    email: str = Field(default="", max_length=254)
+    captcha_id: str = Field(default="", max_length=64)
+    captcha_code: str = Field(default="", max_length=16)
+
+
+class BindEmailCodeIn(BaseModel):
+    email: str = Field(default="", max_length=254)
+    # 发码前先验当前密码：防止 token 被盗后直接把找回邮箱改成攻击者的
+    password: str = Field(default="", max_length=64)
+
+
+class BindEmailIn(BaseModel):
+    email: str = Field(default="", max_length=254)
+    password: str = Field(default="", max_length=64)
+    code: str = Field(default="", max_length=16)
+
+
+# 发信失败对用户只说这两句（不暴露 Resend/额度/状态码等内部信息）
+_MAIL_QUOTA_MSG = "今日验证码邮件发送次数已达上限，请明天再试；如急需处理，请联系客服"
+_MAIL_FAIL_MSG = "验证码邮件暂时发送失败，请稍后重试；如持续失败，请联系客服处理"
+
+
+@router.post("/password/forgot")
+def forgot_password(
+    body: ForgotPasswordIn,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """发送 6 位找回验证码。
+
+    不存在的邮箱 / 未绑定 / 被禁用 / 内置 admin 一律泛化 200 且不发信；
+    只有「邮箱存在但发信失败」才返回 503（注册接口本来就暴露邮箱占用，
+    因此这不构成新的枚举面）。
+    """
+    ip = client_ip(request)
+    if not hit(f"forgot:ip:{ip}", 10, 300):
+        raise HTTPException(429, "请求过于频繁，请稍后再试")
+    email = normalize_email(body.email)
+    if not email:
+        raise HTTPException(400, "请填写邮箱")
+    if not is_valid_email(email):
+        raise HTTPException(400, "邮箱格式不正确")
+    if not verify_captcha(body.captcha_id, body.captcha_code):
+        raise HTTPException(400, "验证码错误或已过期")
+
+    user = db.query(User).filter(User.email == email).first()
+    allowed = bool(user and user.is_active and user.username != "admin")
+    if not allowed:
+        return {"ok": True, "msg": _FORGOT_GENERIC_MSG}
+    # 按邮箱单独限流：60 秒冷却之外的兜底（5 次/小时）
+    if not hit(f"forgot:email:{_email_digest(email)}", 5, 3600):
+        return {"ok": True, "msg": _FORGOT_GENERIC_MSG}
+
+    try:
+        send_reset_code(email)
+    except CooldownError:
+        # 冷却中：仍返回泛化 200，避免用「是否 429」探测邮箱是否注册
+        return {"ok": True, "msg": _FORGOT_GENERIC_MSG}
+    except MailQuotaExceeded as e:
+        logger.warning(f"找回密码发信达到每日上限 email={mask_email(email)}: {e}")
+        raise HTTPException(429, _MAIL_QUOTA_MSG)
+    except MailError as e:
+        logger.warning(f"找回密码发信失败 email={mask_email(email)}: {e}")
+        raise HTTPException(503, _MAIL_FAIL_MSG)
+
+    log_action(
+        user_id=user.id, username=user.username, action_type="auth",
+        action=f"发送找回验证码：{mask_email(email)}", method="POST",
+        path="/api/auth/password/forgot", status_code=200, ip=ip,
+        ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
+    )
+    return {"ok": True, "msg": _FORGOT_GENERIC_MSG}
+
+
+@router.post("/password/reset")
+def reset_password_by_email(
+    body: ResetPasswordByEmailIn,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """用邮箱验证码重置密码；成功后踢掉该账号全部会话。"""
+    ip = client_ip(request)
+    if not hit(f"reset:ip:{ip}", 10, 300):
+        raise HTTPException(429, "尝试过多，请稍后再试")
+    email = normalize_email(body.email)
+    if not is_valid_email(email):
+        raise HTTPException(400, "邮箱格式不正确")
+    pwd = body.new_password or ""
+    if len(pwd) > 12:
+        raise HTTPException(400, "密码最长12位")
+    if _password_has_fullwidth_or_edge_space(pwd):
+        raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
+    if is_weak_password(pwd):
+        raise HTTPException(400, "密码太简单，请包含字母和数字，且不少于6位")
+    if not hit(f"reset:email:{_email_digest(email)}", 10, 300):
+        raise HTTPException(429, "尝试过多，请稍后再试")
+
+    user = db.query(User).filter(User.email == email).first()
+    # 不存在/禁用/内置 admin 与「验证码错误」同一句话
+    if not user or not user.is_active or user.username == "admin":
+        raise HTTPException(400, "验证码错误或已过期，请重新获取")
+    if not verify_code(email, body.code):
+        raise HTTPException(400, "验证码错误或已过期，请重新获取")
+
+    user.password_hash = hash_password(pwd)
+    db.commit()
+    revoke_user_tokens(user.id)   # 旧密码的登录态立即失效
+    log_action(
+        user_id=user.id, username=user.username, action_type="auth",
+        action=f"邮箱找回重置密码：{mask_email(email)}", method="POST",
+        path="/api/auth/password/reset", status_code=200, ip=ip,
+        ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
+    )
+    return {"ok": True, "msg": "密码已重置，请用新密码登录"}
+
+
+@router.post("/email/register-code")
+def send_register_email_code(
+    body: RegisterEmailCodeIn,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """注册前发送邮箱验证码（图形验证码 + 邮箱未占用检查）。
+
+    注册接口不再校验图形验证码，改为校验这里的邮箱验证码：
+    邮箱格式只能挡住手滑，只有真的收到 6 位码才能证明邮箱真实且属于本人。
+    """
+    ip = client_ip(request)
+    if not hit(f"regcode:ip:{ip}", 5, 600):
+        raise HTTPException(429, "请求过于频繁，请稍后再试")
+    email = normalize_email(body.email)
+    if not email:
+        raise HTTPException(400, "请填写邮箱")
+    if not is_valid_email(email):
+        raise HTTPException(400, "邮箱格式不正确")
+    if not verify_captcha(body.captcha_id, body.captcha_code):
+        raise HTTPException(400, "验证码错误或已过期")
+    if db.query(User).filter(User.email == email).first():
+        raise HTTPException(400, "该邮箱已被其他账号使用")
+    # 同一邮箱每小时最多 3 封：图形验证码之外的第二道闸
+    if not hit(f"regcode:email:{_email_digest(email)}", 3, 3600):
+        raise HTTPException(429, "该邮箱获取验证码的次数过多，请稍后再试；如确有需要，请联系客服处理")
+    try:
+        send_verification_code(email, PURPOSE_REGISTER)
+    except CooldownError as e:
+        raise HTTPException(429, f"请 {e.remaining} 秒后再试")
+    except MailQuotaExceeded as e:
+        logger.warning(f"注册邮箱发码达到每日上限 email={mask_email(email)}: {e}")
+        raise HTTPException(429, _MAIL_QUOTA_MSG)
+    except MailError as e:
+        logger.warning(f"注册邮箱发码失败 email={mask_email(email)}: {e}")
+        raise HTTPException(503, _MAIL_FAIL_MSG)
+    return {"ok": True, "msg": "验证码已发送，请查收（含垃圾邮件箱）",
+            "email_masked": mask_email(email)}
+
+
+@router.post("/email/bind-code")
+def send_bind_email_code(
+    body: BindEmailCodeIn,
+    request: Request,
+    user: User = Depends(require_login),
+    db: Session = Depends(get_db),
+):
+    """个人中心更换邮箱：先验当前密码，再往新邮箱发 6 位码。"""
+    _ensure_can_change_email(user)
+    if not hit(f"emailbindcode:user:{user.id}", 5, 600):
+        raise HTTPException(429, "操作过于频繁，请稍后再试")
+    email = normalize_email(body.email)
+    if not email:
+        raise HTTPException(400, "请填写邮箱")
+    if not is_valid_email(email):
+        raise HTTPException(400, "邮箱格式不正确")
+    if not body.password or not verify_password(body.password, user.password_hash):
+        raise HTTPException(401, "当前密码错误")
+    if user.email == email:
+        return {"ok": True, "changed": False, "msg": "邮箱未变化"}
+    exists = db.query(User).filter(
+        User.email == email, User.id != user.id).first()
+    if exists:
+        raise HTTPException(400, "该邮箱已被其他账号使用")
+    if not hit(f"emailbindcode:email:{_email_digest(email)}", 3, 3600):
+        raise HTTPException(429, "该邮箱获取验证码的次数过多，请稍后再试；如确有需要，请联系客服处理")
+    try:
+        send_verification_code(email, PURPOSE_BIND)
+    except CooldownError as e:
+        raise HTTPException(429, f"请 {e.remaining} 秒后再试")
+    except MailQuotaExceeded as e:
+        logger.warning(f"换绑邮箱发码达到每日上限 email={mask_email(email)}: {e}")
+        raise HTTPException(429, _MAIL_QUOTA_MSG)
+    except MailError as e:
+        logger.warning(f"换绑邮箱发码失败 email={mask_email(email)}: {e}")
+        raise HTTPException(503, _MAIL_FAIL_MSG)
+    log_action(
+        user_id=user.id, username=user.username, action_type="auth",
+        action=f"发送换绑邮箱验证码：{mask_email(email)}", method="POST",
+        path="/api/auth/email/bind-code", status_code=200, ip=client_ip(request),
+        ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
+    )
+    return {"ok": True, "changed": True,
+            "msg": "验证码已发送到新邮箱，请查收（含垃圾邮件箱）",
+            "email_masked": mask_email(email)}
+
+
+@router.post("/email/bind")
+def bind_email(
+    body: BindEmailIn,
+    request: Request,
+    user: User = Depends(require_login),
+    db: Session = Depends(get_db),
+):
+    """登录后绑定/更换找回邮箱（当前密码 + 新邮箱验证码）。"""
+    _ensure_can_change_email(user)
+    if not hit(f"emailbind:user:{user.id}", 10, 300):
+        raise HTTPException(429, "操作过于频繁，请稍后再试")
+    email = normalize_email(body.email)
+    if not email:
+        raise HTTPException(400, "请填写邮箱")
+    if not is_valid_email(email):
+        raise HTTPException(400, "邮箱格式不正确")
+    if not body.password or not verify_password(body.password, user.password_hash):
+        raise HTTPException(401, "当前密码错误")
+
+    exists = db.query(User).filter(
+        User.email == email, User.id != user.id).first()
+    if exists:
+        raise HTTPException(400, "该邮箱已被其他账号使用")
+    if user.email == email:
+        return {"email_masked": mask_email(email), "has_email": True, "changed": False}
+    if not verify_code(email, body.code, PURPOSE_BIND):
+        raise HTTPException(400, "邮箱验证码错误或已过期，请重新获取")
+
+    old_email = user.email
+    user.email = email
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(400, "该邮箱已被其他账号使用")
+    # 换绑后，旧邮箱和新邮箱上可能残留“改绑前发出的”找回验证码。
+    # 不清掉的话，旧邮箱后来被别人绑定，旧码就可能重置到新主人的账号。
+    if old_email:
+        discard(old_email, PURPOSE_RESET)
+    discard(email, PURPOSE_RESET)
+    log_action(
+        user_id=user.id, username=user.username, action_type="auth",
+        action=f"绑定邮箱：{mask_email(email)}", method="POST",
+        path="/api/auth/email/bind", status_code=200, ip=client_ip(request),
+        ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
+    )
+    return {"email_masked": mask_email(email), "has_email": True, "changed": True}
 
 
 @router.post("/logout")
@@ -678,8 +1018,11 @@ def activate_user(
 
 @router.get("/admin/users")
 def admin_list_users(db: Session = Depends(get_db), _admin: User = Depends(require_admin)):
-    """管理员：用户列表（含会员状态），用于后台管理页"""
-    users = db.query(User).order_by(User.id).all()
+    """管理员：用户列表（含会员状态），用于后台管理页。
+
+    role=guest 是未登录客服的影子账号，只在客服工作台出现，不占用用户管理列表。
+    """
+    users = db.query(User).filter(User.role != "guest").order_by(User.id).all()
     return [_user_out(u) for u in users]
 
 
@@ -769,6 +1112,8 @@ def admin_set_user_role(
         raise HTTPException(404, "用户不存在")
     if user.username == "admin":
         raise HTTPException(400, "内置 admin 账号的角色不允许修改")
+    if user.role == "guest":
+        raise HTTPException(400, "访客账号不参与角色管理")
     if user.role == body.role:
         return {"id": user.id, "username": user.username,
                 "role": user.role, "changed": False}

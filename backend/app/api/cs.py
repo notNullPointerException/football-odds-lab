@@ -1,29 +1,38 @@
 """客服会话接口"""
+import hashlib
+import secrets
+import uuid
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from loguru import logger
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from app.api.auth import require_login, require_admin, is_member
+from app.api.auth import require_login, require_admin, is_member, hash_password
 from app.core.presence import online_user_ids
 from app.core.rate_limit import client_ip, hit
+from app.core.redis_client import get_redis
 from app.db.session import get_db
 from app.models.user import User
 from app.models.cs_session import CsSession, CsMessage
 from app.models.cs_rating import CsRating
+from app.models.cs_guest import CsGuest
 
 router = APIRouter()
-
-# 只在用户第一次进这个客服会话时发这一条提示；之后一律由人工回复，不再自动应答。
-WELCOME = "您好，请直接留言，客服看到后会尽快回复。"
 
 # 会员主动结束会话时写入的系统提示（sender=system）。
 # 老数据里这条是 sender=bot；判断「待回复」时两种都按会话事件处理。
 CLOSE_NOTICE = "本次会话已结束，感谢您的咨询。"
+
+# 用户点开聊天框时，系统以「提示」身份自动发一条欢迎语。
+# 只在这一下点击时触发：登录、刷新首页都不会建会话，更不会给用户推消息。
+# 节流：同一个用户 10 分钟内最多发一条，反复开关聊天窗不会连着轰炸。
+WELCOME = "您好，请直接留言，客服看到后会尽快回复。"
+GREET_INTERVAL = timedelta(minutes=10)
 
 # 3 分钟只在前端关窗（停止轮询、省资源），服务端会话保持进行中：
 # 用户再打开会接回同一段会话，历史不会因为关窗而断掉。
@@ -52,16 +61,20 @@ def _archive_idle_sessions(db: Session, user_id: Optional[int] = None) -> None:
     )
     if user_id is not None:
         q = q.filter(CsSession.user_id == user_id)
-    if q.update({CsSession.status: "closed"}, synchronize_session=False):
-        db.commit()
+    q.update({CsSession.status: "closed"}, synchronize_session=False)
+    # 即使这次一条都没归档也要提交：UPDATE 的扫描会留下间隙锁，
+    # 不释放的话，并发打开聊天框时后面的建会话插入会和这些锁互相等待（1213 死锁）。
+    db.commit()
 
 
 def _new_session(db: Session, user: User) -> CsSession:
-    sess = CsSession(user_id=user.id, username=user.username)
+    # 这里只建空会话，不直接 commit：调用方还握着用户行锁，
+    # 会话和后续内容（欢迎语/用户第一条消息）要一起提交，锁才放得干净。
+    # 未登录客服统一显示「游客」（影子 User.username 仍唯一，只在库里做映射）。
+    display_name = "游客" if user.role == "guest" else user.username
+    sess = CsSession(user_id=user.id, username=display_name)
     db.add(sess)
-    db.flush()   # 先拿到 id，但不提前 commit：调用方可能还持有用户行锁
-    db.add(CsMessage(session_id=sess.id, sender="bot", content=WELCOME))
-    db.commit()
+    db.flush()   # 先拿到 id
     db.refresh(sess)
     return sess
 
@@ -73,6 +86,8 @@ def _ensure_open_session(db: Session, user: User) -> CsSession:
     （或并发发消息）会一次建出多个 open 会话，联系人和未读数都会重复计。
     """
     db.query(User.id).filter(User.id == user.id).with_for_update().first()
+    # 这里必须是锁定读：等了用户行锁之后，普通 SELECT 可能仍用事务开始时的
+    # 快照，看不到前一个请求刚提交的会话，于是一次并发点开会建出多段会话。
     sess = (db.query(CsSession)
             .filter(CsSession.user_id == user.id, CsSession.status == "open")
             .order_by(CsSession.updated_at.desc(), CsSession.id.desc())
@@ -101,14 +116,274 @@ class FaqIn(BaseModel):
     session_id: Optional[int] = None
 
 
-@router.post("/cs/session")
-def get_or_create_session(user: User = Depends(require_login), db: Session = Depends(get_db)):
-    """获取或创建当前用户的客服会话；关窗不换会话，长时间没消息才归档。"""
+class GuestMsgIn(BaseModel):
+    content: str = Field(min_length=1, max_length=2000)
+    session_id: Optional[int] = None
+
+
+def _greet_token(db: Session, user_id: int, now: datetime) -> Optional[str]:
+    """欢迎语节流：同一个用户 10 分钟内最多发一条。
+
+    返回 None = 这次不发；返回字符串 = 可以发（非空字符串是抢到的节流令牌，
+    Redis 不可用时返回空串）。先看库里最近一条欢迎语（持久，重启后也算数），
+    再用 Redis 的 NX 键抢一次：并发点开聊天框时只有第一个请求能发。
+    """
+    last = (db.query(func.max(CsMessage.created_at))
+            .join(CsSession, CsMessage.session_id == CsSession.id)
+            .filter(CsSession.user_id == user_id,
+                    CsMessage.sender == "bot",
+                    CsMessage.content == WELCOME)
+            .scalar())
+    if last is not None and now - last < GREET_INTERVAL:
+        return None
+    r = get_redis()
+    if r:
+        try:
+            token = uuid.uuid4().hex
+            if r.set(f"cs:greet:{user_id}", token, nx=True,
+                     ex=int(GREET_INTERVAL.total_seconds())):
+                return token
+            return None
+        except Exception as e:
+            logger.warning(f"客服欢迎语节流键写入失败: {e}")
+    return ""   # Redis 不可用：退化成只靠库里的时间判断
+
+
+def _release_greet_token(user_id: int, token: Optional[str]) -> None:
+    """事务失败时把这次抢到的节流键还回去（只删自己写的那个值）。"""
+    if not token:
+        return
+    r = get_redis()
+    if not r:
+        return
+    try:
+        key = f"cs:greet:{user_id}"
+        if r.get(key) == token:
+            r.delete(key)
+    except Exception as e:
+        logger.warning(f"客服欢迎语节流键回滚失败: {e}")
+
+
+def _open_session(db: Session, user: User) -> dict:
     _archive_idle_sessions(db, user.id)
     sess = _ensure_open_session(db, user)
-    # 走到这里可能仍握着用户行锁，显式提交释放
-    db.commit()
+    now = datetime.utcnow()
+    # 节流按「这个用户最后一条欢迎语」算，而不是看当前会话：
+    # 老会话可能已有聊天记录但没有欢迎语，用户进入时同样要打招呼。
+    token = _greet_token(db, user.id, now)
+    try:
+        if token is not None:
+            db.add(CsMessage(session_id=sess.id, sender="bot", content=WELCOME))
+            sess.updated_at = now
+        # 走到这里可能仍握着用户行锁，显式提交释放；欢迎语随这次提交落库
+        db.commit()
+    except Exception:
+        _release_greet_token(user.id, token)
+        raise
     return {"session_id": sess.id, "username": sess.username, "status": sess.status}
+
+
+def _is_lock_conflict(exc: OperationalError) -> bool:
+    code = getattr(getattr(exc, "orig", None), "args", (None,))[0]
+    return code in (1205, 1213)   # 锁等待超时 / 死锁
+
+
+def _open_session_with_retry(db: Session, user: User) -> dict:
+    """不同用户同时点开时，建会话的锁定读偶尔会撞上别人的插入（1213）。
+
+    整段重试即可；同一次请求失败后事务已回滚，不会留下半截数据。
+    """
+    for attempt in range(3):
+        try:
+            return _open_session(db, user)
+        except OperationalError as e:
+            db.rollback()
+            if _is_lock_conflict(e) and attempt < 2:
+                logger.warning(f"客服会话并发锁冲突，重试第 {attempt + 1} 次")
+                continue
+            raise
+    raise RuntimeError("unreachable")
+
+
+# ── 未登录访客客服 ──────────────────────────────────────
+# 访客在浏览器生成随机 token（localStorage），服务端只存 SHA-256，并映射到
+# 一个 role=guest 的影子用户。这样现有会话、管理端联系人/回复/删除逻辑都能
+# 原样复用；影子用户不能登录，也不能拿 Bearer token 调普通用户接口。
+
+_GUEST_TOKEN_HEX = set("0123456789abcdef")
+_GUEST_PASSWORD_HASH: Optional[str] = None
+
+
+def _guest_token_hash(token: Optional[str]) -> str:
+    token = (token or "").strip().lower()
+    if not (32 <= len(token) <= 128) or any(c not in _GUEST_TOKEN_HEX for c in token):
+        raise HTTPException(401, "访客标识无效，请刷新页面后重试")
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _guest_password_hash() -> str:
+    """所有影子访客共用一个随机 bcrypt 摘要。
+
+    访客本来就没有密码（登录/鉴权都会拒绝 role=guest），没必要每个访客花
+    200ms 跑一次 bcrypt。摘要只在进程内生成一次，原文不落盘。
+    """
+    global _GUEST_PASSWORD_HASH
+    if _GUEST_PASSWORD_HASH is None:
+        _GUEST_PASSWORD_HASH = hash_password(secrets.token_urlsafe(32))
+    return _GUEST_PASSWORD_HASH
+
+
+def _new_guest_user(db: Session) -> User:
+    for _ in range(5):
+        username = "游客-" + secrets.token_hex(3).upper()
+        if not db.query(User.id).filter(User.username == username).first():
+            user = User(username=username, password_hash=_guest_password_hash(),
+                        role="guest", is_active=True)
+            db.add(user)
+            db.flush()   # 先拿到 id；随后的 cs_guests 映射一起提交
+            return user
+    raise HTTPException(503, "客服暂时无法建立会话，请稍后重试")
+
+
+def _resolve_guest(db: Session, token: Optional[str], request: Optional[Request] = None,
+                   create: bool = False) -> Optional[User]:
+    token_hash = _guest_token_hash(token)
+    row = db.query(CsGuest).filter(CsGuest.token_hash == token_hash).first()
+    if row:
+        user = db.query(User).filter(User.id == row.user_id).first()
+        if user and user.is_active and user.role == "guest":
+            return user
+        # 影子用户被清掉/禁用：删除孤儿映射，下面按需重建
+        db.delete(row)
+        db.commit()
+    if not create:
+        return None
+    if request is not None:
+        # 访客创建接口不需要登录，限制每 IP 每天最多建多少个临时身份，防刷表
+        if not hit(f"cs-guest-new:{client_ip(request)}", 50, 86400):
+            raise HTTPException(
+                429, "今天的临时客服会话已达上限，请明天再试；如急需处理，请发邮件联系客服")
+    user = _new_guest_user(db)
+    try:
+        db.add(CsGuest(token_hash=token_hash, user_id=user.id))
+        db.commit()
+        return user
+    except IntegrityError:
+        # 同一 token 并发首次打开：另一个请求已经建好，回滚后接回它的影子用户
+        db.rollback()
+        row = db.query(CsGuest).filter(CsGuest.token_hash == token_hash).first()
+        if row:
+            user = db.query(User).filter(User.id == row.user_id).first()
+            if user and user.is_active and user.role == "guest":
+                return user
+        raise
+
+
+@router.post("/cs/session")
+def get_or_create_session(user: User = Depends(require_login), db: Session = Depends(get_db)):
+    """获取或创建当前用户的客服会话；关窗不换会话，长时间没消息才归档。
+
+    用户点开聊天框时自动发一条欢迎语；同一用户 10 分钟内最多一条
+    （会话断开后重新进入会再发，但只要没超过 10 分钟就不会重复）。
+    """
+    return _open_session_with_retry(db, user)
+
+
+# ── 访客客服端点（无需登录） ────────────────────────────
+
+@router.post("/cs/guest/session")
+def guest_session(request: Request,
+                  x_cs_guest: Optional[str] = Header(None),
+                  db: Session = Depends(get_db)):
+    """未登录访客打开客服窗：创建/接回一段访客会话。"""
+    if not hit(f"cs-guest-session:{client_ip(request)}", 30, 600):
+        raise HTTPException(429, "操作太频繁，请稍后再试")
+    user = _resolve_guest(db, x_cs_guest, request=request, create=True)
+    return _open_session_with_retry(db, user)
+
+
+@router.get("/cs/guest/history")
+def guest_history(request: Request, after_id: int = 0,
+                  x_cs_guest: Optional[str] = Header(None),
+                  db: Session = Depends(get_db)):
+    """访客轮询自己的消息（跨多次会话合并）。没有身份时返回空列表。"""
+    if not hit(f"cs-guest-read:{client_ip(request)}", 600, 60):
+        raise HTTPException(429, "操作太频繁，请稍后再试")
+    user = _resolve_guest(db, x_cs_guest, create=False)
+    if not user:
+        return []
+    return _history_rows(db, user.id, after_id)
+
+
+@router.get("/cs/guest/unread")
+def guest_unread(request: Request, after: int = 0,
+                 x_cs_guest: Optional[str] = Header(None),
+                 db: Session = Depends(get_db)):
+    """访客关着客服窗时轮询：客服又回复了几条。"""
+    if not hit(f"cs-guest-read:{client_ip(request)}", 600, 60):
+        raise HTTPException(429, "操作太频繁，请稍后再试")
+    user = _resolve_guest(db, x_cs_guest, create=False)
+    if not user:
+        return {"count": 0}
+    n = db.query(func.count(CsMessage.id)).join(
+        CsSession, CsSession.id == CsMessage.session_id
+    ).filter(
+        CsSession.user_id == user.id,
+        CsMessage.sender == "admin",
+        CsMessage.id > after,
+    ).scalar() or 0
+    return {"count": n}
+
+
+@router.get("/cs/guest/service-status")
+def guest_service_status(db: Session = Depends(get_db)):
+    """访客端看客服是否在线（只暴露在线状态，不暴露账号信息）。"""
+    admin_ids = [row[0] for row in db.query(User.id).filter(
+        User.role == "admin", User.is_active == True).all()]
+    online = online_user_ids(admin_ids)
+    return {"online": bool(online), "count": len(online)}
+
+
+@router.post("/cs/guest/message")
+def guest_message(body: GuestMsgIn, request: Request,
+                  x_cs_guest: Optional[str] = Header(None),
+                  db: Session = Depends(get_db)):
+    """访客发消息；无需登录，凭浏览器里的随机 token 认领自己的会话。"""
+    token_hash = _guest_token_hash(x_cs_guest)
+    ip = client_ip(request)
+    if not hit(f"cs-guest-msg-ip:{ip}", 120, 600):
+        raise HTTPException(429, "消息发送太频繁，请稍后再试；如持续失败，请联系客服")
+    if not hit(f"cs-guest-msg:{token_hash[:16]}", 40, 600):
+        raise HTTPException(429, "消息发送太频繁，请稍后再试")
+    content = (body.content or "").strip()
+    if not content:
+        raise HTTPException(400, "请输入要发送的内容")
+    user = _resolve_guest(db, x_cs_guest, request=request, create=True)
+    sess = None  # 先按前端传来的会话找；换新会话时下面统一走 _ensure_open_session
+    if body.session_id:
+        sess = db.query(CsSession).filter(
+            CsSession.id == body.session_id,
+            CsSession.user_id == user.id,
+        ).first()
+        if not sess:
+            raise HTTPException(404, "客服会话不存在，请刷新页面后重试")
+        idle_archived = (sess.status == "open" and sess.updated_at
+                         and datetime.utcnow() - sess.updated_at
+                         > timedelta(hours=CS_ARCHIVE_HOURS))
+        if sess.status != "open" or idle_archived:
+            # 已结束/超时归档：关掉旧会话，按现有逻辑接回或新开一段
+            sess.status = "closed"
+            db.commit()
+            sess = None
+    if sess is None:
+        _archive_idle_sessions(db, user.id)
+        sess = _ensure_open_session(db, user)
+    msg = CsMessage(session_id=sess.id, sender="user", content=content)
+    db.add(msg)
+    sess.updated_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True, "message_id": msg.id, "session_id": sess.id,
+            "status": sess.status}
 
 
 @router.get("/cs/messages")
@@ -223,7 +498,7 @@ def close_session(body: CloseIn, user: User = Depends(require_login), db: Sessio
     if sess.status != "closed":
         sess.status = "closed"
         sess.updated_at = datetime.utcnow()
-        # 用 system 而不是 bot：bot 是欢迎语/快捷问题提示，不该把「待回复」顶掉；
+        # 用 system 而不是 bot：bot 是快捷问题提示，不该把「待回复」顶掉；
         # system 表示会话事件，显式结束后管理端就不再亮红点。
         db.add(CsMessage(session_id=sess.id, sender="system",
                          content=CLOSE_NOTICE))
@@ -339,7 +614,7 @@ def list_contacts(user: User = Depends(require_admin), db: Session = Depends(get
         for m in db.query(CsMessage).filter(CsMessage.id.in_(last_ids)).all()
     } if last_ids else {}
     # 「待回复」看最后一条“会话事件”：用户/客服/系统结束提示。
-    # 普通 bot 提示（欢迎语、快捷问题答案）不算事件，不能把用户留言顶掉。
+    # 普通 bot 提示（快捷问题答案；老数据里还有欢迎语）不算事件，不能把用户留言顶掉。
     last_event = dict(
         db.query(CsMessage.session_id, func.max(CsMessage.id))
         .filter(or_(
@@ -548,7 +823,7 @@ def list_sessions(user: User = Depends(require_admin), db: Session = Depends(get
         for m in db.query(CsMessage).filter(CsMessage.id.in_(last_ids)).all()
     } if last_ids else {}
     # 「待回复」看最后一条“会话事件”：用户/客服/系统结束提示。
-    # 普通 bot 提示（欢迎语、快捷问题答案）不算事件，不能把用户留言顶掉。
+    # 普通 bot 提示（快捷问题答案；老数据里还有欢迎语）不算事件，不能把用户留言顶掉。
     last_event = dict(
         db.query(CsMessage.session_id, func.max(CsMessage.id))
         .filter(or_(

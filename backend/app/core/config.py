@@ -74,6 +74,15 @@ class Settings(BaseSettings):
     # 缓存
     cache_ttl: int = 3600
 
+    # 邮件（找回密码验证码）
+    # console = 只把验证码打到日志（本地开发）；resend = 走 Resend API（线上）
+    mail_backend: str = "console"
+    resend_api_key: str = ""
+    mail_from: str = "AI Football <noreply@zq168ai.com>"
+    mail_reply_to: str = "contact@zq168ai.com"
+    # 全站每天最多发多少封，防止找回接口被刷爆邮件额度
+    mail_daily_limit: int = 100
+
     # Redis
     redis_host: str = "127.0.0.1"
     redis_port: int = 6379
