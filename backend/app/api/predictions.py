@@ -2,14 +2,16 @@
 
 import asyncio
 from datetime import datetime, timedelta
-from fastapi import APIRouter, HTTPException, Query, Depends
+from fastapi import APIRouter, HTTPException, Query, Depends, Request
 from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.api.auth import require_login_or_local, require_member
+from app.api.auth import (get_current_user, is_local_request,
+                          require_login_or_local, require_member)
 from app.core.rate_limit import hit
+from app.services import sfc_review_service
 from app.services.context_service import EMPTY_CTX, context_for_fixtures
 # 从 prediction.errors 拿：这个模块只有 stdlib，import 它不会把 pandas/xgboost 拖起来
 # （predict.predict 才是重的，那个仍然留在 _run() 里惰性导入）。
@@ -47,18 +49,53 @@ def _jc_block(d: dict) -> dict | None:
 
 
 @router.post("/predict/{fixture_id}")
-async def predict_match(fixture_id: int, _member=Depends(require_member)):
-    """手动触发单场预测（需登录 + 会员）。
+async def predict_match(fixture_id: int, request: Request,
+                        user=Depends(get_current_user)):
+    """手动触发单场预测。
+
+    2026-12-08 用户定稿：当前在售胜负14期的 14 场，**只有 admin 能跑**
+    （本机调度器/工具的直连请求也放行，它们没有登录态）；普通会员仍可跑
+    其它比赛。这样公共结果不会被不同用户各自跑出的预测污染。
+
+    🔴 停售后不再拦运行（用户 2026-12-08：「截止后谁都不能跑，没有任何意义，
+       本地跑无所谓」）：admin / 本机仍可跑来做分析，但已公布的公共结果在
+       停售后锁死，不会因为这些补跑而改票。
 
     失败分两种，页面上长得不一样，别混：
       502 + 具体原因 = 该场预测【跑了但没跑成】（LLM 超时 / 联赛没模型 / 特征不足）→ 可重跑
       400 "无需预测"  = 【压根不该跑】（查无此场 / 命中黑名单）→ 重跑也没用
     """
+    local = is_local_request(request)
+    try:
+        sfc_state = await asyncio.to_thread(
+            sfc_review_service.current_sfc_fixture_state, fixture_id)
+    except Exception as e:
+        # 状态查询失败不能把普通预测一起打死：按“不是当前胜负14”处理，只记日志。
+        logger.warning(f"判断 fixture={fixture_id} 是否当前胜负14失败: "
+                       f"{type(e).__name__}: {e}")
+        sfc_state = {"is_current": False, "closed": False}
+
+    if sfc_state.get("is_current"):
+        # 有登录态就按角色判（本机浏览器也一样，不能靠 localhost 绕过管理员限制）；
+        # 没有登录态才看是不是本机调度器/工具。
+        # 注意：停售（closed）不再在这里拦 —— 公共结果的锁定由 publish_current 管。
+        if user is not None:
+            if user.role != "admin":
+                raise HTTPException(
+                    status_code=403,
+                    detail="胜负14场分析仅管理员可以运行")
+        elif not local:
+            raise HTTPException(status_code=401, detail="请先登录")
+    else:
+        # 普通比赛维持原门槛：登录 + 会员（本机直连也不例外）
+        user = require_member(user)
+
     # 每场预测都要真金白银调 LLM：三道按用户限速，防脚本/连点刷爆账单。
+    # 本机调度器没有 user，用固定 "local" 键，避免 None 拼进 Redis key。
     # ① 同一场 15 秒内只跑一次 —— 防双击、防刷新页面后立刻重跑。
     # ② 每分钟 30 次 —— 足够 14 场批量预测（14 次）+ 若干单场，挡得住高频脚本。
     # ③ 每小时 120 次 —— 保留原有总量上限（14 场批量≈8 批/小时）。
-    uid = _member.id
+    uid = user.id if user else "local"
     if not hit(f"predict:u:{uid}:f:{fixture_id}", 1, 15):
         raise HTTPException(
             status_code=429,
@@ -87,12 +124,13 @@ async def predict_match(fixture_id: int, _member=Depends(require_member)):
 
 @router.get("/predictions")
 async def get_predictions(
+    request: Request,
     date: str | None = Query(None),
     category: str | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
-    _user=Depends(require_login_or_local),
+    user=Depends(require_login_or_local),
 ):
     """历史预测列表（登录后可看；本机脚本直连仍放行）。
 
@@ -100,13 +138,37 @@ async def get_predictions(
     真正付费的是【对未开赛场次跑新预测】。但必须挡掉公网匿名全量抓取 ——
     这里含 llm_deep_report / 伤停 / 首发原文 / 两套盘，等于整份付费分析。
     本机 tools/*.py 走 127.0.0.1 直连，没有 CF/XFF 头，继续免 token。
+
+    🔴 2026-12-08 加：当前未开奖的胜负14 14 场，对非 admin/非本机隐藏。
+    公共结果由管理员统一发布，不能从这里绕过去看逐场原始预测；
+    已开奖的历史期仍按原样返回。
     """
+    # 有登录态就按角色判（本机浏览器也不能靠 localhost 绕过）；没有登录态才认本机工具。
+    show_current_sfc = (user.role == "admin") if user is not None else is_local_request(request)
     return await asyncio.to_thread(
-        _get_predictions_sync, db, date, category, page, page_size
+        _get_predictions_sync, db, date, category, page, page_size,
+        show_current_sfc
     )
 
 
-def _get_predictions_sync(db, date, category, page, page_size):
+def _current_sfc_fixture_ids(db) -> list[int]:
+    """当前未开奖胜负14期的 fixture_id；查不到返回空列表（不影响历史列表）。"""
+    try:
+        issue = sfc_review_service.latest_current_issue()
+        if not issue:
+            return []
+        rows = db.execute(text("""
+            SELECT fixture_id FROM sfc_issue_matches
+            WHERE issue=:i AND fixture_id IS NOT NULL
+        """), {"i": issue}).scalars().all()
+        return [int(x) for x in rows if x]
+    except Exception as e:
+        logger.warning(f"读取当前胜负14场次失败，历史列表不过滤: {type(e).__name__}: {e}")
+        return []
+
+
+def _get_predictions_sync(db, date, category, page, page_size,
+                          show_current_sfc=True):
     try:
         conditions = []
         params: dict = {}
@@ -118,6 +180,16 @@ def _get_predictions_sync(db, date, category, page, page_size):
         if category:
             conditions.append("f.category = :category")
             params["category"] = category
+        if not show_current_sfc:
+            # 用 IN 列表而不是相关子查询：predictions 是大表，NOT IN 能走 fixture_id 索引。
+            fids = _current_sfc_fixture_ids(db)
+            if fids:
+                ph = []
+                for j, fid in enumerate(fids):
+                    k = f"sfcfid{j}"
+                    params[k] = fid
+                    ph.append(f":{k}")
+                conditions.append(f"p.fixture_id NOT IN ({','.join(ph)})")
 
         where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 

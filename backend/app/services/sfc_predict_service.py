@@ -28,6 +28,7 @@
 
 import json
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 
@@ -95,8 +96,28 @@ def _predict_one(client: httpx.Client, fid: int, label: str) -> tuple[str, str, 
     return "ok", label, tag
 
 
-def sfc_predict_job(db=None) -> dict:
-    """定时任务入口（scheduler 会传一个 db session，这里不用，预测走 HTTP）。
+_JOB_LOCK = threading.Lock()
+
+
+def sfc_predict_job(db=None, force: bool = False) -> dict:
+    """定时任务入口。非阻塞锁：定时预测和公共结果预生成可能同时触发，
+    同一时刻只允许一批在跑，避免重复烧 LLM。
+
+    `force=True`：已预测过的场次也重跑。公共结果到点前需要拿到**最新**的
+    赔率/伤停/首发，早几个小时跑出来的预测可能已经过时；这时由
+    `sfc_publish_job` 在准备窗口强制刷新一次（用户 2026-12-08 口径）。
+    """
+    if not _JOB_LOCK.acquire(blocking=False):
+        logger.info("[SFC预测] 已有任务在跑，跳过本次")
+        return {"skipped": "busy"}
+    try:
+        return _sfc_predict_job_impl(db, force=force)
+    finally:
+        _JOB_LOCK.release()
+
+
+def _sfc_predict_job_impl(db=None, force: bool = False) -> dict:
+    """实际执行体（scheduler 会传一个 db session，这里不用，预测走 HTTP）。
 
     返回统计 dict，方便手动触发时看结果；scheduler 会忽略返回值。
     """
@@ -109,6 +130,7 @@ def sfc_predict_job(db=None) -> dict:
         "skipped": 0,
         "failed": 0,
         "unmapped": 0,
+        "forced": bool(force),
     }
     now = datetime.now()
 
@@ -163,7 +185,7 @@ def sfc_predict_job(db=None) -> dict:
                     f" {SAFETY_MINUTES} 分钟安全垫，跳过"
                 )
                 continue
-            if m.get("pred") and m.get("llm"):
+            if not force and m.get("pred") and m.get("llm"):
                 stats["already"] += 1
                 continue
 

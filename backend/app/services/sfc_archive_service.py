@@ -637,6 +637,7 @@ def _match_out(r) -> dict:
     p = r["_picks"]
     o = p["_outcome"]
     return {
+        "id": r["id"],
         "no": r["no"], "fixture_id": r["fixture_id"],
         "league": r["league"], "home": r["home"], "away": r["away"],
         "match_date": r["match_date"],

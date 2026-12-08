@@ -41,6 +41,59 @@ class HistoryServiceTest(unittest.TestCase):
         self.assertEqual(cov["page_matched"],
                          sum(1 for x in r["data"] if x["model"] is not None))
 
+    def test_day_summary_latest(self):
+        d = h.day_summary()
+        self.assertIsNotNone(d)
+        self.assertTrue(d["latest"])
+        self.assertEqual(len(d["date"]), 10)
+        self.assertGreater(d["total"], 0)
+        self.assertLessEqual(d["settled"], d["total"])
+        self.assertLessEqual(d["predicted"], d["settled"])
+        self.assertEqual(d["hits"] + d["misses"], d["predicted"])
+        self.assertEqual(sum(d["result_dist"].values()), d["settled"])
+        self.assertEqual(sum(x["n"] for x in d["by_side"].values()), d["predicted"])
+        self.assertEqual(sum(x["hits"] for x in d["by_side"].values()), d["hits"])
+        if d["predicted"]:
+            self.assertAlmostEqual(d["hit_rate"], d["hits"] / d["predicted"], places=3)
+            self.assertGreater(d["avg_confidence"], 0)
+            self.assertLessEqual(d["avg_confidence"], 1)
+            self.assertGreaterEqual(d["expected_misses"], 0)
+            self.assertLessEqual(d["expected_misses"], d["predicted"])
+        self.assertEqual(len(d["miss_list"]), d["misses"])
+
+    def test_day_summary_miss_list(self):
+        # 2026-12-06 本地库有 22 场已结算竞彩，其中 15 场收盘热门未中。
+        d = h.day_summary(day="2026-12-06")
+        self.assertGreater(d["misses"], 0)
+        self.assertEqual(len(d["miss_list"]), d["misses"])
+        for x in d["miss_list"]:
+            self.assertIn(x["fav"], ("h", "d", "a"))
+            self.assertIn(x["actual"], ("h", "d", "a"))
+            self.assertNotEqual(x["fav"], x["actual"])
+            self.assertEqual(x["result"], {"h": "3", "d": "1", "a": "0"}[x["actual"]])
+            self.assertGreaterEqual(x["fav_prob"], x["actual_prob"])
+            self.assertTrue(x["home"] and x["away"])
+            self.assertTrue(x["score"])
+        # 冷门幅度大的排前面
+        probs = [x["actual_prob"] for x in d["miss_list"]]
+        self.assertEqual(probs, sorted(probs))
+        self.assertGreater(d["expected_misses"], 0)
+        self.assertLess(d["expected_misses"], d["predicted"])
+
+    def test_day_summary_specific_and_empty(self):
+        latest = h.day_summary()
+        same = h.day_summary(day=latest["date"])
+        self.assertEqual(same["date"], latest["date"])
+        self.assertTrue(same["latest"])
+        empty = h.day_summary(day="1900-01-01")
+        self.assertEqual(empty["date"], "1900-01-01")
+        self.assertFalse(empty["latest"])
+        self.assertEqual(empty["total"], 0)
+        self.assertEqual(empty["predicted"], 0)
+        self.assertIsNone(empty["hit_rate"])
+        self.assertIsNone(empty["expected_misses"])
+        self.assertEqual(empty["miss_list"], [])
+
     def test_market_favorite_summary(self):
         r = h.list_matches(page=1, page_size=20, settled=True)
         s = r["summary"]

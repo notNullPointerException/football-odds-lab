@@ -15,18 +15,21 @@ import json
 import re
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from loguru import logger
 from sqlalchemy import text
 
 # 归一化公式(_parse_pool→_devig)、HTTP 打点、竞彩 URL 都和竞彩页共用同一份，
 # 避免两个页面各算一套数字；fixture_id 也共用同一个解析 service，
 # 保证同一场比赛在两个页面上显示出来的 id 永远一致。
-from app.api.auth import require_admin, require_login_or_local
+from app.api.auth import (get_current_user, is_local_request, is_member,
+                          require_admin, require_login_or_local)
 from app.api.jc import _fetch_raw_cached, _http_json, _parse_pool
 from app.core.rate_limit import client_ip, hit
 from app.db.session import SessionLocal
-from app.services import jc_match_service, sfc_archive_service, sfc_check_service
+from app.services import (history_cache_service, history_prediction_service,
+                          jc_match_service, live_cache_service, sfc_archive_service,
+                          sfc_check_service, sfc_review_service)
 
 router = APIRouter()
 
@@ -426,8 +429,109 @@ def _archive_best_effort(payload: dict, force: bool = False) -> dict | None:
         return None
 
 
+def _payload_from_archive() -> dict | None:
+    """用最近一期存档拼出与 _build_payload 同形的实时页兜底。
+
+    只在上游挂掉、内存缓存和 Redis 最后快照都没有时使用。数据来自本地库，
+    不碰上游；返回的赔率是存档时的快照，前端会带 stale 标记。
+    """
+    def _dt(v):
+        return v.strftime("%Y-%m-%d %H:%M:%S") if v else None
+
+    try:
+        with SessionLocal() as db:
+            meta = db.execute(text("""
+                SELECT issue, lottery_name, sale_begin, sale_end, draw_time
+                FROM sfc_issues
+                ORDER BY COALESCE(sale_end, created_at) DESC, issue DESC
+                LIMIT 1
+            """)).mappings().first()
+            if not meta:
+                return None
+            rows = db.execute(text("""
+                SELECT no, fixture_id, league, home, away, match_date, kickoff_at,
+                       had_h, had_d, had_a, cz_result, cz_score, cz_half_score
+                FROM sfc_issue_matches
+                WHERE issue = :i
+                ORDER BY no
+            """), {"i": meta["issue"]}).mappings().all()
+        if not rows:
+            return None
+        recs = _pred_rows([r["fixture_id"] for r in rows if r["fixture_id"]])
+        matches = []
+        for r in rows:
+            rec = recs.get(r["fixture_id"]) or {}
+            res = (r["cz_result"] or "").strip() or None
+            matches.append({
+                "no": r["no"],
+                "league": r["league"] or "",
+                "home": r["home"] or "",
+                "away": r["away"] or "",
+                "match_date": r["match_date"] or "",
+                "kickoff": _dt(r["kickoff_at"]),
+                "fixture_id": r["fixture_id"],
+                "fixture_match": None,
+                "had": _had(r["had_h"], r["had_d"], r["had_a"]),
+                "book": rec.get("book"),
+                "pred": rec.get("pred"),
+                "llm": rec.get("llm"),
+                "result": res,
+                "result_label": _RESULT_LABEL.get(res) if res else None,
+                "score": r["cz_score"] or None,
+                "half_score": r["cz_half_score"] or None,
+            })
+        return {
+            "lottery_name": meta["lottery_name"] or "胜负游戏",
+            "issue": meta["issue"],
+            "sale_begin": _dt(meta["sale_begin"]),
+            "sale_end": _dt(meta["sale_end"]),
+            "draw_time": _dt(meta["draw_time"]),
+            "estimate_draw_time": None,
+            "total_count": len(matches),
+            "kickoff_matched": sum(1 for m in matches if m["kickoff"]),
+            "drawn_count": sum(1 for m in matches if m["result"]),
+            "matches": matches,
+        }
+    except Exception as e:
+        logger.warning(f"存档兜底拼装失败(不影响主流程): {type(e).__name__}: {e}")
+        return None
+
+
+def _sfc_detail_lock(request: Request, user) -> str | None:
+    """谁能看逐场的模型/LLM/市场对照。
+
+    · admin / 本机无登录态（调度器、tools、curl）→ 全量
+    · 会员 → 不给逐场原始预测（公共结果由管理员统一发布，避免提前泄露/各自重跑）
+    · 非会员 → nonmember；游客 → guest（前端据此提示无权限/跳注册）
+    """
+    if user is not None and user.role == "admin":
+        return None
+    if user is None and is_local_request(request):
+        return None
+    if user is None:
+        return "guest"
+    if not is_member(user):
+        return "nonmember"
+    return "member"
+
+
+def _strip_sfc_detail(payload: dict) -> dict:
+    """只剥逐场分析，不动比赛/赔率/赛果；缓存里的全量 payload 绝不被改。"""
+    out = dict(payload)
+    ms = []
+    for m in payload.get("matches") or []:
+        d = dict(m)
+        d["pred"] = None
+        d["llm"] = None
+        d["book"] = None
+        ms.append(d)
+    out["matches"] = ms
+    return out
+
+
 @router.get("/sfc/matches")
-async def sfc_matches(request: Request, refresh: bool = False):
+async def sfc_matches(request: Request, refresh: bool = False,
+                      user=Depends(get_current_user)):
     """多场预测（14 场胜负游戏）实时场次 + 胜平负赔率（归一化）。与赛事官网保持一致。"""
     # refresh=true 会绕过 15s 缓存直接打赛事上游；按 IP 限速，防脚本反复穿透缓存。
     if refresh and not hit(f"sfc:refresh:ip:{client_ip(request)}", 10, 60):
@@ -441,19 +545,42 @@ async def sfc_matches(request: Request, refresh: bool = False):
         except Exception as e:
             logger.error(f"多场预测接口拉取失败: {type(e).__name__}: {e}")
             # 拉不到时退回上一次结果，避免页面直接空白
-            if _cache["payload"] is None:
-                raise HTTPException(
-                    status_code=502,
-                    detail="多场预测数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
-            payload = _cache["payload"]
-            flags = {"cached": True, "stale": True, "error": "多场预测数据暂时不可用"}
+            if _cache["payload"] is not None:
+                payload = _cache["payload"]
+                flags = {"cached": True, "stale": True,
+                         "error": "多场预测数据暂时不可用"}
+            else:
+                # 进程刚重启/缓存已过期：先试 Redis 最后一次成功快照，
+                # 再退到本地最近一期存档（不碰上游）。
+                last = await asyncio.to_thread(live_cache_service.load, "sfc")
+                if last is not None:
+                    payload = last["payload"]
+                    flags = {"cached": True, "stale": True,
+                             "error": "多场预测数据暂时不可用",
+                             "last_good_at": last.get("saved_at")}
+                else:
+                    payload = await asyncio.to_thread(_payload_from_archive)
+                    if payload is None:
+                        raise HTTPException(
+                            status_code=502,
+                            detail="多场预测数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
+                    flags = {"cached": True, "stale": True, "source": "archive",
+                             "error": "赛事数据暂时不可用，显示最近一期存档"}
         else:
             _cache.update(at=now, payload=payload)
+            await asyncio.to_thread(live_cache_service.save, "sfc", payload)
             flags = {"cached": False}
 
     # 三条路径都存档：退回旧数据时存的是旧数据，但那仍然是"我们手上最好的那一份"，
     # 而且 archive_payload 是幂等 upsert，存一次旧的不会覆盖掉已有的新值。
     await asyncio.to_thread(_archive_best_effort, payload)
+    # 存档/缓存必须用全量 payload；只对本次响应剥逐场详情，且不修改缓存对象。
+    lock = _sfc_detail_lock(request, user)
+    if lock:
+        payload = _strip_sfc_detail(payload)
+        flags = {**flags, "detail_locked": True, "detail_lock": lock}
+    else:
+        flags = {**flags, "detail_locked": False}
     return {**payload, **flags}
 
 
@@ -484,7 +611,8 @@ async def sfc_archive_now(_admin=Depends(require_admin)):
 
 
 @router.get("/sfc/issues")
-async def sfc_issues(request: Request, page: int = 1, page_size: int = 20,
+async def sfc_issues(request: Request, response: Response,
+                     page: int = 1, page_size: int = 20,
                      date: str | None = None,
                      _user=Depends(require_login_or_local)):
     """归档过的每期多场预测 + 每期复盘（每个头错几场 / 错在哪）。给「历史」页的分类下拉用。
@@ -495,9 +623,21 @@ async def sfc_issues(request: Request, page: int = 1, page_size: int = 20,
     🔴 2026-11-24 起要求登录（免费注册即可）：复盘卡里含五个头的逐场对错和预测值，
     和 /api/predictions 一样属于分析内容，不再让匿名全量拉取。
     """
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
     # 这个端点每次缓存过期都会顺带打上游；给个宽松的 IP 限速，别让游客反复触发。
     if not hit(f"sfc:issues:ip:{client_ip(request)}", 60, 60):
         raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+    page = max(1, min(int(page or 1), 100000))
+    page_size = max(1, min(int(page_size or 20), 50))
+    filters = {"page": page, "page_size": page_size, "date": date}
+
+    cached = history_cache_service.get_json("sfc:issues", filters)
+    if cached is not None:
+        response.headers["X-History-Cache"] = "HIT"
+        cached["cached"] = True
+        return cached
+
     now = time.time()
     if _cache["payload"] is None or now - _cache["at"] >= _CACHE_TTL:
         try:
@@ -506,11 +646,31 @@ async def sfc_issues(request: Request, page: int = 1, page_size: int = 20,
         except Exception as e:
             logger.warning(f"看多场预测历史时顺手存档失败(不影响读历史): {type(e).__name__}: {e}")
         else:
-            await asyncio.to_thread(_archive_best_effort, payload)
+            archived = await asyncio.to_thread(_archive_best_effort, payload)
+            if archived and archived.get("matches"):
+                history_cache_service.bump("sfc:issues")
     else:
-        await asyncio.to_thread(_archive_best_effort, _cache["payload"])
+        archived = await asyncio.to_thread(_archive_best_effort, _cache["payload"])
+        if archived and archived.get("matches"):
+            history_cache_service.bump("sfc:issues")
 
-    return await asyncio.to_thread(sfc_archive_service.list_issues, page, page_size, date)
+    def _load():
+        out = sfc_archive_service.list_issues(page, page_size, date)
+        with SessionLocal() as db:
+            for issue in out.get("data") or []:
+                history_prediction_service.attach_records(
+                    db, "sfc", issue.get("matches") or [], id_key="id")
+            out["history_stats"] = None
+            try:
+                out["history_stats"] = history_prediction_service.forecast_stats(db, "sfc")
+            except Exception as e:
+                logger.debug(f"sfc history stats 跳过: {e}")
+        return out
+
+    out = await asyncio.to_thread(_load)
+    history_cache_service.set_json("sfc:issues", filters, out, ttl=300)
+    response.headers["X-History-Cache"] = "MISS"
+    return out
 
 
 # ── 下注前校验器（2026-09-29 立）────────────────────────────────────────
@@ -745,3 +905,108 @@ async def sfc_ticket(request: Request, issue: str | None = None,
     if d.get("error"):
         raise HTTPException(status_code=404, detail=d["error"])
     return d
+
+
+# ── 胜负14：最近一期复盘 + 本期复式 ────────────────────────────────────
+# 与 /sfc/check、/sfc/ticket 分开：那两个是“算钱/体检”，这里展示复式覆盖和逐场复盘。
+# 复盘固定用【收盘赔率】口径；本期复式固定读【按钮 predictions】，两条路径不混。
+@router.get("/sfc/review")
+async def sfc_review(request: Request, response: Response,
+                     _user=Depends(require_login_or_local)):
+    """最近已开奖期的复盘（收盘赔率口径）。GET 只读已生成复盘，不在请求里跑 56 次 API。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if not hit(f"sfc:review:ip:{client_ip(request)}", 60, 60):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+    try:
+        d = await asyncio.to_thread(sfc_review_service.get_review_bundle)
+    except Exception as e:
+        logger.warning(f"读取胜负14复盘失败: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="复盘数据暂时不可用，请稍后重试")
+    return d
+
+
+@router.get("/sfc/current")
+async def sfc_current(request: Request, response: Response,
+                      user=Depends(get_current_user)):
+    """本期公共结果：admin 统一生成，投注截止前 1 小时对所有会员可见。
+
+    2026-12-08 用户定稿：所有会员看到同一份，不再按每个用户的 predictions 现算。
+      · 游客 → 401（前端点详情区跳注册）
+      · 登录但非会员 → 403「无权限」
+      · 会员 → 到点前 pending/倒计时，到点后读取同一条 sfc_publications
+      · admin → 可提前预览；重跑后调 POST /sfc/current/publish 覆盖更新
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if not hit(f"sfc:current:ip:{client_ip(request)}", 60, 60):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+
+    if user is None:
+        if not is_local_request(request):
+            raise HTTPException(
+                status_code=401,
+                detail="登录并开通会员后可查看本期胜负14公共结果")
+    elif user.role != "admin" and not is_member(user):
+        if user.expires_at:
+            detail = "无权限：会员已到期，续费后可查看本期胜负14公共结果"
+        else:
+            detail = "无权限：本期胜负14公共结果仅对会员开放"
+        raise HTTPException(status_code=403, detail=detail)
+
+    issue = await asyncio.to_thread(sfc_review_service.latest_current_issue)
+    if not issue:
+        return {"status": "missing", "issue": None, "error": "当前没有在售期号"}
+    is_admin = bool(user and user.role == "admin")
+    try:
+        return await asyncio.to_thread(
+            sfc_review_service.publication_state, issue, is_admin)
+    except Exception as e:
+        logger.warning(f"读取胜负14公共结果失败: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="本期公共结果暂时不可用，请稍后重试")
+
+
+@router.post("/sfc/current/publish")
+async def sfc_current_publish(_admin=Depends(require_admin)):
+    """管理员重跑 14 场后，把最新 predictions 组合成公共结果覆盖更新。
+
+    停售前调用 = 只保存给管理员预览，会员仍按 publish_at 看到；
+    停售后调用 = 自动任务已停，admin 用收盘赔率跑出的就是最终版，
+    所有会员立刻看到新版本（version +1）。
+    """
+    if not hit(f"sfc:publish:u:{_admin.id}", 12, 60):
+        raise HTTPException(status_code=429, detail="发布过于频繁，请稍后再试")
+    issue = await asyncio.to_thread(sfc_review_service.latest_current_issue)
+    if not issue:
+        raise HTTPException(status_code=404, detail="当前没有在售期号")
+    try:
+        d = await asyncio.to_thread(
+            sfc_review_service.publish_current, issue, "admin", _admin.id)
+    except Exception as e:
+        logger.warning(f"更新胜负14公共结果失败: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="公共结果更新失败，请稍后重试")
+    if d.get("status") == "error":
+        raise HTTPException(status_code=409,
+                            detail=d.get("error") or "公共结果更新失败")
+    return d
+
+
+@router.post("/sfc/review/refresh")
+async def sfc_review_refresh(_admin=Depends(require_admin)):
+    """管理员触发上一期复盘生成（后台线程，GET 轮询 running/ready）。"""
+    r = await asyncio.to_thread(sfc_review_service.start_review_async)
+    if r.get("status") == "error":
+        raise HTTPException(status_code=404, detail=r.get("error") or "没有可复盘的期号")
+    return r
+
+
+@router.get("/sfc/review/stats")
+async def sfc_review_stats(request: Request, response: Response,
+                           limit: int = 30,
+                           _user=Depends(require_login_or_local)):
+    """复盘错因标签聚合（最近 N 期），供后续优化复用。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    if not hit(f"sfc:review:stats:ip:{client_ip(request)}", 60, 60):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+    limit = max(1, min(int(limit or 30), 100))
+    return await asyncio.to_thread(sfc_review_service.stats, limit)

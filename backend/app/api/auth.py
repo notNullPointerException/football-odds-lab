@@ -41,17 +41,66 @@ from app.services.password_reset_service import (
 router = APIRouter()
 
 
+PASSWORD_MIN_LEN = 6
+PASSWORD_MAX_LEN = 12
+PASSWORD_AUTO_LEN = 10
+PASSWORD_LENGTH_MSG = f"密码长度需为{PASSWORD_MIN_LEN}-{PASSWORD_MAX_LEN}位"
+PASSWORD_WEAK_MSG = "密码太简单，请勿使用纯数字、纯字母、连续或重复字符"
+
 WEAK_PASSWORDS = {
-    "123456", "12345678", "password", "admin", "qwerty", "abc123",
-    "111111", "000000", "888888", "666666", "123123", "admin123",
+    "123456", "1234567", "12345678", "123456789",
+    "111111", "000000", "888888", "666666", "123123", "112233",
+    "121212", "654321", "abc123", "abc12345", "a123456", "aa123456",
+    "password", "passw0rd", "pass1234", "admin", "admin123", "root1234",
+    "qwerty", "qwerty12", "qwerty123", "asdfgh", "asdfghj", "zxcvbn",
+    "zxcvbnm", "1qaz2wsx", "q1w2e3r4", "iloveyou", "welcome", "letmein",
+    "monkey", "dragon", "football", "baseball", "sunshine", "princess",
+    "master", "shadow", "superman", "michael", "jennifer", "trustno1",
+    "test1234", "user1234", "guest123", "changeme", "secret123",
 }
+WEAK_SEQUENCES = (
+    "12345", "54321", "abcdef", "qwerty", "asdfgh", "zxcvbn",
+    "password", "iloveyou", "welcome", "admin",
+)
+
+
+def _is_repeated_pattern(pwd: str) -> bool:
+    """整串同一个字符，或由重复片段组成（aaaaaa / abcabc / 121212）。"""
+    if len(set(pwd)) == 1:
+        return True
+    for size in range(1, len(pwd) // 2 + 1):
+        if len(pwd) % size == 0 and pwd == pwd[:size] * (len(pwd) // size):
+            return True
+    return False
+
+
+def _has_sequential_run(pwd: str, run: int = 4) -> bool:
+    """连续递增/递减的字母或数字（1234 / abcd / 9876）。"""
+    lower = pwd.lower()
+    for i in range(len(lower) - run + 1):
+        chunk = lower[i:i + run]
+        if not (chunk.isdigit() or chunk.isalpha()):
+            continue
+        diffs = [ord(b) - ord(a) for a, b in zip(chunk, chunk[1:])]
+        if all(d == 1 for d in diffs) or all(d == -1 for d in diffs):
+            return True
+    return False
+
 
 def is_weak_password(pwd: str) -> bool:
-    if len(pwd) < 6:
+    if not (PASSWORD_MIN_LEN <= len(pwd) <= PASSWORD_MAX_LEN):
         return True
-    if pwd.lower() in WEAK_PASSWORDS:
+    lower = pwd.lower()
+    if lower in WEAK_PASSWORDS:
         return True
-    if pwd.isdigit() or pwd.isalpha():
+    # 与页面提示一致：新密码必须是「字母 + 数字」组合，纯字母/纯数字/纯符号都拒绝。
+    if not re.search(r"[A-Za-z]", pwd) or not re.search(r"\d", pwd):
+        return True
+    if _is_repeated_pattern(lower):
+        return True
+    if _has_sequential_run(lower):
+        return True
+    if any(seq in lower for seq in WEAK_SEQUENCES):
         return True
     return False
 
@@ -63,6 +112,16 @@ def _password_has_fullwidth_or_edge_space(pwd: str) -> bool:
     管理员重置时直接把这类密码拦掉，避免生成一个前端根本输不进去的密码。
     """
     return bool(re.search(r"[！-～　]", pwd)) or pwd != pwd.strip()
+
+
+def validate_new_password(pwd: str) -> None:
+    """新密码统一校验：6-12 位、非全角/首尾空格、不是弱密码。"""
+    if not (PASSWORD_MIN_LEN <= len(pwd) <= PASSWORD_MAX_LEN):
+        raise HTTPException(400, PASSWORD_LENGTH_MSG)
+    if _password_has_fullwidth_or_edge_space(pwd):
+        raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
+    if is_weak_password(pwd):
+        raise HTTPException(400, PASSWORD_WEAK_MSG)
 
 import bcrypt
 
@@ -104,7 +163,7 @@ def needs_password_upgrade(stored: str) -> bool:
 
 
 class RegisterIn(BaseModel):
-    # 长度硬上限：防大体积请求（业务规则仍由下面的 8/12 位检查兜住）
+    # 长度硬上限：防大体积请求（业务规则仍由 validate_new_password 的 6-12 位检查兜住）
     username: str = Field(max_length=64)
     # 不设 required：缺了由 register() 返回 400 中文提示，避免 422 的数组 detail
     email: str = Field(default="", max_length=254)
@@ -143,7 +202,7 @@ class LoginIn(BaseModel):
     captcha_id: str = Field(default="", max_length=64)
     captcha_code: str = Field(default="", max_length=16)
     remember: bool = False   # 勾「保持登录」→ 30 天 token；否则仍是 30 分钟空闲超时
-    privacy_agree: bool = False
+    # 登录不再要求隐私勾选（同意只在注册时发生）；旧前端多传 privacy_agree 会被忽略
 
 
 class UserOut(BaseModel):
@@ -558,12 +617,7 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(400, "请填写用户名")
     if len(username) > 8:
         raise HTTPException(400, "用户名最长8位")
-    if len(body.password) > 12:
-        raise HTTPException(400, "密码最长12位")
-    if _password_has_fullwidth_or_edge_space(body.password):
-        raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
-    if is_weak_password(body.password):
-        raise HTTPException(400, "密码太简单，请包含字母和数字，且不少于6位")
+    validate_new_password(body.password)
     email = normalize_email(body.email)
     if not email:
         raise HTTPException(400, "请填写邮箱（用于找回密码）")
@@ -620,9 +674,6 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     username = (body.username or "").strip()
     if not username:
         raise HTTPException(400, "请填写用户名")
-    if not body.privacy_agree:
-        # 放在限流/验证码之前：补勾后可以直接重试，不用重新拉验证码
-        raise HTTPException(400, "请先阅读并同意隐私政策")
     # 用户名列是 utf8mb4_unicode_ci（大小写不敏感），限流键也按大小写归一，
     # 否则攻击者换一下大小写就能绕开「同一账号 5 次」的限制。
     if not hit(f"login:ip:{ip}", 10, 300):
@@ -658,12 +709,11 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
             ua=request.headers.get("user-agent", "")[:512], duration_ms=0,
         )
         raise HTTPException(403, "账号已禁用")
-    # 旧格式（sha256 / pbkdf2）在成功登录后静默升级成 bcrypt（用户无感）；
-    # 同意隐私政策的时间与哈希升级共用一次 commit。
+    # 旧格式（sha256 / pbkdf2）在成功登录后静默升级成 bcrypt（用户无感）。
+    # 登录不记录隐私同意时间 —— privacy_agreed_at 只在注册时写。
     if needs_password_upgrade(user.password_hash):
         user.password_hash = hash_password(body.password)
-    user.privacy_agreed_at = datetime.utcnow()
-    db.commit()
+        db.commit()
     # 会员到期不影响登录，只影响预测功能（见 require_member）
     if user.expires_at and user.role != "admin":
         set_user_expiry(user.id, user.expires_at)
@@ -798,12 +848,7 @@ def reset_password_by_email(
     if not is_valid_email(email):
         raise HTTPException(400, "邮箱格式不正确")
     pwd = body.new_password or ""
-    if len(pwd) > 12:
-        raise HTTPException(400, "密码最长12位")
-    if _password_has_fullwidth_or_edge_space(pwd):
-        raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
-    if is_weak_password(pwd):
-        raise HTTPException(400, "密码太简单，请包含字母和数字，且不少于6位")
+    validate_new_password(pwd)
     if not hit(f"reset:email:{_email_digest(email)}", 10, 300):
         raise HTTPException(429, "尝试过多，请稍后再试")
 
@@ -849,12 +894,7 @@ def change_password(
         raise HTTPException(401, "当前密码错误")
 
     pwd = body.new_password or ""
-    if len(pwd) > 12:
-        raise HTTPException(400, "密码最长12位")
-    if _password_has_fullwidth_or_edge_space(pwd):
-        raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
-    if is_weak_password(pwd):
-        raise HTTPException(400, "密码太简单，请包含字母和数字，且不少于6位")
+    validate_new_password(pwd)
     if pwd == old:
         raise HTTPException(400, "新密码不能和当前密码相同")
 
@@ -1125,17 +1165,14 @@ def admin_reset_password(
     # 以为设置的是带空格的那串；下面统一按「全角/首尾空格」明确拒绝。
     pwd = (body.password or "") if body else ""
     if pwd:
-        # 登录页输入框 maxlength=12：后端再放进 13+ 位的密码，用户根本输不进去。
-        # 同时拦掉全角字符，理由同注册。
-        if len(pwd) > 12:
-            raise HTTPException(400, "密码最长12位")
-        if _password_has_fullwidth_or_edge_space(pwd):
-            raise HTTPException(400, "密码里有全角字符或首尾空格，请切英文键盘重输")
-        if is_weak_password(pwd):
-            raise HTTPException(400, "密码太简单，请包含字母和数字，且不少于6位")
+        validate_new_password(pwd)
     else:
-        # 自动生成：去掉易混淆的 l/i/o/0/1，10 位够用且好口述
-        pwd = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(10))
+        # 自动生成：去掉易混淆的 l/i/o/0/1，10 位且保证字母+数字组合
+        alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+        while True:
+            pwd = "".join(secrets.choice(alphabet) for _ in range(PASSWORD_AUTO_LEN))
+            if not is_weak_password(pwd):
+                break
     user.password_hash = hash_password(pwd)
     db.commit()
     revoke_user_tokens(user.id)

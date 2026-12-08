@@ -18,13 +18,16 @@ import json
 import time
 import urllib.request
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from loguru import logger
 
+from app.api.auth import require_login_or_local
 from app.core.config import settings
 from app.core.rate_limit import client_ip, hit
 from app.db.session import SessionLocal
-from app.services import jc_history_service, jc_match_service, pick_service
+from app.services import (history_cache_service, history_prediction_service,
+                          jc_history_service, jc_match_service, live_cache_service,
+                          pick_service)
 
 router = APIRouter()
 
@@ -249,42 +252,99 @@ def _valid_date(name: str, v: str | None) -> str | None:
     return v
 
 
+def _history_stats(db, source: str) -> dict:
+    """全库命中/高置信分桶（10 分钟缓存；和历史页一起失效）。"""
+    parts = {"source": source, "kind": "forecast_stats"}
+    cached = history_cache_service.get_json("stats", parts)
+    if cached is not None:
+        return cached
+    out = {
+        "forecast": history_prediction_service.forecast_stats(db, source),
+        "tiers": history_prediction_service.tier_stats(db, source),
+        "coverage": history_prediction_service.coverage(db, source),
+    }
+    history_cache_service.set_json("stats", parts, out, ttl=600)
+    return out
+
+
 @router.get("/jc/history")
-async def jc_history(page: int = 1, page_size: int = 20,
+async def jc_history(request: Request, response: Response,
+                     page: int = 1, page_size: int = 20,
                      start: str | None = None, end: str | None = None,
                      league: str | None = None, q: str | None = None,
-                     settled: bool = False, model_only: bool = False):
+                     settled: bool = False, model_only: bool = False,
+                     _user=Depends(require_login_or_local)):
     """竞彩（体彩）历史比赛结果 —— 本地库分页查询 + 当前筛选范围汇总。
 
-    数据由 tools/jc_history_sync.py 从上游一次性落库（2014-12 至今），
-    这里只读本地表，单页走 idx_jc_hist_date，不碰上游。
+    数据由 tools/jc_history_sync.py 全量落库、history_daily 定时任务每日补最近几天
+    （2014-12 至今），这里只读本地表，单页走 idx_jc_hist_date，不碰上游。
 
-    每行 market = 真实收盘赔率去水后的市场概率（不是模型）；model = 库里
-    真实存在的预测记录，没有就是 null。model_only=1 只筛这些真实记录，
-    不补数、不按赛果反推。
+    每行 market = 真实收盘赔率去水后的市场概率（不是模型）；prediction =
+    历史回放模型统一卡片（与 /api/predictions 同形）；model = 库里真实存在
+    的预测记录，没有就是 null。model_only=1 只筛真实预测记录，不补数。
     """
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if not hit(f"jc:history:ip:{client_ip(request)}", 120, 60):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
     start, end = _valid_date("start", start), _valid_date("end", end)
+    q = (q or "").strip()
+    if len(q) > 50:
+        raise HTTPException(status_code=400, detail="搜索关键词最多 50 个字符")
+    league = (league or "").strip()[:64] or None
+    if q:
+        q = q[:50]
+    page = max(1, min(int(page or 1), 100000))
+    page_size = max(1, min(int(page_size or 20), 50))
+
+    filters = {"page": page, "page_size": page_size,
+               "start": start, "end": end, "league": league, "q": q,
+               "settled": bool(settled), "model_only": bool(model_only)}
+    # 关键词搜索基数高、复用低，不写缓存，避免把正常的翻页缓存挤掉。
+    cached = None if q else history_cache_service.get_json("jc:page", filters)
+    if cached is not None:
+        response.headers["X-History-Cache"] = "HIT"
+        cached["cached"] = True
+        return cached
 
     def _load():
         payload = jc_history_service.list_matches(
-            page, page_size,
-            start.strip() if start else None, end.strip() if end else None,
-            league.strip() if league else None, q.strip() if q else None,
-            settled, model_only)
-        # 真实高命中分档统计（与竞彩页「高命中精选」同一份，10 分钟缓存）
+            page, page_size, start, end, league, q, settled, model_only)
+        with SessionLocal() as db:
+            history_prediction_service.attach_records(db, "jc", payload["data"])
+            payload["history_stats"] = _history_stats(db, "jc")
+            # 选了单日就看当天；没选日期就看最近一个有赛果的比赛日。
+            payload["day_summary"] = jc_history_service.day_summary(
+                db, start if start and start == end else None)
         try:
             payload["pick_stats"] = pick_service.public_stats()
         except Exception:
             payload["pick_stats"] = None
         return payload
 
-    return await asyncio.to_thread(_load)
+    payload = await asyncio.to_thread(_load)
+    if not q:
+        history_cache_service.set_json("jc:page", filters, payload, ttl=300)
+    response.headers["X-History-Cache"] = "MISS"
+    return payload
 
 
 @router.get("/jc/history/meta")
-async def jc_history_meta():
+async def jc_history_meta(request: Request, response: Response,
+                          _user=Depends(require_login_or_local)):
     """历史库覆盖范围（最早/最晚日期、总场次）与联赛清单。"""
-    return await asyncio.to_thread(jc_history_service.meta)
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if not hit(f"jc:history:meta:ip:{client_ip(request)}", 60, 60):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+    cached = history_cache_service.get_json("jc:meta", {})
+    if cached is not None:
+        response.headers["X-History-Cache"] = "HIT"
+        return {**cached, "cached": True}
+    payload = await asyncio.to_thread(jc_history_service.meta)
+    history_cache_service.set_json("jc:meta", {}, payload, ttl=600)
+    response.headers["X-History-Cache"] = "MISS"
+    return payload
 
 
 @router.get("/jc/matches")
@@ -307,9 +367,16 @@ async def jc_matches(request: Request, refresh: bool = False):
         if _cache["payload"] is not None:
             return {**_cache["payload"], "cached": True, "stale": True,
                     "error": "赛事数据暂时不可用"}
+        # 进程刚重启/缓存已过期时，内存里没有；退到 Redis 里最后一次成功的快照。
+        last = await asyncio.to_thread(live_cache_service.load, "jc")
+        if last is not None:
+            return {**last["payload"], "cached": True, "stale": True,
+                    "error": "赛事数据暂时不可用",
+                    "last_good_at": last.get("saved_at")}
         raise HTTPException(
             status_code=502,
             detail="赛事数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
 
     _cache.update(at=now, payload=payload)
+    await asyncio.to_thread(live_cache_service.save, "jc", payload)
     return {**payload, "cached": False}

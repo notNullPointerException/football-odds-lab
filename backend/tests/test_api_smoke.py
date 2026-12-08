@@ -75,7 +75,7 @@ class ApiSmokeTest(unittest.TestCase):
         self.assertIn("/api/cs/guest/session", html)
 
         idx = self.c.get("/").text
-        self.assertIn('login.html?v=18&cs=1', idx)
+        self.assertIn('login.html?v=21&cs=1', idx)
         self.assertIn("cap-spin", idx)
         self.assertLess(idx.index('id="reg-email"'), idx.index('id="reg-email-code"'))
 
@@ -111,11 +111,13 @@ class ApiSmokeTest(unittest.TestCase):
 
     def test_email_recovery_ui(self):
         r = self.c.get("/login.html")
-        for needle in ('id="panel-forgot"', 'id="reg-email"', 'id="login-agree"',
+        for needle in ('id="panel-forgot"', 'id="reg-email"', 'id="reg-agree"',
                        'id="btn-send-code"', 'id="reg-email-code"',
                        'id="btn-send-reg-email-code"', "忘记密码",
-                       "redirectToMaintenanceIfDown"):
+                       "6-12位", "redirectToMaintenanceIfDown"):
             self.assertIn(needle, r.text, needle)
+        # 登录不再要求勾隐私，勾选框只保留在注册面板
+        self.assertNotIn('id="login-agree"', r.text)
         r = self.c.get("/index.html")
         for needle in ('id="reg-email-code"', 'id="btn-send-reg-email-code"',
                        "contact@zq168ai.com", "/maintenance.html"):
@@ -134,31 +136,31 @@ class ApiSmokeTest(unittest.TestCase):
             self.assertIn(needle, r.text, needle)
         r = self.c.get("/change-password.html")
         for needle in ('id="pwd-old"', 'id="pwd-new"', 'id="pwd-confirm"',
-                       "修改密码"):
+                       "修改密码", "6-12位"):
             self.assertIn(needle, r.text, needle)
         r = self.c.get("/legal.html")
         for needle in ("Resend", "邮箱", "验证码", "2026-12-07"):
             self.assertIn(needle, r.text, needle)
 
-    def test_login_requires_privacy_consent(self):
-        r = self.c.post("/api/auth/login", json={
+    def test_login_does_not_require_privacy_consent(self):
+        # 不传 privacy_agree 也应继续走到验证码校验（而不是被隐私勾选拦下）
+        r = self.c.post("/api/auth/login", headers=self._fresh_ip(), json={
             "username": "__smoke_no_such_user__", "password": "abc12345",
-            "privacy_agree": False,
         })
         self.assertEqual(r.status_code, 400)
-        self.assertIn("隐私政策", r.json().get("detail", ""))
+        self.assertIn("验证码", r.json().get("detail", ""))
 
     def test_register_requires_email_and_privacy(self):
         headers = self._fresh_ip()
         r = self.c.post("/api/auth/register", headers=headers, json={
-            "username": "__smk", "password": "abc12345", "privacy_agree": True,
+            "username": "__smk", "password": "Kp7mQ2xR", "privacy_agree": True,
         })
         self.assertEqual(r.status_code, 400)
         self.assertIn("邮箱", r.json().get("detail", ""))
 
         r = self.c.post("/api/auth/register", headers=headers, json={
             "username": "__smk", "email": "smoke@example.com",
-            "password": "abc12345", "privacy_agree": False,
+            "password": "Kp7mQ2xR", "privacy_agree": False,
         })
         self.assertEqual(r.status_code, 400)
         self.assertIn("隐私政策", r.json().get("detail", ""))
@@ -168,10 +170,29 @@ class ApiSmokeTest(unittest.TestCase):
         r = self.c.post("/api/auth/register", headers=self._fresh_ip(), json={
             "username": "__" + uuid.uuid4().hex[:6],
             "email": f"verify-{uuid.uuid4().hex[:8]}@example.com",
-            "password": "abc12345", "privacy_agree": True,
+            "password": "Kp7mQ2xR", "privacy_agree": True,
         })
         self.assertEqual(r.status_code, 400)
         self.assertIn("邮箱验证码", r.json().get("detail", ""))
+
+    def test_register_rejects_weak_password(self):
+        r = self.c.post("/api/auth/register", headers=self._fresh_ip(), json={
+            "username": "__" + uuid.uuid4().hex[:6],
+            "email": f"weak-{uuid.uuid4().hex[:8]}@example.com",
+            "password": "12345678", "privacy_agree": True,
+        })
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("密码太简单", r.json().get("detail", ""))
+
+    def test_register_requires_6_to_12_char_password(self):
+        for pwd in ("Ab3de", "Kp7mQ2xR9XyZ3"):
+            r = self.c.post("/api/auth/register", headers=self._fresh_ip(), json={
+                "username": "__" + uuid.uuid4().hex[:6],
+                "email": f"len-{uuid.uuid4().hex[:8]}@example.com",
+                "password": pwd, "privacy_agree": True,
+            })
+            self.assertEqual(r.status_code, 400, r.text)
+            self.assertIn("6-12位", r.json().get("detail", ""))
 
     def test_register_code_rejects_bad_captcha(self):
         r = self.c.post("/api/auth/email/register-code", headers=self._fresh_ip(), json={
@@ -192,7 +213,7 @@ class ApiSmokeTest(unittest.TestCase):
     def test_reset_rejects_bad_code(self):
         r = self.c.post("/api/auth/password/reset", headers=self._fresh_ip(), json={
             "email": f"nobody-{uuid.uuid4().hex[:8]}@example.com",
-            "code": "123456", "new_password": "abc12345",
+            "code": "123456", "new_password": "Kp7mQ2xR",
         })
         self.assertEqual(r.status_code, 400)
         self.assertIn("验证码", r.json().get("detail", ""))
@@ -286,7 +307,32 @@ class ApiSmokeTest(unittest.TestCase):
             if x["odds"]["h"] is not None:
                 self.assertIsNotNone(x["market"])
                 self.assertAlmostEqual(sum(x["market"]["prob"].values()), 1.0, places=3)
+                # 每场历史都应带统一形状的回放模型，不再是空态
+                p = x.get("prediction")
+                self.assertIsNotNone(p, x["match_id"])
+                self.assertAlmostEqual(sum(p["xgb"]["prob"].values()), 1.0, places=3)
+                self.assertEqual(p["xgb"]["model_label"], "市场模型")
+                self.assertIn("basic", p)
+                self.assertIn("llm", p)
+                self.assertIn("result", p)
             self.assertIn("model", x)
+        hs = d.get("history_stats") or {}
+        self.assertGreater(hs.get("forecast", {}).get("total"), 80000)
+        self.assertGreater(hs.get("tiers") and hs["tiers"][0]["rate"], 0.80)
+        # 比赛日回顾：默认取最近一个有赛果的比赛日，供历史页顶部展示
+        ds = d.get("day_summary")
+        self.assertIsNotNone(ds)
+        self.assertTrue(ds["latest"])
+        self.assertEqual(len(ds["date"]), 10)
+        self.assertGreater(ds["total"], 0)
+        self.assertLessEqual(ds["predicted"], ds["settled"])
+        self.assertEqual(ds["hits"] + ds["misses"], ds["predicted"])
+        self.assertIn("by_side", ds)
+        self.assertIn("result_dist", ds)
+        # 冷门复盘：未中逐场数据 + 按收盘概率推算的预期冷门数
+        self.assertEqual(len(ds["miss_list"]), ds["misses"])
+        self.assertGreaterEqual(ds["expected_misses"], 0)
+        self.assertLessEqual(ds["expected_misses"], ds["predicted"])
         cov = d["model_coverage"]
         self.assertGreater(cov["total"], 0)
         self.assertFalse(cov["error"])
@@ -320,6 +366,16 @@ class ApiSmokeTest(unittest.TestCase):
             self.assertTrue(x["date"].startswith("2025-"))
             self.assertEqual(x["league"], "英超")
 
+    def test_jc_history_day_summary_for_date(self):
+        latest = self.c.get("/api/jc/history", params={
+            "page": 1, "page_size": 1}).json()["day_summary"]
+        d = self.c.get("/api/jc/history", params={
+            "start": latest["date"], "end": latest["date"], "page_size": 1}).json()
+        ds = d["day_summary"]
+        self.assertEqual(ds["date"], latest["date"])
+        self.assertTrue(ds["latest"])
+        self.assertGreater(ds["total"], 0)
+
     def test_jc_history_keyword(self):
         r = self.c.get("/api/jc/history", params={"q": "阿森纳", "page_size": 5})
         self.assertEqual(r.status_code, 200)
@@ -329,6 +385,12 @@ class ApiSmokeTest(unittest.TestCase):
         for params in ({"start": "2025-13-01"}, {"end": "abc"}, {"start": "2025/01/01"}):
             r = self.c.get("/api/jc/history", params=params)
             self.assertEqual(r.status_code, 400, params)
+
+    def test_jc_history_requires_auth_remote(self):
+        # 本机直连免 token；带 CF 头模拟公网匿名请求必须 401
+        for path in ("/api/jc/history?page=1&page_size=1", "/api/jc/history/meta"):
+            r = self.c.get(path, headers=self._fresh_ip())
+            self.assertEqual(r.status_code, 401, path)
 
     def test_jc_history_meta(self):
         r = self.c.get("/api/jc/history/meta")
@@ -355,7 +417,101 @@ class ApiSmokeTest(unittest.TestCase):
     def test_sfc_issues(self):
         r = self.c.get("/api/sfc/issues")
         self.assertEqual(r.status_code, 200)
-        self.assertTrue(r.json())
+        d = r.json()
+        self.assertTrue(d)
+        preds = [m.get("prediction") for issue in d.get("data") or []
+                 for m in issue.get("matches") or []]
+        self.assertTrue(preds)
+        # 有赔率的场次必须有市场模型；与竞彩历史同形
+        for p in preds:
+            if p is not None:
+                self.assertEqual(p["xgb"]["model_label"], "市场模型")
+                self.assertIn("history", p)
+        self.assertGreater((d.get("history_stats") or {}).get("total", 0), 18000)
+
+    def test_sfc_review_bundle(self):
+        r = self.c.get("/api/sfc/review")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("no-store", (r.headers.get("cache-control") or "").lower())
+        d = r.json()
+        # 历史页只返回最近已开奖期的收盘赔率复盘；本期复式走 /api/sfc/current
+        self.assertNotIn("current", d)
+        latest = d.get("latest") or {}
+        self.assertIn(latest.get("status"), ("ready", "missing", "running", "error"))
+        if latest.get("status") == "ready":
+            t = latest["ticket"]
+            self.assertEqual(t["cost"], t["notes"] * 2)
+            self.assertGreaterEqual(t["cost"], 128)
+            self.assertLessEqual(t["cost"], 512)
+            self.assertEqual(len(t["per_match"]), 14)
+            self.assertEqual(len(latest["matches"]), 14)
+            self.assertIn(t.get("odds_src"), ("jc", "mkt", "pinnacle"))
+            for m in latest["matches"]:
+                self.assertIn(m["review_type"], ("miss", "saved", "ok", "data_gap"))
+                if m["review_type"] != "ok":
+                    self.assertTrue((m.get("summary") or "").strip())
+
+    def test_sfc_current(self):
+        # 本机直连 = 受信视角（会员视图；管理员另有预览）。公网游客必须 401。
+        r = self.c.get("/api/sfc/current", headers=self._fresh_ip())
+        self.assertEqual(r.status_code, 401)
+        self.assertIn("会员", r.json().get("detail", ""))
+
+        r = self.c.get("/api/sfc/current")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("no-store", (r.headers.get("cache-control") or "").lower())
+        d = r.json()
+        self.assertIn(d.get("status"),
+                      ("pending", "generating", "missing", "ready", "error"))
+        self.assertIn("publish_at", d)
+        self.assertIn("seconds_until_publish", d)
+        if d.get("status") == "ready":
+            t = d["ticket"]
+            self.assertEqual(t["cost"], t["notes"] * 2)
+            self.assertGreaterEqual(t["cost"], 128)
+            self.assertLessEqual(t["cost"], 512)
+            self.assertEqual(len(t["per_match"]), 14)
+            self.assertGreater(t.get("p_all", 0), 0)
+            self.assertLessEqual(t.get("p_all", 0), 1)
+            self.assertIn("pred", d.get("odds_src") or "")
+            self.assertGreaterEqual(d.get("version") or 0, 1)
+        else:
+            self.assertNotIn("ticket", d)
+            if d.get("status") == "pending":
+                self.assertFalse(d.get("visible"))
+                self.assertGreater(d.get("seconds_until_publish") or 0, 0)
+
+    def test_sfc_current_publish_requires_admin(self):
+        r = self.c.post("/api/sfc/current/publish", headers=self._fresh_ip())
+        self.assertIn(r.status_code, (401, 403))
+        self.assertNotIn("ticket", r.text)
+
+    def test_sfc_matches_hides_details_from_guests(self):
+        r = self.c.get("/api/sfc/matches", headers=self._fresh_ip())
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertTrue(d.get("detail_locked"))
+        self.assertEqual(d.get("detail_lock"), "guest")
+        for m in d.get("matches") or []:
+            self.assertIsNone(m.get("pred"))
+            self.assertIsNone(m.get("llm"))
+            self.assertIsNone(m.get("book"))
+        # 本机直连仍拿完整字段，供 tools/scheduler 复用
+        r = self.c.get("/api/sfc/matches")
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.json().get("detail_locked"))
+
+    def test_sfc_review_stats(self):
+        r = self.c.get("/api/sfc/review/stats", params={"limit": 5})
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        self.assertIsInstance(d.get("tags"), list)
+        self.assertIn("types", d)
+
+    def test_sfc_review_refresh_requires_admin(self):
+        r = self.c.post("/api/sfc/review/refresh")
+        self.assertIn(r.status_code, (401, 403))
+        self.assertNotIn("started", r.text)
 
     # ---------------- 其它只读面 ----------------
     def test_predictions_local(self):

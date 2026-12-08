@@ -416,7 +416,7 @@ async function loadContacts(force) {
                                first.online, first.member, first.role);
     }
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=18"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=21"); return; }
     console.error("联系人加载失败", e);
     reportClient("contacts", e);
     // 首次加载失败时把错误摆到明面上；已有列表则保留，等下一轮轮询自动恢复
@@ -551,7 +551,7 @@ async function loadMsgs(force) {
     box.innerHTML = parts.join("");
     box.scrollTop = box.scrollHeight;
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=18"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=21"); return; }
     console.error("消息加载失败", e);
     reportClient("messages", e, "uid=" + uid);
     if (!state.msgSig && uid === state.uid) {
@@ -633,7 +633,7 @@ $("#del-ok").addEventListener("click", async () => {
     if (state.uid === uid) clearChatPane();
     await loadContacts(true);
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=18"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=21"); return; }
     btn.disabled = false;
     $("#del-name").textContent = "删除失败：" + e.message;
   }
@@ -654,7 +654,7 @@ async function send() {
     await loadMsgs(true);
     await loadContacts(true);
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=18"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=21"); return; }
     $("#chat-sub").textContent = e.message;
   } finally {
     btn.disabled = !state.sid || $("#msg-input").disabled;
@@ -692,7 +692,7 @@ async function pollRatingsBadge() {
     const d = await api("/api/cs/ratings/unread?after_id=" + ratingsSeen);
     setRatingsBadge(d.count || 0);
   } catch (e) {
-    if (e.status === 401) location.replace("/login.html?v=18");
+    if (e.status === 401) location.replace("/login.html?v=21");
   }
 }
 
@@ -714,7 +714,7 @@ async function openRatings() {
         <div style="font-size:13px;color:${r.comment ? "var(--fg)" : "var(--dim2)"}">${esc(r.comment || "（没有填写评价）")}</div>
       </div>`).join("");
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=18"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=21"); return; }
     box.innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
   }
 }
@@ -725,7 +725,7 @@ $("#ratings-modal").addEventListener("click", e => {
 });
 
 (async function boot() {
-  if (!token) { location.replace("/login.html?v=18"); return; }
+  if (!token) { location.replace("/login.html?v=21"); return; }
   try {
     const me = await api("/api/auth/me");
     if (me.role !== "admin") {
@@ -736,7 +736,7 @@ $("#ratings-modal").addEventListener("click", e => {
     state.me = me.username;
     $("#who").textContent = "管理员：" + me.username;
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=18"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=21"); return; }
     reportClient("boot", e);
     document.querySelector("main").innerHTML =
       `<div class="panel" style="padding:14px"><span class="err">${esc(e.message)}</span></div>`;

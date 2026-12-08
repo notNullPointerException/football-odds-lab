@@ -13,8 +13,8 @@ from app.db.session import SessionLocal
 from app.models.user import User
 
 BASE = "http://127.0.0.1:8000"
-OLD = "OldPass123"
-NEW = "NewPass456"
+OLD = "OldPass1"
+NEW = "NewPass8XyZ"
 
 
 class ChangePasswordHttpTest(unittest.TestCase):
@@ -65,9 +65,13 @@ class ChangePasswordHttpTest(unittest.TestCase):
         self.assertEqual(r.status_code, 401, r.text)
         self.assertEqual(r.json().get("detail"), "当前密码错误")
 
-        r = self._post(token, OLD, "123456")
+        r = self._post(token, OLD, "12345678")
         self.assertEqual(r.status_code, 400, r.text)
         self.assertIn("密码太简单", r.json().get("detail", ""))
+
+        r = self._post(token, OLD, "Kp7mQ2xR9XyZ3")
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("6-12位", r.json().get("detail", ""))
 
         r = self._post(token, OLD, OLD)
         self.assertEqual(r.status_code, 400, r.text)
@@ -94,6 +98,22 @@ class ChangePasswordHttpTest(unittest.TestCase):
         user = self.db.query(User).filter(User.id == self.uid).first()
         self.assertTrue(verify_password(NEW, user.password_hash))
         self.assertFalse(verify_password(OLD, user.password_hash))
+
+    def test_legacy_long_old_password_can_still_change(self):
+        """登录/旧密码不受 6-12 位限制，已有长密码用户仍能改密。"""
+        token = create_token(self.uid)
+        self.db.query(User).filter(User.id == self.uid).update(
+            {"password_hash": hash_password("LegacyPass1")},
+            synchronize_session=False,
+        )
+        self.db.commit()
+
+        r = self._post(token, "LegacyPass1", "Nw7kQ2xR")
+        self.assertEqual(r.status_code, 200, r.text)
+
+        self.db.rollback()
+        user = self.db.query(User).filter(User.id == self.uid).first()
+        self.assertTrue(verify_password("Nw7kQ2xR", user.password_hash))
 
 
 if __name__ == "__main__":

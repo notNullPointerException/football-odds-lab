@@ -490,6 +490,114 @@ def _where(start, end, league, q, settled=False, model_ids=None) -> tuple[str, d
     return (" WHERE " + " AND ".join(cond)) if cond else "", params
 
 
+def day_summary(db=None, day: str | None = None) -> dict | None:
+    """竞彩一个比赛日的回顾数据（默认最近一个有赛果的日期）。
+
+    完全读取 jc_history_matches 里的收盘赔率 + 赛果，不依赖历史回放是否跑过：
+    history_daily / history_retry 会先把最近几天的赛果同步落库，页面随时能统计。
+    没有赛果的场次不计入命中率，也不把「待定」混进「未中」。
+    """
+    from app.db.session import SessionLocal
+
+    own = db is None
+    if own:
+        db = SessionLocal()
+    try:
+        ensure_once(db)
+        # ORDER BY ... LIMIT 1 走 ix_jc_hist_date 反向扫描，找到最近一个有赛果的
+        # 日期就停；MAX() 带 result 条件会退化成全表扫描。
+        latest = db.execute(text("""
+            SELECT match_date FROM jc_history_matches
+            WHERE result IN ('3', '1', '0')
+            ORDER BY match_date DESC
+            LIMIT 1
+        """)).scalar()
+        target = day or latest
+        if not target:
+            return None
+
+        rows = db.execute(text("""
+            SELECT match_num, league, home, away, score,
+                   odds_home, odds_draw, odds_away, result
+            FROM jc_history_matches
+            WHERE match_date = :day
+            ORDER BY match_id
+        """), {"day": target}).mappings().all()
+
+        total = len(rows)
+        settled = predicted = hits = misses = 0
+        conf_sum = 0.0
+        expected_misses = 0.0   # Σ(1 - 收盘热门概率) = 按收盘赔率「预期会冷」的场次数
+        by_side = {k: {"n": 0, "hits": 0} for k in _SIDE_KEYS}
+        result_dist = {"home": 0, "draw": 0, "away": 0}
+        miss_list = []
+
+        for r in rows:
+            result = r["result"]
+            if result not in _SIDE_OF_RESULT:
+                continue
+            settled += 1
+            result_dist[{"h": "home", "d": "draw", "a": "away"}[
+                _SIDE_OF_RESULT[result]]] += 1
+            market = market_block(r["odds_home"], r["odds_draw"], r["odds_away"], result)
+            if not market:
+                continue
+            predicted += 1
+            fav_prob = max(market["prob"].values())
+            conf_sum += fav_prob
+            expected_misses += 1.0 - fav_prob
+            side = market["fav"]
+            by_side[side]["n"] += 1
+            if market["hit"] is True:
+                hits += 1
+                by_side[side]["hits"] += 1
+            else:
+                misses += 1
+                actual = _SIDE_OF_RESULT[result]
+                # 未中复盘只陈述收盘赔率已经有的事实：热门项概率 vs 实际赛果概率。
+                # 不编造伤停/红牌等未落库的原因，也不按赛果反推「本该预测什么」。
+                miss_list.append({
+                    "num": r["match_num"],
+                    "league": r["league"],
+                    "home": r["home"],
+                    "away": r["away"],
+                    "score": r["score"],
+                    "result": result,
+                    "fav": side,
+                    "fav_prob": round(fav_prob, 4),
+                    "fav_odds": market["fav_odds"],
+                    "actual": actual,
+                    "actual_prob": market["prob"][actual],
+                    "actual_odds": market["odds"][actual],
+                })
+
+        for item in by_side.values():
+            item["rate"] = round(item["hits"] / item["n"], 4) if item["n"] else None
+        # 冷门幅度大的排前面：实际赛果的收盘概率越低，越出乎市场预料。
+        miss_list.sort(key=lambda x: x["actual_prob"])
+
+        latest_str = latest.isoformat() if isinstance(latest, (date, datetime)) else str(latest or "")
+        target_str = target.isoformat() if isinstance(target, (date, datetime)) else str(target)
+        return {
+            "date": target_str,
+            "latest": bool(latest_str) and target_str == latest_str[:10],
+            "total": total,
+            "settled": settled,
+            "predicted": predicted,
+            "hits": hits,
+            "misses": misses,
+            "hit_rate": round(hits / predicted, 4) if predicted else None,
+            "avg_confidence": round(conf_sum / predicted, 4) if predicted else None,
+            "expected_misses": round(expected_misses, 2) if predicted else None,
+            "by_side": by_side,
+            "result_dist": result_dist,
+            "miss_list": miss_list,
+        }
+    finally:
+        if own:
+            db.close()
+
+
 def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                  end: str | None = None, league: str | None = None,
                  q: str | None = None, settled: bool = False,

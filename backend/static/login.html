@@ -333,10 +333,6 @@ input:focus { border-color: #4a9eff; }
       <span>保持登录</span>
       <span class="tip">30 天内免密码</span>
     </label>
-    <label class="remember agree" for="login-agree">
-      <input type="checkbox" id="login-agree">
-      <span>我已阅读并同意<a href="/legal.html#privacy" target="_blank" rel="noopener">《隐私政策》</a></span>
-    </label>
     <button class="btn" id="btn-login">登录</button>
     <p class="msg" id="login-msg"></p>
   </div>
@@ -346,7 +342,7 @@ input:focus { border-color: #4a9eff; }
     <input id="reg-user" placeholder="用户名（最长8位）" maxlength="8"
            autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
     <div class="pass-wrap">
-      <input id="reg-pass" type="password" placeholder="密码（最长12位）" maxlength="12"
+      <input id="reg-pass" type="password" placeholder="密码（6-12位，需含字母和数字）" maxlength="12"
              autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false">
       <button type="button" class="eye" id="toggle-reg-pass" aria-label="显示密码" title="显示密码"
               aria-pressed="false">
@@ -408,7 +404,7 @@ input:focus { border-color: #4a9eff; }
              autocorrect="off" spellcheck="false">
       <button class="btn" id="btn-send-code" type="button">发送验证码</button>
     </div>
-    <input id="forgot-pass" type="password" placeholder="新密码（最长12位）" maxlength="12"
+    <input id="forgot-pass" type="password" placeholder="新密码（6-12位，需含字母和数字）" maxlength="12"
            autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false">
     <input id="forgot-pass2" type="password" placeholder="确认新密码" maxlength="12"
            autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false">
@@ -569,6 +565,55 @@ const halfWidth = s => s
   .replace(/　/g, " ");
 const passwordNeedsRetry = p => p !== p.trim() || /[！-～　]/.test(p);
 
+// 新密码规则与后端 app/api/auth.py 保持同一口径：6-12 位，拒绝常见/连续/重复弱密码。
+const WEAK_PASSWORDS = new Set([
+  "123456", "1234567", "12345678", "123456789",
+  "111111", "000000", "888888", "666666", "123123", "112233",
+  "121212", "654321", "abc123", "abc12345", "a123456", "aa123456",
+  "password", "passw0rd", "pass1234", "admin", "admin123", "root1234",
+  "qwerty", "qwerty12", "qwerty123", "asdfgh", "asdfghj", "zxcvbn",
+  "zxcvbnm", "1qaz2wsx", "q1w2e3r4", "iloveyou", "welcome", "letmein",
+  "monkey", "dragon", "football", "baseball", "sunshine", "princess",
+  "master", "shadow", "superman", "michael", "jennifer", "trustno1",
+  "test1234", "user1234", "guest123", "changeme", "secret123",
+]);
+const WEAK_SEQUENCES = ["12345", "54321", "abcdef", "qwerty", "asdfgh",
+  "zxcvbn", "password", "iloveyou", "welcome", "admin"];
+
+function hasRepeatedPattern(s) {
+  if (new Set(s).size === 1) return true;
+  for (let size = 1; size <= s.length / 2; size++) {
+    if (s.length % size === 0 && s === s.slice(0, size).repeat(s.length / size)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSequentialRun(s, run = 4) {
+  for (let i = 0; i <= s.length - run; i++) {
+    const chunk = s.slice(i, i + run);
+    if (!/^[a-z0-9]+$/.test(chunk)) continue;
+    let up = true, down = true;
+    for (let j = 1; j < chunk.length; j++) {
+      const d = chunk.charCodeAt(j) - chunk.charCodeAt(j - 1);
+      if (d !== 1) up = false;
+      if (d !== -1) down = false;
+    }
+    if (up || down) return true;
+  }
+  return false;
+}
+
+function isWeakPassword(p) {
+  const lower = p.toLowerCase();
+  if (p.length < 6 || p.length > 12) return true;
+  if (!/[A-Za-z]/.test(p) || !/\d/.test(p)) return true;
+  if (hasRepeatedPattern(lower) || hasSequentialRun(lower)) return true;
+  if (WEAK_PASSWORDS.has(lower)) return true;
+  return WEAK_SEQUENCES.some(s => lower.includes(s));
+}
+
 // 剪贴板/输入法偶尔带进零宽字符（U+200B、U+FEFF 等）或控制符，密码框里也是圆点，
 // 肉眼看不出来，服务端只会回「用户名或密码错误」→ 提交前直接剔掉。
 const stripInvisible = s => s.replace(/[\u0000-\u001F\u007F\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, "");
@@ -664,13 +709,11 @@ $("#btn-login").onclick = async () => {
   const ccode = halfWidth($("#login-captcha")?.value || "").trim();
   const cid = $("#login-captcha-img")?.dataset.cid || "";
   const remember = !!$("#login-remember")?.checked;
-  const agree = !!$("#login-agree")?.checked;
   const msg = $("#login-msg");
   if (!u || !p) { setMsg(msg, "请填写用户名和密码"); return; }
   if (!ccode) { setMsg(msg, "请输入验证码"); return; }
   // 验证码还没取到（首次加载失败/被限流）：直接提交必然报验证码错误，先补一张
   if (!cid) { setMsg(msg, "验证码还没加载好，请点一下图片刷新"); loadLoginCaptcha(); return; }
-  if (!agree) { setMsg(msg, "请先阅读并同意隐私政策"); return; }
   const btn = $("#btn-login");
   if (btn.disabled) return;
   btn.disabled = true;
@@ -679,7 +722,7 @@ $("#btn-login").onclick = async () => {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({username: u, password: p, captcha_id: cid,
-                            captcha_code: ccode, remember, privacy_agree: true})
+                            captcha_code: ccode, remember})
     });
     const d = await r.json().catch(() => ({}));
     if (r.ok) {
@@ -812,7 +855,9 @@ $("#btn-register").onclick = async () => {
   if (p.length < 6) { setMsg(msg, "密码至少6位"); return; }
   if (p.length > 12) { setMsg(msg, "密码最长12位"); return; }
   if (p !== p2) { setMsg(msg, "两次密码不一致"); return; }
-  if (/^\d+$/.test(p) || /^[a-zA-Z]+$/.test(p)) { setMsg(msg, "密码需包含字母和数字"); return; }
+  if (isWeakPassword(p)) {
+    setMsg(msg, "密码太简单，请勿使用纯数字、纯字母、连续或重复字符"); return;
+  }
   if (!agree) { setMsg(msg, "请先阅读并同意隐私政策"); return; }
   if (!/^\d{6}$/.test(ecode)) { setMsg(msg, "请输入邮箱验证码（6位），没有收到请点「发送验证码」"); return; }
   const btn = $("#btn-register");
@@ -833,7 +878,6 @@ $("#btn-register").onclick = async () => {
       $("#login-user").value = "";
       $("#login-pass").value = "";
       $("#login-captcha").value = "";
-      $("#login-agree").checked = false;
       $("#reg-user").value = "";
       $("#reg-email").value = "";
       $("#reg-pass").value = "";
@@ -954,8 +998,8 @@ $("#btn-reset").onclick = async () => {
   if (p.length < 6) { setMsg(msg, "新密码至少6位"); return; }
   if (p.length > 12) { setMsg(msg, "新密码最长12位"); return; }
   if (p !== p2) { setMsg(msg, "两次新密码不一致"); return; }
-  if (/^\d+$/.test(p) || /^[a-zA-Z]+$/.test(p)) {
-    setMsg(msg, "新密码需包含字母和数字"); return;
+  if (isWeakPassword(p)) {
+    setMsg(msg, "密码太简单，请勿使用纯数字、纯字母、连续或重复字符"); return;
   }
   const btn = $("#btn-reset");
   if (btn.disabled) return;

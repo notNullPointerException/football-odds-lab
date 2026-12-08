@@ -45,7 +45,7 @@ class EmailUniqueHttpTest(unittest.TestCase):
         self.b_name = "v" + tag[7:14]
         self.a_email = f"uniq-a-{tag}@example.com"
         self.b_email = f"uniq-b-{tag}@example.com"
-        self.password = "Abc12345"
+        self.password = "Kp7mQ2xR"
         self.a = User(username=self.a_name, email=self.a_email,
                       password_hash=hash_password(self.password),
                       role="user", is_active=True)

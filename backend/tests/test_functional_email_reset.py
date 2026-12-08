@@ -27,7 +27,7 @@ class EmailResetFlowTest(unittest.TestCase):
             user = User(
                 username="__eml_" + uuid.uuid4().hex[:8],
                 email=email,
-                password_hash=hash_password("OldPass123"),
+                password_hash=hash_password("OldPass1"),
                 role="user",
                 is_active=True,
                 privacy_agreed_at=datetime.utcnow(),
@@ -44,14 +44,14 @@ class EmailResetFlowTest(unittest.TestCase):
             self.assertTrue(verify_code(email, code))
 
             # 模拟 reset 接口：写新密码 + 踢掉全部会话
-            user.password_hash = hash_password("NewPass456")
+            user.password_hash = hash_password("NewPass8")
             db.commit()
             revoke_user_tokens(uid)
 
             self.assertIsNone(get_user_id_from_token(token))
             db.refresh(user)
-            self.assertTrue(verify_password("NewPass456", user.password_hash))
-            self.assertFalse(verify_password("OldPass123", user.password_hash))
+            self.assertTrue(verify_password("NewPass8", user.password_hash))
+            self.assertFalse(verify_password("OldPass1", user.password_hash))
         finally:
             discard(email)
             if uid is not None:
@@ -67,7 +67,7 @@ class EmailResetFlowTest(unittest.TestCase):
             first = User(
                 username="__dup_" + uuid.uuid4().hex[:8],
                 email=email,
-                password_hash=hash_password("Pass1234"),
+                password_hash=hash_password("Kp7mQ2xR"),
                 role="user",
                 is_active=True,
             )
@@ -78,7 +78,7 @@ class EmailResetFlowTest(unittest.TestCase):
             second = User(
                 username="__dup_" + uuid.uuid4().hex[:8],
                 email=email,
-                password_hash=hash_password("Pass1234"),
+                password_hash=hash_password("Kp7mQ2xR"),
                 role="user",
                 is_active=True,
             )

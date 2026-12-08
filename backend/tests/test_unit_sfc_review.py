@@ -1,0 +1,415 @@
+# -*- coding: utf-8 -*-
+"""胜负14复盘/票面纯函数单测：价格区间 DP、中奖注数、LLM 校验、错因标签、赔率口径。"""
+import unittest
+from unittest import mock
+
+from app.services import sfc_review_service as svc
+
+
+def _rows(prefix="had", odds=(2.0, 3.4, 3.8)):
+    return [{"no": i + 1, "fixture_id": 1000 + i,
+             f"{prefix}_h": odds[0], f"{prefix}_d": odds[1], f"{prefix}_a": odds[2]}
+            for i in range(14)]
+
+
+class TicketDPTest(unittest.TestCase):
+    def test_requires_14_matches(self):
+        with self.assertRaises(ValueError):
+            svc.build_ticket([[0.5, 0.3, 0.2]] * 13)
+
+    def test_target_is_always_14_no_early_stop(self):
+        # 用户口径：目标期望永远是 14/14，不许“够某个较低目标就买最便宜的”。
+        probs = [[0.90, 0.05, 0.05] for _ in range(14)]
+        t = svc.build_ticket(probs)
+        self.assertEqual(t["target_hits"], 14.0)
+        self.assertEqual(t["mode"], "max_coverage_at_cap")
+        self.assertLess(t["expected_hits"], 14.0)   # 256 注兜不满 14 场
+        self.assertGreater(t["cost"], svc.BUDGET_MIN)  # 不提前收手
+        self.assertLessEqual(t["cost"], svc.BUDGET_MAX)
+        # 5 场三选 + 9 场单挑 = 243 注，是 256 注内期望覆盖最高的组合
+        self.assertEqual(t["notes"], 243)
+        self.assertEqual(t["cost"], 486)
+        self.assertAlmostEqual(t["expected_hits"], 13.1)
+        self.assertEqual(t["n_double"] + t["n_triple"] + t["n_single"], 14)
+        self.assertEqual(t["notes"], 2 ** t["n_double"] * 3 ** t["n_triple"])
+
+    def test_hard_slate_caps_at_budget(self):
+        probs = [[1 / 3, 1 / 3, 1 / 3] for _ in range(14)]
+        t = svc.build_ticket(probs)
+        self.assertEqual(t["mode"], "max_coverage_at_cap")
+        self.assertLessEqual(t["cost"], svc.BUDGET_MAX)
+        self.assertLessEqual(t["notes"], svc.MAX_NOTES)
+        # 243 注（5 场三选 + 9 场单挑）= 期望 8.0 场，是 256 注以内的最高覆盖
+        self.assertEqual(t["notes"], 243)
+        self.assertEqual(t["cost"], 486)
+        self.assertAlmostEqual(t["expected_hits"], 8.0)
+
+    def test_face_and_per_match_consistent(self):
+        probs = [[0.6, 0.25, 0.15], [0.4, 0.35, 0.25]] * 7
+        t = svc.build_ticket(probs)
+        parts = t["face"].split("/")
+        self.assertEqual(len(parts), 14)
+        notes = 1
+        for pm, face in zip(t["per_match"], parts):
+            self.assertEqual(sorted(face), sorted(pm["selection"]))
+            self.assertEqual(len(face), pm["k"])
+            notes *= pm["k"]
+        self.assertEqual(notes, t["notes"])
+        self.assertEqual(t["cost"], notes * svc.NOTE_PRICE)
+        self.assertTrue(all(set(x) <= set(svc.SYM) for x in parts))
+
+
+class SettleTest(unittest.TestCase):
+    def _ticket(self, ks):
+        per_match, face = [], []
+        for i, k in enumerate(ks):
+            sel = ["3", "1", "0"][:k]
+            per_match.append({"match_no": i + 1, "k": k, "selection": sel})
+            face.append("".join(sel))
+        notes = 1
+        for k in ks:
+            notes *= k
+        return {"notes": notes, "cost": notes * 2, "face": "/".join(face),
+                "per_match": per_match}
+
+    def test_14_hits_one_first_plus_rest_second(self):
+        t = self._ticket([2] * 6 + [1] * 8)
+        actual = ["3"] * 14
+        r = svc._settle(t, actual, 500000.0, 10000.0)
+        self.assertEqual(r["actual_hits"], 14)
+        self.assertEqual(r["first_notes"], 1)
+        self.assertEqual(r["second_notes"], t["notes"] - 1)
+        self.assertAlmostEqual(r["prize_amount"],
+                               500000.0 + (t["notes"] - 1) * 10000.0)
+
+    def test_13_hits_all_notes_second(self):
+        t = self._ticket([2] * 6 + [1] * 8)
+        actual = ["3"] * 13 + ["0"]   # 第 14 场单挑主胜，实际客胜
+        r = svc._settle(t, actual, 500000.0, 10000.0)
+        self.assertEqual(r["actual_hits"], 13)
+        self.assertEqual(r["first_notes"], 0)
+        self.assertEqual(r["second_notes"], t["notes"])
+        self.assertAlmostEqual(r["prize_amount"], t["notes"] * 10000.0)
+
+    def test_13_hits_missing_prize_amount_stays_none(self):
+        t = self._ticket([2, 1] + [1] * 12)
+        actual = ["3"] * 14
+        r = svc._settle(t, actual, None, None)
+        self.assertEqual(r["first_notes"], 1)
+        self.assertIsNone(r["prize_amount"])
+
+    def test_12_hits_no_prize(self):
+        t = self._ticket([2] * 6 + [1] * 8)
+        actual = ["3"] * 12 + ["0", "0"]
+        r = svc._settle(t, actual, 500000.0, 10000.0)
+        self.assertEqual(r["actual_hits"], 12)
+        self.assertEqual(r["first_notes"], 0)
+        self.assertEqual(r["second_notes"], 0)
+        self.assertEqual(r["prize_level"], "未中奖")
+
+    def test_unsettled_when_result_missing(self):
+        t = self._ticket([1] * 14)
+        r = svc._settle(t, ["3"] * 13 + [None], 1.0, 1.0)
+        self.assertFalse(r["settled"])
+        self.assertIsNone(r["actual_hits"])
+
+
+class ClosingOddsTest(unittest.TestCase):
+    """复盘固定收盘赔率口径：prob_* 是模型概率，不能冒充收盘价。"""
+
+    def setUp(self):
+        self._p = mock.patch.object(svc, "_ensure_once")
+        self._p.start()
+
+    def tearDown(self):
+        self._p.stop()
+
+    def test_prob_rows_are_ignored(self):
+        rows = _rows("had")
+        for r in rows:
+            r.update(prob_home=0.9, prob_draw=0.05, prob_away=0.05)
+        out = svc.load_closing_odds("x", rows=rows, allow_api=False)
+        self.assertEqual(out["src"], "jc")
+        self.assertNotAlmostEqual(out["probs"][0][0], 0.9)
+
+    def test_had_rows_used(self):
+        out = svc.load_closing_odds("x", rows=_rows("had"), allow_api=False)
+        self.assertEqual(out["src"], "jc")
+        self.assertEqual(len(out["probs"]), 14)
+
+    def test_mkt_fallback(self):
+        rows = _rows("mkt")
+        for r in rows:
+            r.update(had_h=None, had_d=None, had_a=None)
+        out = svc.load_closing_odds("x", rows=rows, allow_api=False)
+        self.assertEqual(out["src"], "mkt")
+
+    def test_missing_rows_reported(self):
+        rows = _rows("had")
+        rows[7]["had_h"] = None
+        out = svc.load_closing_odds("x", rows=rows, allow_api=False)
+        self.assertIsNone(out["probs"])
+        self.assertEqual(out["missing_nos"], [8])
+        self.assertIn("第 8 场", out["error"])
+
+    def test_incomplete_issue_reports_missing_numbers(self):
+        rows = _rows("had")[:10]
+        out = svc.load_closing_odds("x", rows=rows, allow_api=False)
+        self.assertIsNone(out["probs"])
+        self.assertEqual(out["missing_nos"], [11, 12, 13, 14])
+
+
+def _pred_row(fid, p=(0.5, 0.3, 0.2), lh=1.5, la=1.1, top3=None, updated=None):
+    return {"fixture_id": fid, "win_home": p[0], "win_draw": p[1],
+            "win_away": p[2], "lambda_home": lh, "lambda_away": la,
+            "top3_scores": top3, "updated_at": updated}
+
+
+class _FakeResult:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _FakeDB:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, *a, **kw):
+        return _FakeResult(self.rows)
+
+
+class PredictionProbsTest(unittest.TestCase):
+    """本期复式只读按钮 predictions；缺预测时最多允许 1 场赛事盘补位。"""
+
+    def _run(self, rows, preds):
+        with mock.patch.object(svc, "_ensure_once"), \
+                mock.patch.object(svc, "SessionLocal", lambda: _FakeDB(preds)):
+            return svc.load_prediction_probs("x", rows=rows)
+
+    def test_all_predictions_used(self):
+        rows = _rows("had")
+        preds = [_pred_row(r["fixture_id"]) for r in rows]
+        out = self._run(rows, preds)
+        self.assertIsNone(out["error"])
+        self.assertEqual(out["src"], "pred")
+        self.assertEqual(out["coverage"], 14)
+        self.assertEqual(out["pred_coverage"], 14)
+        self.assertEqual(out["fallback_nos"], [])
+        self.assertAlmostEqual(sum(out["probs"][0]), 1.0)
+
+    def test_one_missing_falls_back_to_jc(self):
+        rows = _rows("had")
+        preds = [_pred_row(r["fixture_id"]) for r in rows if r["no"] != 8]
+        out = self._run(rows, preds)
+        self.assertIsNone(out["error"])
+        self.assertEqual(out["fallback_nos"], [8])
+        self.assertEqual(out["pred_coverage"], 13)
+        self.assertIn("+jc(1)", out["src"])
+
+    def test_two_missing_refuses_ticket(self):
+        rows = _rows("had")
+        preds = [_pred_row(r["fixture_id"]) for r in rows if r["no"] not in (8, 9)]
+        out = self._run(rows, preds)
+        self.assertIsNone(out["probs"])
+        self.assertEqual(out["missing_nos"], [8, 9])
+        self.assertEqual(out["pred_coverage"], 12)
+        self.assertIn("8,9", out["error"])
+
+    def test_broken_draw_head_uses_lambda(self):
+        rows = _rows("had")
+        preds = [_pred_row(r["fixture_id"]) for r in rows]
+        preds[0] = _pred_row(rows[0]["fixture_id"], p=(0.55, 0.10, 0.35),
+                             lh=1.6, la=1.0)
+        out = self._run(rows, preds)
+        self.assertIsNone(out["error"])
+        self.assertEqual(out["lam_nos"], [1])
+        self.assertIn("+lam(1)", out["src"])
+        self.assertGreater(out["probs"][0][1], 0.15)
+
+    def test_broken_head_without_lambda_marks_weak(self):
+        rows = _rows("had")
+        preds = [_pred_row(r["fixture_id"]) for r in rows]
+        preds[0] = _pred_row(rows[0]["fixture_id"], p=(0.55, 0.10, 0.35),
+                             lh=None, la=None)
+        out = self._run(rows, preds)
+        self.assertIsNone(out["error"])
+        self.assertEqual(out["weak_nos"], [1])
+        self.assertEqual(out["src"], "pred")
+
+    def test_top3_draw_mass_triggers_lambda(self):
+        rows = _rows("had")
+        preds = [_pred_row(r["fixture_id"]) for r in rows]
+        preds[0] = _pred_row(rows[0]["fixture_id"], p=(0.45, 0.25, 0.30),
+                             lh=1.6, la=1.0,
+                             top3='[{"score": "1-1", "prob": 0.30}]')
+        out = self._run(rows, preds)
+        self.assertEqual(out["lam_nos"], [1])
+
+    def test_no_predictions_reports_all_missing(self):
+        out = self._run(_rows("had"), [])
+        self.assertIsNone(out["probs"])
+        self.assertEqual(out["missing_nos"], list(range(1, 15)))
+        self.assertEqual(out["pred_coverage"], 0)
+        self.assertIn("分析 14 场赛事", out["error"])
+
+    def test_poisson_1x2_normalized(self):
+        q = svc._poisson_1x2(1.5, 1.1)
+        self.assertAlmostEqual(sum(q), 1.0)
+        self.assertGreater(q[0], q[2])
+
+
+class LlmValidationTest(unittest.TestCase):
+    def test_filters_bad_match_no_bad_tag_empty_and_too_long(self):
+        batch = [{"match_no": 1}, {"match_no": 2}]
+        items = [
+            {"match_no": 1, "summary": "没问题", "cause_tags": ["tactical", "bogus"]},
+            {"match_no": 2, "summary": "", "cause_tags": []},
+            {"match_no": 3, "summary": "越界场次", "cause_tags": []},
+            {"match_no": 2, "summary": "太长" * 500, "cause_tags": []},
+            "not-a-dict",
+        ]
+        out = svc._validate_llm(items, batch)
+        self.assertEqual(list(out), [1])
+        self.assertEqual(out[1]["tags"], ["tactical"])
+
+    def test_parse_plain_json_array(self):
+        self.assertEqual(svc._parse_json_array('[{"match_no": 1}]'),
+                         [{"match_no": 1}])
+
+    def test_parse_fenced_and_wrapped(self):
+        fenced = '```json\n{"reviews": [{"match_no": 2, "summary": "x"}]}\n```'
+        self.assertEqual(svc._parse_json_array(fenced),
+                         [{"match_no": 2, "summary": "x"}])
+
+    def test_parse_garbage_returns_none(self):
+        self.assertIsNone(svc._parse_json_array("抱歉，我无法完成"))
+        self.assertIsNone(svc._parse_json_array(""))
+
+
+class TagTest(unittest.TestCase):
+    def _facts(self, events):
+        return {"events": events, "data_quality": {"events": bool(events) or True}}
+
+    def test_red_card_own_goal_penalty_late_goal(self):
+        m = {"review_type": svc.TYPE_SAVED, "actual_result": "3", "top_pick": "3",
+             "facts": self._facts([
+                 {"type": "Card", "detail": "Red Card", "min": 30},
+                 {"type": "Goal", "detail": "Own Goal", "min": 40},
+                 {"type": "Goal", "detail": "Penalty", "min": 50},
+                 {"type": "Goal", "detail": "Normal Goal", "min": 90},
+             ])}
+        tags = svc._deterministic_tags(m)
+        for t in ("red_card", "own_goal", "penalty", "late_goal"):
+            self.assertIn(t, tags)
+        self.assertNotIn("favorite_lost", tags)
+
+    def test_draw_missed_only_on_miss(self):
+        miss = {"review_type": svc.TYPE_MISS, "actual_result": "1", "top_pick": "3",
+                "facts": self._facts([])}
+        saved = {"review_type": svc.TYPE_SAVED, "actual_result": "1", "top_pick": "3",
+                 "facts": self._facts([])}
+        self.assertIn("draw_missed", svc._deterministic_tags(miss))
+        self.assertNotIn("draw_missed", svc._deterministic_tags(saved))
+        self.assertIn("favorite_lost", svc._deterministic_tags(saved))
+
+    def test_data_gap_when_no_quality(self):
+        m = {"review_type": svc.TYPE_MISS, "actual_result": "3", "top_pick": "3",
+             "facts": {}}
+        self.assertIn("data_gap", svc._deterministic_tags(m))
+
+    def test_tags_unique(self):
+        m = {"review_type": svc.TYPE_MISS, "actual_result": "0", "top_pick": "3",
+             "facts": self._facts([
+                 {"type": "Card", "detail": "Red Card", "min": 10},
+                 {"type": "Card", "detail": "Red Card", "min": 20},
+             ])}
+        tags = svc._deterministic_tags(m)
+        self.assertEqual(len(tags), len(set(tags)))
+
+
+class HelperTest(unittest.TestCase):
+    def test_devig_sums_to_one(self):
+        q = svc._devig((2.0, 3.4, 3.8))
+        self.assertAlmostEqual(sum(q), 1.0)
+        self.assertGreater(q[0], q[1])
+
+    def test_devig_rejects_bad_odds(self):
+        self.assertIsNone(svc._devig((0.0, 3.0, 4.0)))
+        self.assertIsNone(svc._devig((None, 3.0, 4.0)))
+        self.assertIsNone(svc._devig((1.0, 3.0, 4.0)))
+
+    def test_top_index_tie_prefers_home(self):
+        self.assertEqual(svc._top_index([0.4, 0.4, 0.2]), 0)
+
+    def test_jsonable_decimal_datetime(self):
+        from decimal import Decimal
+        from datetime import datetime
+        v = svc._jsonable({"a": Decimal("1.5"), "b": datetime(2026, 12, 8, 21, 0)})
+        self.assertEqual(v, {"a": 1.5, "b": "2026-12-08 21:00:00"})
+
+
+class CurrentTicketTest(unittest.TestCase):
+    """本期复式：没有 9 点锁，有预测就出票；p_all=14 场覆盖概率连乘。"""
+
+    def setUp(self):
+        self.rows = _rows("had")
+        patches = [
+            mock.patch.object(svc, "_ensure_once"),
+            mock.patch.object(svc, "SessionLocal", return_value=_FakeDB([])),
+            mock.patch.object(svc, "_issue_meta", return_value={
+                "issue": "26180", "sale_end": None}),
+            mock.patch.object(svc, "_match_rows", return_value=self.rows),
+            mock.patch.object(svc, "_save_ticket"),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _missing(self):
+        return {"probs": None, "odds": None, "src": None, "coverage": 0,
+                "pred_coverage": 0, "missing_nos": list(range(1, 15)),
+                "fallback_nos": [], "lam_nos": [], "weak_nos": [],
+                "pred_at": None, "error": "请先点『分析 14 场赛事』"}
+
+    def test_missing_without_predictions(self):
+        with mock.patch.object(svc, "load_prediction_probs",
+                               return_value=self._missing()):
+            out = svc.current_ticket("26180")
+        self.assertEqual(out["status"], "missing")
+        self.assertNotIn("ticket", out)
+        self.assertNotIn("publish_at", out)
+        self.assertNotIn("seconds_until", out)
+
+    def test_ready_immediately_no_lock(self):
+        probs = [[0.6, 0.25, 0.15] for _ in range(14)]
+        odds = {"probs": probs, "odds": probs, "src": "pred", "coverage": 14,
+                "pred_coverage": 14, "missing_nos": [], "fallback_nos": [],
+                "lam_nos": [], "weak_nos": [], "pred_at": "2026-12-08 16:00:00",
+                "error": None}
+        with mock.patch.object(svc, "load_prediction_probs", return_value=odds):
+            out = svc.current_ticket("26180")
+        self.assertEqual(out["status"], "ready")
+        self.assertNotIn("publish_at", out)
+        self.assertNotIn("seconds_until", out)
+        self.assertEqual(len(out["ticket"]["per_match"]), 14)
+        self.assertEqual(out["ticket"]["cost"], out["ticket"]["notes"] * 2)
+        self.assertGreaterEqual(out["ticket"]["cost"], svc.BUDGET_MIN)
+        self.assertLessEqual(out["ticket"]["cost"], svc.BUDGET_MAX)
+        self.assertGreater(out["ticket"]["p_all"], 0)
+        self.assertLessEqual(out["ticket"]["p_all"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

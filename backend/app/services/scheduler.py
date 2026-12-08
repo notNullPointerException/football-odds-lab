@@ -17,6 +17,9 @@ from app.services.odds_watch_service import odds_watch_job
 from app.services.sfc_archive_service import sfc_archive_job
 from app.services.sfc_history_service import sfc_result_sync_job
 from app.services.sfc_predict_service import sfc_predict_job
+from app.services.sfc_publish_service import sfc_publish_job
+from app.services.sfc_review_service import sfc_review_job
+from app.services.history_job_service import history_daily_job, history_retry_job
 from app.services.audit_service import audit_cleanup_job
 
 LIVE_INTERVAL_SECONDS = 2 * 60
@@ -93,6 +96,35 @@ _DEFAULT_TASKS = {
                          "interval_seconds": None},
     "sfc_predict_eve":  {"name": "胜负彩赛前预测(晚间)", "start_hour": 19.75, "fn": sfc_predict_job,
                          "interval_seconds": None},
+    # ── 胜负14本期公共结果：停售前 1 小时自动出，所有会员共享 —— 2026-12-08 加 ──
+    # 每 1 分钟检查一次：进入“停售前 70 分钟”准备窗口后，先补齐缺预测的场次，
+    # 再把结果写进 sfc_publications（带 publish_at=停售前 1 小时）。
+    # 窗口只有 10 分钟，5 分钟一检查会吃掉一半，所以间隔压到 60 秒。
+    # 已有 ready 结果（admin 提前发布/自动发布过）绝不覆盖；error 冷却重试且最多 3 次。
+    # 只有 admin 能手动跑预测；这条任务负责系统侧的公共结果，不改变预测算法。
+    "sfc_publish":      {"name": "胜负14公共结果(赛前1小时)", "start_hour": None,
+                         "fn": sfc_publish_job, "interval_seconds": 60},
+    # 上一期复盘：10:45（.75 二进制精确 = 45 分；在 10:15 赛果同步之后）。
+    # 只补最近已开奖且还没有 ready 复盘的一期；赔率/事实/DeepSeek 失败不重试爆炸。
+    # 本期公共结果不在复盘任务里生成 —— 由 sfc_publish 每 1 分钟检查、
+    # 停售前 10 分钟预生成，停售前 1 小时对会员可见。
+    "sfc_review":       {"name": "胜负彩上一期复盘", "start_hour": 10.75, "fn": sfc_review_job,
+                         "interval_seconds": None},
+    # ── 历史数据同步 + 回放（胜负彩 + 竞彩合并）—— 2026-12-08 加 ──────────
+    # 一条函数串行：胜负彩赛果同步 → 竞彩最近 N 天同步 → 胜负彩回放 → 竞彩回放。
+    # 3 依赖 1、4 依赖 2，合并才能保证顺序；拆开时调度器不保证前一个跑完。
+    #
+    # 🔴 为什么还是两条：`_run_loop` 一个 id 一天只能一个 start_hour（同 odds_watch/
+    #    sfc_archive），要一天跑两次只能注册两个 id、共用同一套函数。
+    #
+    # 13:30：在 13:15 胜负彩存档之后，避开 sfc_issues/sfc_issue_matches 并发 upsert；
+    #        欧洲场次早已结束，美洲场次/官方赛果延迟也能兜住。
+    # 20:30：在 19:45 胜负彩预测之后补当天晚场和延迟赛果。
+    # 回放只读本地库、只用市场模型，不调 DeepSeek / API-Football。
+    "history_daily":    {"name": "历史数据同步/回放(午间)", "start_hour": 13.5,
+                         "fn": history_daily_job, "interval_seconds": None},
+    "history_retry":    {"name": "历史数据同步/回放(补跑)", "start_hour": 20.5,
+                         "fn": history_retry_job, "interval_seconds": None},
     # ── 用户操作日志清理 —— 2026-11-25 加 ──────────────────────────
     # 保留 30 天。写日志时本来就有一次「每天最多一回」的兜底清理，这条是
     # 明确的每日定时任务（03:30），保证没流量时也照常清。避开 02:00/02:30/03:00/04:00。
