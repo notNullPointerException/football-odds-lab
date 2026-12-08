@@ -35,10 +35,18 @@ router = APIRouter()
 
 _SFC_URL = ("https://webapi.sporttery.cn/gateway/lottery/getFootBallMatchV1.qry"
             "?param=90,0&isFix=0&pcOrWap=1")
+# 指定期号时只多一个 lotteryDrawNum；不加 sellStatus（加了它会切到「预售」清单，
+# 反而查不到正在卖的那两期，见 2026-12-08 实测）。
+_SFC_ISSUE_URL = _SFC_URL + "&lotteryDrawNum={issue}"
 
 # 15s 内存缓存，防手抖连点打爆赛事接口（与竞彩页同口径）
 _CACHE_TTL = 15.0
 _cache: dict = {"at": 0.0, "payload": None}
+
+# 非当前期的在售期号（2026-12-08 起官网会同时卖两期）：只在用户切过去时按需拉，
+# 不进上面的主缓存，也不写存档 —— 主缓存/公共结果仍只认官网当前期，避免两期串台。
+_LIVE_TTL = 15.0
+_live_cache: dict[str, dict] = {}
 
 # 存档防抖：上游【只返回当前期】，翻期之后这 14 场就永远取不回来了，所以每次拿到
 # payload 都得顺手落库。但页面来回切 tab 会反复命中同一次 fetch，14 行写一遍够了 ——
@@ -341,12 +349,76 @@ def _one_row(r) -> dict:
     return entry
 
 
-def _build_payload() -> dict:
-    data = _http_json(_SFC_URL)
+def _sfc_value(issue: str | None = None) -> dict:
+    """拉上游 payload。issue 为空 = 当前期；给了期号 = 指定期（不传 sellStatus）。
+
+    🔴 2026-12-08 实测：官网在售两期时 `sfclist=['26180','26181']`，`sfcMatch`
+    只给第一期。第二期必须用 `&lotteryDrawNum=26181` 单独拉；**不能加 sellStatus=1**
+    —— 那个参数会切到「预售」清单（26182+），把正在卖的两期排除掉。
+    """
+    issue = str(issue or "").strip()
+    url = _SFC_ISSUE_URL.format(issue=issue) if issue else _SFC_URL
+    data = _http_json(url)
     if data.get("success") is False:
         raise RuntimeError(f"赛事返回错误 {data.get('errorCode')}: {data.get('errorMessage')}")
+    return data.get("value") or {}
 
-    val = data.get("value") or {}
+
+def _sfc_issue_meta(issue: str, s: dict, primary: str | None) -> dict:
+    """一行「在售期号」元数据。字段名与 sfc_issues 尽量对齐，前端不用分两套。"""
+    matches = s.get("matchList") or []
+    return {
+        "issue": str(issue),
+        "lottery_name": s.get("lotteryGameName") or "胜负14",
+        "sale_begin": s.get("lotterySaleBegintime"),
+        "sale_end": s.get("lotterySaleEndtime"),
+        "draw_time": s.get("lotteryDrawTime"),
+        "estimate_draw_time": s.get("estimateDrawTime"),
+        "total_count": len(matches),
+        # 在售期正常不会已有彩果；保留这个字段是为了和 sfc_issues 同形。
+        "drawn": any((m.get("result") or "").strip() for m in matches),
+        "live": True,
+        "current": str(issue) == str(primary or ""),
+    }
+
+
+def _live_issue_meta(val: dict, primary: str | None = None) -> list[dict]:
+    """当前在售的所有期号（通常 1~2 期）。
+
+    `sfclist` 只给期号；除本期外的期号要再拉一次才能拿到自己的 sale_end 和场数。
+    附加期号拉失败只记日志并降级成「只有期号、没有停售时间」，绝不影响本期页面。
+    """
+    s = val.get("sfcMatch") or {}
+    primary = str(primary or s.get("lotteryDrawNum") or "").strip()
+    nums = [str(x).strip() for x in (val.get("sfclist") or []) if str(x).strip()]
+    if not nums and primary:
+        nums = [primary]
+    out, seen = [], set()
+    for issue in nums:
+        if issue in seen:
+            continue
+        seen.add(issue)
+        meta = s if str(s.get("lotteryDrawNum") or "").strip() == issue else None
+        if meta is None:
+            try:
+                meta = _sfc_value(issue).get("sfcMatch") or {}
+            except Exception as e:
+                logger.warning(
+                    f"多场预测附加期号 {issue} 拉取失败(不影响本期): "
+                    f"{type(e).__name__}: {e}")
+                meta = {}
+        if meta and str(meta.get("lotteryDrawNum") or "").strip() == issue:
+            out.append(_sfc_issue_meta(issue, meta, primary))
+        else:
+            out.append({"issue": issue, "lottery_name": "胜负14",
+                        "sale_begin": None, "sale_end": None, "draw_time": None,
+                        "estimate_draw_time": None, "total_count": None,
+                        "drawn": False, "live": True,
+                        "current": issue == primary, "meta_error": True})
+    return out
+
+
+def _payload_from_value(val: dict) -> dict:
     s = val.get("sfcMatch") or {}
     # ⚠️ matchList 为空是【合法状态】（本期已停售 / 已赛后 / 未开售），不是错误。
     # 和竞彩页同一个教训：空 ≠ 拉取失败 —— 不能抛错弹红字，也不能拿旧一期冒充。
@@ -393,7 +465,7 @@ def _build_payload() -> dict:
         })
 
     return {
-        "lottery_name": s.get("lotteryGameName") or "胜负游戏",
+        "lottery_name": s.get("lotteryGameName") or "胜负14",
         "issue": s.get("lotteryDrawNum"),
         "sale_begin": s.get("lotterySaleBegintime"),
         "sale_end": s.get("lotterySaleEndtime"),
@@ -405,6 +477,24 @@ def _build_payload() -> dict:
         "drawn_count": sum(1 for m in matches if m["result"]),
         "matches": matches,
     }
+
+
+def _build_payload(issue: str | None = None, live_issues: bool = False) -> dict:
+    """当前期（issue=None）或指定在售期号的完整 payload。
+
+    live_issues 只给前端期号切换条用：顺手把官网正在卖的第二期也拉一次
+    （多一次上游请求）。存档/预测/CLI 不需要，默认关闭，避免白打上游。
+    """
+    val = _sfc_value(issue)
+    payload = _payload_from_value(val)
+    if live_issues and not issue:
+        try:
+            payload["live_issues"] = _live_issue_meta(val, payload.get("issue"))
+        except Exception as e:
+            logger.warning(f"多场预测在售期号列表拼装失败(不影响本期): "
+                           f"{type(e).__name__}: {e}")
+            payload["live_issues"] = []
+    return payload
 
 
 def _archive_best_effort(payload: dict, force: bool = False) -> dict | None:
@@ -541,7 +631,7 @@ async def sfc_matches(request: Request, refresh: bool = False,
         payload, flags = _cache["payload"], {"cached": True}
     else:
         try:
-            payload = await asyncio.to_thread(_build_payload)
+            payload = await asyncio.to_thread(_build_payload, live_issues=True)
         except Exception as e:
             logger.error(f"多场预测接口拉取失败: {type(e).__name__}: {e}")
             # 拉不到时退回上一次结果，避免页面直接空白
@@ -575,6 +665,60 @@ async def sfc_matches(request: Request, refresh: bool = False,
     # 而且 archive_payload 是幂等 upsert，存一次旧的不会覆盖掉已有的新值。
     await asyncio.to_thread(_archive_best_effort, payload)
     # 存档/缓存必须用全量 payload；只对本次响应剥逐场详情，且不修改缓存对象。
+    lock = _sfc_detail_lock(request, user)
+    if lock:
+        payload = _strip_sfc_detail(payload)
+        flags = {**flags, "detail_locked": True, "detail_lock": lock}
+    else:
+        flags = {**flags, "detail_locked": False}
+    return {**payload, **flags}
+
+
+@router.get("/sfc/live/{issue}")
+async def sfc_live_issue(issue: str, request: Request, response: Response,
+                         refresh: bool = False,
+                         user=Depends(get_current_user)):
+    """某个【在售期号】的实时场次（2026-12-08：官网同时卖两期时切过去看）。
+
+    只读、不存档：存档和公共结果仍以官网当前期（不带 lotteryDrawNum 的那次）为准。
+    上游对已停售/不存在的期号返回空 sfcMatch，这里统一 404，不拿别的期冒充。
+    """
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    issue = str(issue or "").strip()
+    if not re.fullmatch(r"\d{5,6}", issue):
+        raise HTTPException(status_code=404, detail="没有找到这一期在售数据")
+    if refresh and not hit(f"sfc:live:refresh:ip:{client_ip(request)}", 10, 60):
+        raise HTTPException(status_code=429, detail="刷新过于频繁，请稍后再试")
+    if not refresh and not hit(f"sfc:live:ip:{client_ip(request)}", 120, 60):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+
+    now = time.time()
+    ent = _live_cache.get(issue)
+    if not refresh and ent and now - ent["at"] < _LIVE_TTL:
+        payload, flags = ent["payload"], {"cached": True}
+    else:
+        try:
+            payload = await asyncio.to_thread(_build_payload, issue)
+        except Exception as e:
+            logger.error(f"多场预测在售期号 {issue} 拉取失败: {type(e).__name__}: {e}")
+            if ent:
+                payload, flags = ent["payload"], {
+                    "cached": True, "stale": True,
+                    "error": "该期数据暂时不可用，显示上次结果"}
+            else:
+                raise HTTPException(
+                    status_code=502,
+                    detail="该期赛事数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
+        else:
+            if str(payload.get("issue") or "") != issue or not payload.get("matches"):
+                _live_cache.pop(issue, None)
+                raise HTTPException(status_code=404, detail=f"第 {issue} 期当前不在售")
+            if len(_live_cache) >= 8:
+                _live_cache.clear()
+            _live_cache[issue] = {"at": now, "payload": payload}
+            flags = {"cached": False}
+
     lock = _sfc_detail_lock(request, user)
     if lock:
         payload = _strip_sfc_detail(payload)
@@ -671,6 +815,46 @@ async def sfc_issues(request: Request, response: Response,
     history_cache_service.set_json("sfc:issues", filters, out, ttl=300)
     response.headers["X-History-Cache"] = "MISS"
     return out
+
+
+# ── 期号切换（2026-12-08）──────────────────────────────────────────────
+# 胜负14场页原来只能看当前期；这里给「切到往期」两条只读接口。
+# 都用 require_login_or_local：历史分析本来就要求登录（见 /sfc/issues），
+# 期号元数据也只在登录/本机场景下才有意义 —— 游客连往期详情都打不开。
+# 🔴 两个接口都【不触发上游、不写库、不碰预测】，只读 sfc_issues / sfc_issue_matches。
+@router.get("/sfc/issues/recent")
+async def sfc_issue_recent(request: Request, response: Response, limit: int = 12,
+                           _user=Depends(require_login_or_local)):
+    """最近几期的轻量元数据（含当前未开奖期），给期号切换条用。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if not hit(f"sfc:issues:recent:ip:{client_ip(request)}", 60, 60):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+
+    data = await asyncio.to_thread(sfc_archive_service.list_recent_issues, limit)
+    # 当前期以内存里的实时 payload 为准；缓存过期了才退回 DB 最新一期。
+    payload = _cache.get("payload") if time.time() - _cache.get("at", 0) < _CACHE_TTL else None
+    current = (payload or {}).get("issue") or (data[0]["issue"] if data else None)
+    for x in data:
+        x["current"] = (x["issue"] == current)
+    return {"data": data, "current": current}
+
+
+@router.get("/sfc/issue/{issue}")
+async def sfc_issue_detail(issue: str, request: Request, response: Response,
+                           _user=Depends(require_login_or_local)):
+    """指定期号的存档（14 场 + 头级/复盘要点），给期号切换/回看用。"""
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if not re.fullmatch(r"\d{5,6}", issue or ""):
+        raise HTTPException(status_code=404, detail="没有找到这一期的存档")
+    if not hit(f"sfc:issue:ip:{client_ip(request)}", 120, 60):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+
+    d = await asyncio.to_thread(sfc_archive_service.get_issue_review, issue)
+    if d is None:
+        raise HTTPException(status_code=404, detail=f"第 {issue} 期没有存档")
+    return d
 
 
 # ── 下注前校验器（2026-09-29 立）────────────────────────────────────────

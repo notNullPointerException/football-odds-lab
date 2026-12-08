@@ -805,3 +805,39 @@ def latest_issue() -> str | None:
         )).scalar()
     finally:
         db.close()
+
+
+def list_recent_issues(limit: int = 12) -> list[dict]:
+    """胜负14场页「切换期号」用的【轻量】列表：最近几期，含当前未开奖期。
+
+    与 list_issues 的区别（别合并）：
+      · list_issues 只给已开奖期、带整期复盘，给历史页用；
+      · 这个只给期号/停售/开奖/是否开奖，给期号切换条用，绝不触发上游、不读 14 场。
+    只列至少有一条场次存档的期，避免按钮点进去一片空白。
+    """
+    _ensure_once()
+    limit = max(1, min(int(limit or 12), 50))
+    db = SessionLocal()
+    try:
+        rows = db.execute(text(
+            """SELECT i.issue, i.lottery_name, i.sale_end, i.draw_time, i.total_count,
+                      (i.lottery_draw_result IS NOT NULL
+                       AND TRIM(i.lottery_draw_result) <> '') AS drawn
+               FROM sfc_issues i
+               WHERE EXISTS (SELECT 1 FROM sfc_issue_matches m WHERE m.issue = i.issue)
+               ORDER BY COALESCE(i.sale_end, i.created_at) DESC, i.issue DESC
+               LIMIT :lim"""), {"lim": limit}).mappings().all()
+    finally:
+        db.close()
+
+    def _at(v):
+        return v.strftime("%Y-%m-%d %H:%M:%S") if v else None
+
+    return [{
+        "issue": r["issue"],
+        "lottery_name": r["lottery_name"],
+        "sale_end": _at(r["sale_end"]),
+        "draw_time": _at(r["draw_time"]),
+        "total_count": r["total_count"],
+        "drawn": bool(r["drawn"]),
+    } for r in rows]

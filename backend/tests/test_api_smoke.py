@@ -414,6 +414,35 @@ class ApiSmokeTest(unittest.TestCase):
             self.assertTrue(m["home"] and m["away"])
             self.assertIn("kickoff", m)
 
+    def test_sfc_live_issues_and_second_issue(self):
+        """官网同时卖两期时：列表能列出两期，第二期有独立停售时间和 14 场。
+
+        上游只卖一期时跳过（不是失败）；两期都用同一套字段，前端靠 current 区分本期。
+        """
+        r = self.c.get("/api/sfc/matches")
+        self.assertEqual(r.status_code, 200)
+        d = r.json()
+        issues = d.get("live_issues")
+        if not isinstance(issues, list) or len(issues) < 2:
+            self.skipTest("当前官网只有一期在售")
+        self.assertEqual(sum(1 for x in issues if x.get("current")), 1)
+        second = next(x for x in issues if not x.get("current"))
+        self.assertRegex(str(second.get("issue") or ""), r"^\d{5,6}$")
+        self.assertTrue(second.get("sale_end"))
+        self.assertEqual(second.get("total_count"), 14)
+
+        r2 = self.c.get(f"/api/sfc/live/{second['issue']}")
+        self.assertEqual(r2.status_code, 200)
+        d2 = r2.json()
+        self.assertEqual(str(d2.get("issue")), str(second["issue"]))
+        self.assertEqual(d2.get("sale_end"), second.get("sale_end"))
+        self.assertEqual(len(d2.get("matches") or []), 14)
+        self.assertEqual(d2.get("total_count"), len(d2["matches"]))
+
+        # 不存在/已停售的期号必须 404，不能拿当前期冒充
+        r3 = self.c.get("/api/sfc/live/99999")
+        self.assertEqual(r3.status_code, 404)
+
     def test_sfc_issues(self):
         r = self.c.get("/api/sfc/issues")
         self.assertEqual(r.status_code, 200)
