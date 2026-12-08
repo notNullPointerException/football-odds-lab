@@ -2065,14 +2065,16 @@ function renderSfcIssueDays() {
     if (!o || !o.issue || rows.some(r => r.issue === o.issue)) continue;
     rows.push(o);
   }
-  if (!rows.length) {
+  // 口径（2026-12-08）：已经开奖的期不在胜负14场里显示；停售等开奖的期保留。
+  const shown = rows.filter(r => !r.drawn);
+  if (!shown.length) {
     box.style.display = "none";
     box.innerHTML = "";
     return;
   }
-  const selected = sfc.selected || (live && live.issue) || rows[0].issue;
+  const selected = sfc.selected || (live && live.issue) || shown[0].issue;
   box.style.display = "flex";
-  box.innerHTML = rows.map(r => {
+  box.innerHTML = shown.map(r => {
     const on = r.issue === selected;
     const isCurrent = !!(r.current || (live && r.issue === live.issue));
     const status = isCurrent ? "本期" : (r.live ? "在售" : (r.drawn ? "已开奖" : "已停售"));
