@@ -9,7 +9,7 @@
   :root{
     --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a3040;
     --fg:#e6e9ef; --dim:#8b93a5; --dim2:#5d6678;
-    --acc:#4a9eff; --ok:#2ecc71; --bad:#ff5f6d; --warn:#ffb020;
+    --acc:#4a9eff; --ok:#2ecc71; --bad:#ff5f6d; --warn:#ffb020; --purple:#a78bfa;
   }
   *{box-sizing:border-box}
   body{
@@ -23,14 +23,24 @@
     padding:10px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;
   }
   h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.3px}
-  main{max-width:1180px;margin:0 auto;padding:18px}
-  .bar{
-    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
-    background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;
+  .sub{color:var(--dim2);font-size:12px}
+  main{max-width:1080px;margin:0 auto;padding:18px}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    overflow:hidden;
   }
+  .filters{padding:12px 14px}
+  .kinds{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+  .kind{
+    background:transparent;border:1px solid var(--line);color:var(--dim);
+    padding:6px 12px;border-radius:999px;cursor:pointer;font-size:12px;
+  }
+  .kind:hover{color:var(--fg);border-color:var(--dim2)}
+  .kind.on{background:rgba(74,158,255,.15);border-color:rgba(74,158,255,.55);color:var(--acc)}
+  .bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .bar label{color:var(--dim);font-size:12px}
   input,select,button{font-family:inherit;font-size:13px}
-  input[type=text],select{
+  input[type=text],input[type=number],select{
     background:var(--bg);border:1px solid var(--line);color:var(--fg);
     padding:6px 9px;border-radius:7px;outline:none;
   }
@@ -52,98 +62,164 @@
   }
   a.ghost-link:hover{color:var(--fg);border-color:var(--dim2)}
   .hint{color:var(--dim2);font-size:12px}
-  .card{
-    background:var(--panel);border:1px solid var(--line);border-radius:10px;
-    margin-top:12px;overflow:hidden;
-  }
-  .card>.hd{
+  .feed-card{margin-top:12px}
+  .feed-card>.hd{
     padding:11px 14px;border-bottom:1px solid var(--line);
     display:flex;align-items:center;gap:10px;flex-wrap:wrap;
   }
-  .card>.bd{padding:0;overflow:auto}
-  .pager{
-    display:flex;align-items:center;justify-content:flex-end;gap:10px;
-    padding:10px 14px;border-top:1px solid var(--line);flex-wrap:wrap;
+  .retention{
+    margin-left:auto;color:var(--dim2);font-size:11px;
+    border:1px solid var(--line);border-radius:999px;padding:2px 9px;
   }
-  table{width:100%;border-collapse:collapse}
-  th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);font-size:13px}
-  th{color:var(--dim);font-weight:500;font-size:11px;letter-spacing:.6px;text-transform:uppercase}
-  tbody tr:hover{background:var(--panel2)}
-  /* 手机端（<=720px）：宽表改成竖向卡片，每个 td 的 data-label 当行标题 */
+  .feed{min-height:120px}
+  .day{
+    display:flex;align-items:baseline;gap:8px;
+    padding:9px 16px;background:var(--panel2);
+    border-bottom:1px solid var(--line);
+    color:var(--dim);font-size:12px;
+  }
+  .day b{color:var(--fg);font-size:12px;font-weight:600}
+  .log-row{
+    display:grid;grid-template-columns:58px 104px minmax(0,1fr) 200px;
+    gap:14px;align-items:center;
+    padding:11px 16px;border-bottom:1px solid var(--line);
+  }
+  .log-row:last-child{border-bottom:none}
+  .log-row:hover{background:rgba(255,255,255,.018)}
+  .log-time{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
+  .log-user{
+    color:var(--fg);font-weight:600;font-size:13px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .log-act{display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap}
+  .log-act .txt{min-width:0;overflow-wrap:anywhere}
+  .log-act b{font-weight:600}
+  .log-dev{
+    color:var(--dim2);font-size:11px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .chip{
+    display:inline-block;flex:0 0 auto;border-radius:5px;
+    padding:1px 7px;font-size:11px;line-height:1.55;
+    border:1px solid transparent;
+  }
+  .chip.nav{color:var(--acc);background:rgba(74,158,255,.12);border-color:rgba(74,158,255,.3)}
+  .chip.button{color:var(--warn);background:rgba(255,176,32,.1);border-color:rgba(255,176,32,.28)}
+  .chip.auth{color:var(--ok);background:rgba(46,204,113,.1);border-color:rgba(46,204,113,.28)}
+  .chip.admin{color:var(--purple);background:rgba(167,139,250,.1);border-color:rgba(167,139,250,.28)}
+  .chip.misc{color:var(--dim);background:rgba(139,147,165,.1);border-color:rgba(139,147,165,.25)}
+  .chip.fail{color:var(--bad);background:rgba(255,95,109,.1);border-color:rgba(255,95,109,.3)}
+  .verb{color:var(--dim);font-size:12px}
+  .pager{
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding:10px 14px;border-top:1px solid var(--line);
+  }
+  .pager .grow{flex:1}
+  .pager-btns{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+  .pager-btns button{
+    min-width:32px;padding:5px 9px;border-radius:6px;
+    background:transparent;border:1px solid var(--line);color:var(--dim);
+    cursor:pointer;font-size:12px;font-variant-numeric:tabular-nums;
+  }
+  .pager-btns button:hover:not(:disabled):not(.on){color:var(--fg);border-color:var(--dim2)}
+  .pager-btns button.on{background:rgba(74,158,255,.16);border-color:rgba(74,158,255,.55);color:var(--acc);cursor:default}
+  .pager-btns button:disabled{opacity:.35;cursor:not-allowed}
+  .pager-btns .gap{color:var(--dim2);padding:0 2px;font-size:12px}
+  .pager-size{display:flex;align-items:center;gap:6px;color:var(--dim2);font-size:12px}
+  .pager-size select{padding:4px 7px;font-size:12px}
+  .empty{padding:28px 14px;text-align:center;color:var(--dim2)}
+  .foot{
+    margin-top:10px;color:var(--dim2);font-size:12px;line-height:1.8;
+  }
+  .foot b{color:var(--dim);font-weight:500}
   @media(max-width:720px){
     header{padding:10px 14px}
+    .sub{display:none}
     main{padding:14px}
-    .rtable{display:block;width:100%}
-    .rtable thead{display:none}
-    .rtable tbody{display:block}
-    .rtable tr{display:block;padding:12px 14px;border-bottom:1px solid var(--line)}
-    .rtable tr:last-child{border-bottom:none}
-    .rtable tr:hover{background:transparent}
-    .rtable td{display:block;width:auto;padding:0;border:none;margin-top:10px}
-    .rtable td:first-child{margin-top:0}
-    .rtable td[data-label]::before{
-      content:attr(data-label);display:block;color:var(--dim2);
-      font-size:10px;letter-spacing:.6px;margin-bottom:3px;
+    .filters{padding:11px 12px}
+    .bar{gap:8px}
+    .bar .grow{flex:1 1 100%}
+    .feed-card>.hd{padding:10px 12px}
+    .day{padding:8px 12px}
+    .log-row{
+      grid-template-columns:auto 1fr;gap:3px 8px;padding:11px 12px;
     }
+    .log-time{grid-column:1;grid-row:1}
+    .log-user{grid-column:2;grid-row:1;justify-self:end;max-width:60%}
+    .log-act{grid-column:1/-1;grid-row:2;margin-top:2px}
+    .log-dev{grid-column:1/-1;grid-row:3;margin-top:1px}
+    .pager{padding:10px 12px}
+    .pager .grow{display:none}
+    .pager-btns{order:1}
+    .pager-size{order:2;margin-left:auto}
   }
 </style>
 </head>
 <body>
 <header>
   <h1>用户操作日志</h1>
-  <span class="hint" id="who"></span>
+  <span class="sub">菜单浏览 · 按钮点击 · 登录记录</span>
   <span style="flex:1"></span>
+  <span class="hint" id="who"></span>
   <a class="ghost-link" href="/">返回预测台</a>
 </header>
 <main>
-  <div class="bar">
-    <span style="display:flex;align-items:center;gap:6px">
-      <label for="f-user">用户名</label>
-      <input id="f-user" type="text" placeholder="全部用户" autocomplete="off"
-             autocapitalize="none" autocorrect="off" spellcheck="false">
-    </span>
-    <span style="display:flex;align-items:center;gap:6px">
-      <label for="f-type">类型</label>
-      <select id="f-type">
-        <option value="">全部</option>
-        <option value="api">接口</option>
-        <option value="menu">菜单</option>
-        <option value="auth">登录/注册</option>
-      </select>
-    </span>
-    <span style="display:flex;align-items:center;gap:6px">
-      <label for="f-days">时间</label>
-      <select id="f-days">
-        <option value="1">今天</option>
-        <option value="7" selected>近 7 天</option>
-        <option value="30">近 30 天</option>
-      </select>
-    </span>
-    <span style="display:flex;align-items:center;gap:8px;flex:1;min-width:220px">
-      <input id="f-keyword" type="text" placeholder="路径 / 动作关键词" autocomplete="off" style="flex:1">
-      <button class="act" id="btn-search">查询</button>
-      <button class="ghost" id="btn-reset">重置</button>
-    </span>
-  </div>
+  <section class="card filters">
+    <div class="kinds" id="kinds">
+      <button class="kind on" data-kind="activity">全部动态</button>
+      <button class="kind" data-kind="nav">菜单浏览</button>
+      <button class="kind" data-kind="button">按钮点击</button>
+      <button class="kind" data-kind="auth">登录 / 账号</button>
+      <button class="kind" data-kind="admin">管理操作</button>
+    </div>
+    <div class="bar">
+      <span style="display:flex;align-items:center;gap:6px">
+        <label for="f-user">用户名</label>
+        <input id="f-user" type="text" placeholder="全部用户" autocomplete="off"
+               autocapitalize="none" autocorrect="off" spellcheck="false" style="width:130px">
+      </span>
+      <span style="display:flex;align-items:center;gap:6px">
+        <label for="f-days">时间</label>
+        <select id="f-days">
+          <option value="1">今天</option>
+          <option value="7" selected>近 7 天</option>
+          <option value="30">近 30 天</option>
+        </select>
+      </span>
+      <span class="grow" style="display:flex;align-items:center;gap:8px;min-width:220px">
+        <input id="f-keyword" type="text" placeholder="搜菜单名 / 操作内容" autocomplete="off" style="flex:1">
+        <button class="act" id="btn-search">查询</button>
+        <button class="ghost" id="btn-reset">重置</button>
+      </span>
+    </div>
+  </section>
 
-  <div class="card">
-    <div class="hd"><b style="font-size:13px">记录</b>
-      <span class="hint" id="total"></span></div>
-    <div class="bd">
-      <table class="rtable">
-        <thead><tr><th>时间</th><th>用户</th><th>类型</th><th>动作 / 路径</th><th>参数</th><th>状态</th><th>IP / 设备</th><th>耗时</th></tr></thead>
-        <tbody id="rows"><tr><td colspan="8" class="hint">加载中 …</td></tr></tbody>
-      </table>
+  <section class="card feed-card">
+    <div class="hd">
+      <b style="font-size:13px">动态记录</b>
+      <span class="hint" id="total"></span>
+      <span class="retention">保留 30 天</span>
+    </div>
+    <div class="feed" id="feed">
+      <div class="empty">加载中 …</div>
     </div>
     <div class="pager">
-      <button class="ghost" id="btn-prev">上一页</button>
-      <span class="hint" id="page-info">–</span>
-      <button class="ghost" id="btn-next">下一页</button>
+      <span class="hint num" id="page-info">–</span>
+      <span class="grow"></span>
+      <span class="pager-btns" id="pager-btns"></span>
+      <label class="pager-size">每页
+        <select id="f-size">
+          <option value="20">20</option>
+          <option value="50">50</option>
+          <option value="100">100</option>
+        </select> 条
+      </label>
     </div>
-  </div>
+  </section>
 
-  <p class="hint" style="margin-top:10px">
-    日志保留 30 天，每天 03:30 自动清理；只记录菜单/按钮和接口访问，不记录请求体（密码、验证码不会出现）。
+  <p class="foot">
+    日志保留 <b>30 天</b>，每天 <b>03:30</b> 自动清理；页面只展示菜单浏览、按钮点击、登录/账号和管理操作，
+    不展示接口地址。只记录动作与设备信息，不记录请求体（密码、验证码不会出现）。
   </p>
 </main>
 
@@ -155,20 +231,53 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g,
   c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 
 const token = localStorage.getItem("token") || "";
-const state = { page: 1, pageSize: 50, total: 0 };
+const state = {
+  page: 1,
+  pageSize: Number(localStorage.getItem("audit_page_size") || 20) || 20,
+  total: 0,
+  kind: "activity",
+};
 
-function typeLabel(t) {
-  const label = { api: "接口", menu: "菜单", auth: "登录/注册" }[t] || t || "–";
-  const color = t === "auth" ? "var(--ok)" : t === "menu" ? "var(--warn)" : "var(--dim2)";
-  return `<span style="color:${color}">${esc(label)}</span>`;
-}
+const KIND_LABEL = { nav: "菜单", button: "按钮", auth: "登录/账号",
+                     admin: "管理", misc: "操作" };
 
 function uaShort(ua) {
   const s = String(ua || "");
   if (!s) return "";
   const dev = (s.match(/iPhone|iPad|Android|Windows|Macintosh|Linux/) || [""])[0];
   const br = (s.match(/(?:Edg|Chrome|Firefox|Safari|MicroMessenger)[\/ ][\d.]+/) || [""])[0];
-  return [dev, br].filter(Boolean).join(" · ") || s.slice(0, 24);
+  return [dev, br].filter(Boolean).join(" · ") || s.slice(0, 28);
+}
+
+function classify(r) {
+  if (r.action_type === "auth") return { cls: "auth", label: "登录/账号", verb: "", text: r.action || "–" };
+  if (r.action_type === "admin") return { cls: "admin", label: "管理", verb: "", text: r.action || "–" };
+  const a = String(r.action || "");
+  if (a.startsWith("浏览：")) return { cls: "nav", label: "菜单", verb: "浏览了", text: a.slice(3) };
+  if (a.startsWith("菜单：")) return { cls: "nav", label: "菜单", verb: "浏览了", text: a.slice(3) };
+  if (a.startsWith("按钮：")) return { cls: "button", label: "按钮", verb: "点击了", text: a.slice(3) };
+  if (r.action_type === "button") return { cls: "button", label: "按钮", verb: "点击了", text: a || "–" };
+  return { cls: "misc", label: "操作", verb: "", text: a || "–" };
+}
+
+function pad2(n) { return String(n).padStart(2, "0"); }
+function ymd(d) { return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); }
+
+function dayLabel(day) {
+  const today = new Date();
+  if (day === ymd(today)) return "今天";
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  if (day === ymd(y)) return "昨天";
+  const d = new Date(day + "T00:00:00");
+  if (isNaN(d.getTime())) return day;
+  const wd = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][d.getDay()] || "";
+  return day.slice(5, 7) + " 月 " + day.slice(8, 10) + " 日 " + wd;
+}
+
+function daySub(day) {
+  const d = new Date(day + "T00:00:00");
+  if (isNaN(d.getTime())) return day;
+  return ymd(d) === ymd(new Date()) ? day.slice(5) : "";
 }
 
 async function apiGet(path) {
@@ -189,100 +298,167 @@ function useQueryParams() {
   const q = new URLSearchParams(location.search);
   const user = q.get("user") || q.get("username") || "";
   if (user) $("#f-user").value = user;
-  const type = q.get("type") || q.get("action_type") || "";
-  if (["api", "menu", "auth"].includes(type)) $("#f-type").value = type;
+  const kind = q.get("kind") || "";
+  if (["activity", "nav", "button", "auth", "admin"].includes(kind)) setKind(kind, false);
   const days = q.get("days") || "";
   if (["1", "7", "30"].includes(days)) $("#f-days").value = days;
   const kw = q.get("keyword") || "";
   if (kw) $("#f-keyword").value = kw;
 }
 
+function setKind(kind, reload) {
+  state.kind = kind || "activity";
+  document.querySelectorAll("#kinds .kind").forEach(b => {
+    b.classList.toggle("on", b.dataset.kind === state.kind);
+  });
+  if (reload !== false) load(1);
+}
+
+function renderRows(items) {
+  if (!items.length) {
+    $("#feed").innerHTML = `<div class="empty">没有符合条件的行为记录</div>`;
+    return;
+  }
+  let lastDay = "";
+  $("#feed").innerHTML = items.map(r => {
+    const day = String(r.created_at || "").slice(0, 10);
+    let head = "";
+    if (day && day !== lastDay) {
+      lastDay = day;
+      const sub = daySub(day);
+      head = `<div class="day"><b>${esc(dayLabel(day))}</b>`
+        + (sub ? `<span>${esc(sub)}</span>` : "") + `</div>`;
+    }
+    const c = classify(r);
+    const failed = /失败|错误/.test(c.text)
+      || (r.status_code != null && r.status_code >= 400);
+    const time = String(r.created_at || "").slice(11, 16) || "–";
+    const device = uaShort(r.ua);
+    const ip = String(r.ip || "");
+    const devText = [device, ip].filter(Boolean).join(" · ");
+    return head + `<div class="log-row">`
+      + `<div class="log-time">${esc(time)}</div>`
+      + `<div class="log-user" title="${esc(r.username || "")}">${esc(r.username || r.user_id || "–")}</div>`
+      + `<div class="log-act">`
+      + `<span class="chip ${c.cls}">${esc(c.label)}</span>`
+      + (failed ? `<span class="chip fail">失败</span>` : "")
+      + (c.verb ? `<span class="verb">${esc(c.verb)}</span>` : "")
+      + `<span class="txt"><b>${esc(c.text)}</b></span>`
+      + `</div>`
+      + `<div class="log-dev" title="${esc(r.ua || "")} ${esc(ip)}">${esc(devText || "–")}</div>`
+      + `</div>`;
+  }).join("");
+}
+
+function pageNumbers(cur, total) {
+  const set = new Set([1, total]);
+  for (let i = Math.max(2, cur - 2); i <= Math.min(total - 1, cur + 2); i++) set.add(i);
+  const arr = [...set].filter(n => n >= 1 && n <= total).sort((a, b) => a - b);
+  const out = [];
+  let prev = 0;
+  for (const n of arr) {
+    if (n - prev > 1) out.push("…");
+    out.push(n);
+    prev = n;
+  }
+  return out;
+}
+
+function renderPager(pages) {
+  const btns = [];
+  btns.push(`<button data-page="1" ${state.page <= 1 ? "disabled" : ""}>首页</button>`);
+  btns.push(`<button data-page="${state.page - 1}" ${state.page <= 1 ? "disabled" : ""}>上一页</button>`);
+  for (const n of pageNumbers(state.page, pages)) {
+    if (n === "…") { btns.push(`<span class="gap">…</span>`); continue; }
+    btns.push(`<button class="${n === state.page ? "on" : ""}" data-page="${n}" ${n === state.page ? "disabled" : ""}>${n}</button>`);
+  }
+  btns.push(`<button data-page="${state.page + 1}" ${state.page >= pages ? "disabled" : ""}>下一页</button>`);
+  btns.push(`<button data-page="${pages}" ${state.page >= pages ? "disabled" : ""}>末页</button>`);
+  $("#pager-btns").innerHTML = btns.join("");
+  $("#page-info").textContent = `第 ${state.page} / ${pages} 页 · 共 ${state.total} 条`;
+}
+
 async function load(page) {
   const p = Math.max(1, page || 1);
-  const qs = new URLSearchParams({ page: p, page_size: state.pageSize, days: $("#f-days").value || "7" });
+  const qs = new URLSearchParams({
+    page: p,
+    page_size: state.pageSize,
+    days: $("#f-days").value || "7",
+    kind: state.kind,
+  });
   const user = $("#f-user").value.trim();
-  const type = $("#f-type").value;
   const kw = $("#f-keyword").value.trim();
   if (user) qs.set("username", user);
-  if (type) qs.set("action_type", type);
   if (kw) qs.set("keyword", kw);
 
-  const tb = $("#rows");
-  tb.innerHTML = `<tr><td colspan="8" class="hint">加载中 …</td></tr>`;
+  $("#feed").innerHTML = `<div class="empty">加载中 …</div>`;
   try {
     const b = await apiGet("/api/audit/logs?" + qs.toString());
     const items = b.items || [];
     state.page = b.page || p;
     state.total = b.total || 0;
-    tb.innerHTML = items.map(r => {
-      let act;
-      if (r.action_type === "api") {
-        act = `${esc(r.method || "")} <span class="hint">${esc(r.path || "")}</span>`;
-      } else {
-        act = `<b>${esc(r.action || "–")}</b> <span class="hint">${esc(r.path || "")}</span>`;
-      }
-      const st = r.status_code == null ? "–"
-        : `<span style="color:${r.status_code >= 400 ? "var(--bad)" : "var(--ok)"}">${r.status_code}</span>`;
-      const ua = r.ua
-        ? `<span class="hint" title="${esc(r.ua)}">${esc(uaShort(r.ua))}</span>` : "";
-      const dur = r.duration_ms == null ? "–" : `${r.duration_ms} ms`;
-      return `<tr>` +
-        `<td data-label="时间">${esc(r.created_at || "–")}</td>` +
-        `<td data-label="用户">${esc(r.username || r.user_id || "–")}</td>` +
-        `<td data-label="类型">${typeLabel(r.action_type)}</td>` +
-        `<td data-label="动作 / 路径">${act}</td>` +
-        `<td data-label="参数">${esc((r.query || "").slice(0, 200)) || "–"}</td>` +
-        `<td data-label="状态">${st}</td>` +
-        `<td data-label="IP / 设备">${esc(r.ip || "–")} ${ua}</td>` +
-        `<td data-label="耗时">${dur}</td>` +
-        `</tr>`;
-    }).join("") || `<tr><td colspan="8" class="hint">没有记录</td></tr>`;
+    renderRows(items);
 
     const pages = Math.max(1, Math.ceil(state.total / state.pageSize));
+    if (state.page > pages) { load(pages); return; }
+    renderPager(pages);
     $("#total").textContent = user ? `${user} · 共 ${state.total} 条` : `共 ${state.total} 条`;
     document.title = (user ? user + " 的操作日志" : "用户操作日志") + " · AI Football";
-    $("#page-info").textContent = `第 ${state.page} / ${pages} 页`;
-    $("#btn-prev").disabled = state.page <= 1;
-    $("#btn-next").disabled = state.page >= pages;
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=21"); return; }
-    tb.innerHTML = `<tr><td colspan="8" style="color:var(--bad)">${esc(e.message)}</td></tr>`;
+    if (e.status === 401) { location.replace("/login.html?v=22"); return; }
+    $("#feed").innerHTML = `<div class="empty" style="color:var(--bad)">${esc(e.message)}</div>`;
+    $("#pager-btns").innerHTML = "";
+    $("#page-info").textContent = "–";
   }
 }
 
+$("#kinds").addEventListener("click", ev => {
+  const b = ev.target.closest(".kind");
+  if (!b) return;
+  setKind(b.dataset.kind, true);
+});
 $("#btn-search").addEventListener("click", () => load(1));
 $("#btn-reset").addEventListener("click", () => {
   $("#f-user").value = "";
-  $("#f-type").value = "";
-  $("#f-days").value = "7";
   $("#f-keyword").value = "";
+  $("#f-days").value = "7";
+  setKind("activity", false);
   load(1);
 });
-$("#btn-prev").addEventListener("click", () => load(state.page - 1));
-$("#btn-next").addEventListener("click", () => load(state.page + 1));
+$("#f-days").addEventListener("change", () => load(1));
+$("#f-size").addEventListener("change", () => {
+  state.pageSize = Number($("#f-size").value) || 20;
+  localStorage.setItem("audit_page_size", state.pageSize);
+  load(1);
+});
+$("#pager-btns").addEventListener("click", ev => {
+  const b = ev.target.closest("button[data-page]");
+  if (!b || b.disabled) return;
+  const p = Number(b.dataset.page);
+  if (p >= 1 && p !== state.page) load(p);
+});
 ["f-user", "f-keyword"].forEach(id => {
   $("#" + id).addEventListener("keydown", e => { if (e.key === "Enter") load(1); });
 });
-$("#f-type").addEventListener("change", () => load(1));
-$("#f-days").addEventListener("change", () => load(1));
 
 (async function boot() {
-  if (!token) { location.replace("/login.html?v=21"); return; }
+  if (!token) { location.replace("/login.html?v=22"); return; }
   try {
     const me = await apiGet("/api/auth/me");
     if (me.role !== "admin") {
       document.querySelector("main").innerHTML =
-        `<div class="card"><div class="hd"><b>无权限</b></div>
-         <div style="padding:14px" class="hint">操作日志仅管理员可查看。</div></div>`;
+        `<div class="card"><div class="empty">操作日志仅管理员可查看。</div></div>`;
       return;
     }
     $("#who").textContent = "当前管理员：" + me.username;
   } catch (e) {
-    if (e.status === 401) { location.replace("/login.html?v=21"); return; }
+    if (e.status === 401) { location.replace("/login.html?v=22"); return; }
     document.querySelector("main").innerHTML =
-      `<div class="card"><div style="padding:14px;color:var(--bad)">${esc(e.message)}</div></div>`;
+      `<div class="card"><div class="empty" style="color:var(--bad)">${esc(e.message)}</div></div>`;
     return;
   }
+  if (![20, 50, 100].includes(state.pageSize)) state.pageSize = 20;
+  $("#f-size").value = String(state.pageSize);
   useQueryParams();
   load(1);
 })();

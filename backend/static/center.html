@@ -208,10 +208,10 @@ let currentIsAdmin = false;
 
 async function loadUser() {
   const token = localStorage.getItem("token");
-  if (!token) { location.href = "/login.html?v=21"; return; }
+  if (!token) { location.href = "/login.html?v=22"; return; }
   try {
     const r = await fetch("/api/auth/me", { headers: { Authorization: "Bearer " + token } });
-    if (!r.ok) { location.href = "/login.html?v=21"; return; }
+    if (!r.ok) { location.href = "/login.html?v=22"; return; }
     const me = await r.json();
     $("#uc-username").textContent = me.username || "-";
     const emailEl = $("#uc-email");
@@ -266,7 +266,7 @@ async function loadUser() {
   } catch(e) {
     // 后端真的挂了就跳维护页；只是 token/接口异常才回登录页
     if (await redirectToMaintenanceIfDown()) return;
-    location.href = "/login.html?v=21";
+    location.href = "/login.html?v=22";
   }
 }
 
@@ -379,7 +379,7 @@ $("#pay-close").onclick = () => {
       });
       if (r.status === 401) {
         localStorage.removeItem("token");
-        location.href = "/login.html?v=21";
+        location.href = "/login.html?v=22";
       }
     } catch (e) {}
   }, 10 * 60 * 1000);

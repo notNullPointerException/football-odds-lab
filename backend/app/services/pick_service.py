@@ -28,11 +28,12 @@ import time
 
 from sqlalchemy import text
 
-# (key, lo, hi, 中文标签) —— lo 含、hi 不含
+# (key, lo, hi, 中文标签) —— lo 含、hi 不含。
+# 只用「历史命中」描述，不写「稳/包/必/保证」等承诺性措辞：足球是圆的。
 _TIERS = [
-    ("S", 0.0, 1.10, "极稳"),
-    ("A+", 1.10, 1.20, "很稳"),
-    ("A", 1.20, 1.30, "稳健"),
+    ("S", 0.0, 1.10, "高命中"),
+    ("A+", 1.10, 1.20, "较高命中"),
+    ("A", 1.20, 1.30, "中等命中"),
     ("B", 1.30, 1.40, "可看"),
 ]
 _TIER_BY_KEY = {t[0]: t for t in _TIERS}
@@ -181,6 +182,9 @@ def build_picks(days: list, limit: int = 12) -> list:
                 "side_label": _SIDE_NAMES[side],
                 "odds": round(fav, 3),
                 "market_prob": round(p, 4) if isinstance(p, (int, float)) else None,
+                # 精选腿来自胜平负，只能跟着 HAD 的单关状态走；
+                # hhad 单关不代表这一注能单场投。缺字段一律 False（别默认能单关）。
+                "single": bool(had.get("single")),
                 "tier": tier,
                 "tier_label": t.get("label"),
                 "hist_n": t.get("n"),

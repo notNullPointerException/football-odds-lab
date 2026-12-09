@@ -1,0 +1,321 @@
+"""竞彩单场五项玩法 UI 冒烟：只给概率/复式覆盖，不给方向；PC 与 390px 手机不溢出。"""
+import base64, json, os, subprocess, sys, time, urllib.request
+import websocket
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+from app.services.jc_play_service import build_plays
+
+CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+BASE = "http://127.0.0.1:8000"
+results = []
+
+EASY_XGB = {"win_home": 0.82, "win_draw": 0.13, "win_away": 0.05,
+            "lambda_home": 2.4, "lambda_away": 0.6, "handicap": "主让2球"}
+EASY_JC = {"had": {"h": 1.25, "d": 5.2, "a": 9.0, "devig": [0.80, 0.14, 0.06]}}
+HARD_XGB = {"win_home": 0.40, "win_draw": 0.28, "win_away": 0.32,
+            "lambda_home": 1.45, "lambda_away": 1.30, "handicap": "主让0球"}
+HARD_JC = {"had": {"h": 2.35, "d": 3.3, "a": 3.0, "devig": [0.39, 0.28, 0.33]},
+           "hhad": {"line": -1, "side": "home"}}
+EASY_PLAYS = build_plays(EASY_XGB, EASY_JC)
+HARD_PLAYS = build_plays(HARD_XGB, HARD_JC)
+MODEL_ONLY_PLAYS = build_plays(EASY_XGB, None)
+
+
+def check(name, ok, detail=""):
+    results.append((name, ok, detail))
+    print(("PASS " if ok else "FAIL ") + name + ((" | " + str(detail)) if detail else ""))
+
+
+class Page:
+    def __init__(self, port, profile, width=1440, height=1000, mobile=False):
+        subprocess.run(["rm", "-rf", profile])
+        self.proc = subprocess.Popen(
+            [CHROME, "--headless=new", f"--remote-debugging-port={port}",
+             f"--user-data-dir={profile}", "--no-first-run", "--disable-gpu",
+             "--remote-allow-origins=*", "about:blank"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pages = None
+        for _ in range(100):
+            try:
+                pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json"))
+                if pages:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.2)
+        page = next(p for p in pages if p["type"] == "page")
+        self.ws = websocket.create_connection(page["webSocketDebuggerUrl"], timeout=30,
+                                              origin=f"http://127.0.0.1:{port}")
+        self.n = 0
+        self.cmd("Page.enable")
+        self.cmd("Runtime.enable")
+        self.cmd("Network.enable")
+        self.cmd("Network.setCacheDisabled", {"cacheDisabled": True})
+        self.cmd("Emulation.setDeviceMetricsOverride", {
+            "width": width, "height": height, "deviceScaleFactor": 1, "mobile": mobile})
+
+    def cmd(self, method, params=None):
+        self.n += 1
+        self.ws.send(json.dumps({"id": self.n, "method": method, "params": params or {}}))
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == self.n:
+                if "error" in msg:
+                    raise RuntimeError(msg["error"])
+                return msg.get("result", {})
+
+    def js(self, expr):
+        r = self.cmd("Runtime.evaluate", {"expression": expr, "awaitPromise": True,
+                                          "returnByValue": True})
+        if r.get("exceptionDetails"):
+            raise RuntimeError(r["exceptionDetails"].get("text"))
+        return r.get("result", {}).get("value")
+
+    def goto(self, path):
+        self.cmd("Page.navigate", {"url": BASE + path})
+
+    def wait(self, expr, timeout=15):
+        end = time.time() + timeout
+        last = None
+        while time.time() < end:
+            try:
+                last = self.js(expr)
+                if last:
+                    return last
+            except Exception as e:
+                last = "err:" + str(e)
+            time.sleep(0.25)
+        return last
+
+    def shot(self, path):
+        r = self.cmd("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": True})
+        open(path, "wb").write(base64.b64decode(r["data"]))
+
+    def close(self):
+        try:
+            self.ws.close()
+        except Exception:
+            pass
+        self.proc.terminate()
+        try:
+            self.proc.wait(timeout=5)
+        except Exception:
+            self.proc.kill()
+
+
+EVAL = {
+    "version": 1, "score": "2:1", "half_score": "1:0",
+    "actual": {"had": "home", "hhad": "draw", "ttg": "3",
+               "crs": "2-1", "hafu": "home_home"},
+    "top": {"had": "home", "hhad": "away", "ttg": "2",
+            "crs": "1-0", "hafu": "home_home"},
+    "hits": {"had": 1, "hhad": 0, "ttg": 0, "crs": 0, "hafu": 1},
+    "top_hits": {"had": 1, "hhad": 0, "ttg": 0, "crs": 0, "hafu": 1},
+    "covered": 2,
+}
+
+
+def render(pg, plays, width=900, llm=None, ev=None):
+    return pg.js(f"""(() => {{
+      document.querySelectorAll('#plays-test').forEach(e => e.remove());
+      const host = document.createElement('div');
+      host.id = 'plays-test';
+      host.style.cssText = 'width:{width}px;max-width:100%;';
+      host.innerHTML = renderPlays({json.dumps(plays, ensure_ascii=False)},
+                                   {json.dumps(llm, ensure_ascii=False)},
+                                   {json.dumps(ev, ensure_ascii=False)});
+      document.body.appendChild(host);
+      return {{text: host.textContent.replace(/\\s+/g,' ').trim(),
+               html: host.innerHTML,
+               lineupOpen: (() => {{
+                 const d = host.querySelector('details.lineup-block');
+                 return d ? d.open : null;
+               }})(),
+               sw: host.scrollWidth, cw: host.clientWidth,
+               atBottom: (() => {{
+                 const r = host.getBoundingClientRect();
+                 return r.width > 0 && r.height > 0;
+               }})()}};
+    }})()""")
+
+
+def run(port, profile, width, mobile):
+    pg = Page(port, profile, width=width, height=1000, mobile=mobile)
+    try:
+        pg.goto("/")
+        ok = pg.wait("typeof renderPlays === 'function'", 20)
+        check(f"{width}px 页面加载", bool(ok))
+
+        easy = render(pg, EASY_PLAYS)
+        check(f"{width}px 五项玩法都渲染",
+              all(k in easy["text"] for k in
+                  ("胜平负", "让球胜平负", "总进球", "波胆", "半全场")), easy["text"][:160])
+        check(f"{width}px 波胆固定 2 选",
+              easy["text"].count("2 选") >= 1 and len(EASY_PLAYS["crs"]["options"]) == 2)
+        check(f"{width}px 强热门不给其他复式",
+              "其余玩法不做复式" in easy["text"] and "波胆固定 2 选" in easy["text"],
+              easy["text"][-120:])
+        check(f"{width}px 不出现方向/信心/推荐/主推/包赢/稳赢",
+              not any(w in easy["text"] for w in
+                      ("方向 / 信心", "信心", "推荐", "主推", "包赢", "稳赢", "必中", "稳赚")),
+              easy["text"])
+        check(f"{width}px 有免责声明",
+              "不构成实际投注" in easy["text"] and "不判断投注方向" in easy["text"])
+        check(f"{width}px 说明胜平负以竞彩去水盘为锚",
+              "胜平负概率以竞彩去水盘为锚" in easy["text"], easy["text"][-160:])
+        model_only = render(pg, MODEL_ONLY_PLAYS)
+        check(f"{width}px 无竞彩盘口时说明回退模型",
+              "竞彩盘口不可用" in model_only["text"]
+              and "不构成实际投注" in model_only["text"], model_only["text"][-160:])
+        check(f"{width}px 五项概率已渲染百分比",
+              easy["text"].count("%") >= 17, easy["text"].count("%"))
+        check(f"{width}px 波胆只有两个比分", len(EASY_PLAYS["crs"]["options"]) == 2)
+        check(f"{width}px 页面不横向溢出",
+              (easy["sw"] or 0) <= (easy["cw"] or 0) + 1, (easy["sw"], easy["cw"]))
+
+        # 单场五项卡仍要展示伤停明细（事实信息），但不能带出方向/信心
+        injury_text = "伤停名单:\n主队: A. Player - Injured - Knee Injury\n客队: B. Player - Suspended - Red Card"
+        injured = render(pg, EASY_PLAYS, llm={"injuries": injury_text})
+        check(f"{width}px 单场卡展示伤停明细",
+              "伤停信息" in injured["text"] and "A. Player" in injured["text"]
+              and "B. Player" in injured["text"]
+              and "膝伤" in injured["text"] and "红牌停赛" in injured["text"],
+              injured["text"][-220:])
+        check(f"{width}px 伤停明细不带方向/信心",
+              not any(w in injured["text"] for w in
+                      ("方向 / 信心", "信心", "推荐", "主推")))
+
+        # 首发：有确认名单就显示；没有就保留折叠标题、内容为空，不渲染接口提示句
+        lineup_text = ("确认首发:\n主队 主队名 4-3-3: A(G), B(D), C(M)\n"
+                       "客队 客队名 4-2-3-1: D(G), E(D)")
+        with_lineup = render(pg, EASY_PLAYS,
+                             llm={"lineups": lineup_text, "injuries": injury_text})
+        check(f"{width}px 首发折叠默认收起",
+              with_lineup["lineupOpen"] is False, with_lineup["lineupOpen"])
+        check(f"{width}px 确认首发显示球员和阵型",
+              "首发名单" in with_lineup["text"] and "4-3-3" in with_lineup["text"]
+              and "A(G)" in with_lineup["text"] and "D(G)" in with_lineup["text"],
+              with_lineup["text"][-260:])
+        check(f"{width}px 首发排在伤停上面",
+              with_lineup["text"].index("首发名单")
+              < with_lineup["text"].index("伤停信息"))
+        empty_lineup = render(pg, EASY_PLAYS,
+                              llm={"lineups": "未获取到确认首发。"})
+        check(f"{width}px 无首发时保留空折叠",
+              "首发名单" in empty_lineup["text"]
+              and "未获取到确认首发" not in empty_lineup["text"],
+              empty_lineup["text"][-120:])
+
+        hard = render(pg, HARD_PLAYS)
+        check(f"{width}px 高难度显示复式覆盖",
+              all(k in hard["text"] for k in ("胜平负", "让球复式", "总进球 2 选",
+                                                "半全场 2 选", "波胆 2 选")),
+              hard["text"][-220:])
+        check(f"{width}px 高难度不写“不做复式”", "不做复式" not in hard["text"])
+        check(f"{width}px 高难度页面不横向溢出",
+              (hard["sw"] or 0) <= (hard["cw"] or 0) + 1, (hard["sw"], hard["cw"]))
+
+        # 历史/多场不传 showPlays：即使带 plays 也走旧卡片，不能把旧页面改掉
+        legacy = pg.js(f"""(() => {{
+          const rec = normalizePredict({{win_home:0.5, win_draw:0.3, win_away:0.2,
+            lambda_home:1.4, lambda_away:1.1, over25_prob:0.5, top3:[],
+            llm:{{win:'主胜', win_pct:'55%', score:'2-1', brief:'旧卡片'}},
+            plays:{json.dumps(EASY_PLAYS, ensure_ascii=False)}}}, {{id:1}});
+          const host = document.createElement('div');
+          host.innerHTML = renderRecord(rec);
+          return host.textContent.replace(/\\s+/g,' ').trim();
+        }})()""")
+        check(f"{width}px 历史卡片保持旧渲染", "方向 / 信心" in legacy and "五项" not in legacy,
+              legacy[:120])
+
+        # 单场路径传 showPlays：旧的方向/信心/Top3/大小球必须消失
+        single = pg.js(f"""(() => {{
+          const rec = normalizePredict({{win_home:0.5, win_draw:0.3, win_away:0.2,
+            lambda_home:1.4, lambda_away:1.1, over25_prob:0.5, top3:[{{score:'2-1',prob:0.12}}],
+            llm:{{win:'主胜', win_pct:'55%', score:'2-1', brief:'旧卡片',
+                  injuries:'伤停名单:\\n主队: C. Player - Injured - Ankle Injury'}},
+            plays:{json.dumps(HARD_PLAYS, ensure_ascii=False)}}}, {{id:1}});
+          const host = document.createElement('div');
+          host.innerHTML = renderRecord(rec, {{showPlays:true}});
+          return host.textContent.replace(/\\s+/g,' ').trim();
+        }})()""")
+        check(f"{width}px 单场只留五项玩法",
+              "胜平负" in single and "复式覆盖" in single
+              and "伤停信息" in single and "C. Player" in single
+              and all(w not in single for w in
+                      ("方向 / 信心", "最可能比分 Top3", "大小球 2.5", "旧卡片")),
+              single[:160])
+
+        missing = pg.js("""(() => {
+          const rec = normalizePredict({win_home:0.5, win_draw:0.3, win_away:0.2,
+            llm:{win:'主胜', win_pct:'55%', brief:'旧卡片'}}, {id:1});
+          const host = document.createElement('div');
+          host.innerHTML = renderRecord(rec, {showPlays:true});
+          return host.textContent.replace(/\\s+/g,' ').trim();
+        })()""")
+        check(f"{width}px plays 缺失时不露出方向/信心",
+              "五项玩法概率暂不可用" in missing
+              and all(w not in missing for w in ("方向 / 信心", "旧卡片")),
+              missing[:120])
+
+        # 赛后打勾：实际结果落在哪一项就标哪一项；覆盖统计单独给。
+        evd = render(pg, HARD_PLAYS, ev=EVAL)
+        check(f"{width}px 赛后打勾显示五项覆盖",
+              "五项覆盖 2/5" in evd["text"] and "胜平负 ✓" in evd["text"]
+              and "让球 ✗" in evd["text"], evd["text"][-220:])
+        check(f"{width}px 实际选项带命中样式",
+              bool(pg.js("""(() => {
+                const host = document.getElementById('plays-test');
+                return host && host.querySelectorAll('.prob.hit,.five-chip.hit,.cell.hit')
+                  .length >= 3;
+              })()""")))
+
+        replay = dict(HARD_PLAYS)
+        replay.update({"origin": "replay", "basis": "closing",
+                       "source_label": "收盘回放"})
+        rv = render(pg, replay, ev=EVAL)
+        check(f"{width}px 回放卡标明收盘回放/非定版",
+              "收盘回放" in rv["text"] and "不是赛前定版" in rv["text"]
+              and "属于市场模型" in rv["text"], rv["text"][-260:])
+
+        frozen = dict(HARD_PLAYS)
+        frozen.update({"origin": "frozen", "basis": "t30", "source": "model",
+                       "freeze_at": "2026-12-09 17:30"})
+        fz = render(pg, frozen, ev=EVAL)
+        check(f"{width}px 定版卡标明 T-30 定版",
+              "T-30 定版" in fz["text"] and "停售前 30 分钟" in fz["text"]
+              and "2026-12-09 17:30" in fz["text"], fz["text"][-220:])
+
+        stats_txt = pg.js("""(() => {
+          const host = document.createElement('div');
+          host.innerHTML = jcPlaysStatsHtml({
+            plays: {basis: 'closing_replay', n: 100,
+                    plays: [{label: '胜平负', rate: 0.75, n: 100},
+                            {label: '总进球', rate: 0.41, n: 100}],
+                    covered: {'5': 10}, pending: 0},
+            official_plays: {basis: 't30_frozen', n: 0,
+                             plays: [], covered: {}, pending: 3}
+          });
+          return host.textContent.replace(/\\s+/g,' ').trim();
+        })()""")
+        check(f"{width}px 两套五项统计分开展示",
+              all(k in stats_txt for k in
+                  ("收盘回放", "T-30 定版", "旧历史 · 非定版", "新比赛 · 赛前定版",
+                   "75.0%", "41.0%", "待结算 3 场", "两套口径分开统计")) and "80,858" not in stats_txt,
+              stats_txt[:260])
+
+        pg.shot(f"/tmp/jc-plays-{width}.png")
+    finally:
+        pg.close()
+
+
+def main():
+    run(9339, "/tmp/jc-plays-desktop", 900, False)
+    run(9340, "/tmp/jc-plays-mobile", 390, True)
+    bad = [r for r in results if not r[1]]
+    print(f"\n{len(results) - len(bad)}/{len(results)} passed")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

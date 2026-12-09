@@ -44,6 +44,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from sqlalchemy import text, bindparam
 from app.db.session import SessionLocal
 from app.core.config import settings
+from app.services.jc_play_service import build_plays
 from prediction.features import extract_features_for_fixture
 from prediction.training.model import load_models, _fill_na
 from prediction.training.data import assign_group
@@ -1044,7 +1045,19 @@ def predict_fixture(fixture_id: int, db=None) -> dict | None:
         lineups_text = _fetch_lineups_text(fixture_id, fixture['home_id'], fixture['away_id'])
         injuries_text = _fetch_injuries_text(fixture_id, fixture['home_id'], fixture['away_id'])
 
-        # 5. LLM
+        # 5. 五项玩法概率（纯本地计算，失败不影响主预测）
+        plays = None
+        try:
+            from app.services.context_service import context_for_fixtures
+            ctx = context_for_fixtures(db, [fixture_id]).get(fixture_id) or {}
+            plays = build_plays(xgb_result, jc_pick, injuries_text, lineups_text,
+                                ctx, home_stats, away_stats,
+                                home_standings, away_standings,
+                                model_group=model_group)
+        except Exception as e:
+            logger.warning(f"五项玩法概率计算失败 fixture={fixture_id}: {e}")
+
+        # 6. LLM
         llm_result = None
         try:
             prompt = _build_llm_prompt(fixture, xgb_result, odds,
@@ -1062,9 +1075,10 @@ def predict_fixture(fixture_id: int, db=None) -> dict | None:
             logger.warning(f"预测失败 fixture={fixture_id}: LLM 未返回完整预测，跳过入库")
             raise PredictError(LLM_INCOMPLETE_REASON, "llm")
 
-        # 6. 写库
+        # 7. 写库
         _save_prediction(db, fixture, xgb_result, llm_result, odds, model_group, jc_pick,
-                         injuries_text=injuries_text, lineups_text=lineups_text)
+                         injuries_text=injuries_text, lineups_text=lineups_text,
+                         plays=plays)
 
         # 伤停/首发原文一并带出：它们以前只活在 prompt 里，出了这个函数就查不到了 ——
         # 「喂进去的是真名单还是兜底话术」只能靠把原文带出来才分得清。
@@ -1072,7 +1086,8 @@ def predict_fixture(fixture_id: int, db=None) -> dict | None:
         # _save_prediction 并驱动过 _has_required_llm_fields 校验了。
         result = {**xgb_result,
                   'llm': {**llm_result, 'injuries': injuries_text, 'lineups': lineups_text},
-                  'model_group': model_group}
+                  'model_group': model_group,
+                  'plays': plays}
         logger.info(
             f"预测完成 fixt={fixture_id} "
             f"{fixture['home_name']} vs {fixture['away_name']} "
@@ -1111,7 +1126,7 @@ def _llm_ou_str(llm: dict) -> str | None:
 
 
 def _save_prediction(db, fixture, xgb, llm, odds, model_group, jc_pick=None,
-                     injuries_text=None, lineups_text=None):
+                     injuries_text=None, lineups_text=None, plays=None):
     """赔率只认「首次预测那一刻」的值：ON DUPLICATE 用 COALESCE，后续重跑不覆盖已写入的。
 
     injuries_text / lineups_text 是喂给 LLM 的伤停/首发原文（_fetch_*_text 的返回值，
@@ -1137,7 +1152,7 @@ def _save_prediction(db, fixture, xgb, llm, odds, model_group, jc_pick=None,
             llm_handicap, llm_over_under,
             llm_handicap_num, llm_handicap_team, llm_handicap_pct,
             llm_ou_line, llm_ou_type, llm_ou_pct,
-            llm_injuries, llm_lineups,
+            llm_injuries, llm_lineups, plays_json,
             created_at, updated_at
         ) VALUES (
             :fid, :hname, :aname, :hlogo, :alogo,
@@ -1152,7 +1167,7 @@ def _save_prediction(db, fixture, xgb, llm, odds, model_group, jc_pick=None,
             :lhc, :lou,
             :hcn, :hct, :hcp,
             :oun, :out, :oup,
-            :linj, :llup,
+            :linj, :llup, :plays_json,
             :now, :now
         )
         ON DUPLICATE KEY UPDATE
@@ -1171,7 +1186,7 @@ def _save_prediction(db, fixture, xgb, llm, odds, model_group, jc_pick=None,
             llm_handicap=:lhc, llm_over_under=:lou,
             llm_handicap_num=:hcn, llm_handicap_team=:hct, llm_handicap_pct=:hcp,
             llm_ou_line=:oun, llm_ou_type=:out, llm_ou_pct=:oup,
-            llm_injuries=:linj, llm_lineups=:llup,
+            llm_injuries=:linj, llm_lineups=:llup, plays_json=:plays_json,
             model_group=:mgroup, updated_at=:now
     """), {
         'fid': fixture['id'],
@@ -1197,6 +1212,7 @@ def _save_prediction(db, fixture, xgb, llm, odds, model_group, jc_pick=None,
         'hcn': llm.get('handicap_num'), 'hct': llm.get('handicap_team'), 'hcp': llm.get('handicap_pct'),
         'oun': llm.get('ou_line'), 'out': llm.get('ou_type'), 'oup': llm.get('ou_pct'),
         'linj': injuries_text, 'llup': lineups_text,
+        'plays_json': json.dumps(plays, ensure_ascii=False) if plays else None,
         'now': datetime.now(),
     })
 

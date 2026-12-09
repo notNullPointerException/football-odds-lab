@@ -16,8 +16,10 @@ from app.models.team import Team, Venue  # noqa: F401
 
 config = context.config
 
-# 动态设置数据库 URL
-config.set_main_option("sqlalchemy.url", settings.db_url)
+# 动态设置数据库 URL。
+# ConfigParser 默认做 % 插值：unix_socket 的 %2F 会让 alembic 直接崩，
+# 传进去之前先把 % 转义成 %%；engine_from_config 里会还原。
+config.set_main_option("sqlalchemy.url", settings.db_url.replace("%", "%%"))
 
 # 使用 loguru 替代 Python logging，跳过 fileConfig 避免 GBK 编码问题
 # if config.config_file_name is not None:

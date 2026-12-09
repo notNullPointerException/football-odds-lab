@@ -128,14 +128,14 @@ function values() {
 
 async function loadMe() {
   const token = localStorage.getItem("token");
-  if (!token) { location.href = "/login.html?v=21"; return; }
+  if (!token) { location.href = "/login.html?v=22"; return; }
   try {
     const r = await fetch("/api/auth/me", {
       headers: { Authorization: "Bearer " + token }
     });
     if (r.status === 401) {
       localStorage.removeItem("token");
-      location.href = "/login.html?v=21";
+      location.href = "/login.html?v=22";
       return;
     }
     if (!r.ok) throw new Error("me failed");
@@ -188,7 +188,7 @@ $("#btn-send-bind-code").onclick = async () => {
   if (!email) { showMsg("请填写新邮箱"); return; }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { showMsg("邮箱格式不正确"); return; }
   if (!pwd) { showMsg("请输入当前密码"); return; }
-  if (!token) { location.href = "/login.html?v=21"; return; }
+  if (!token) { location.href = "/login.html?v=22"; return; }
   const btn = $("#btn-send-bind-code");
   if (btn.disabled) return;
   btn.disabled = true;
@@ -212,7 +212,7 @@ $("#btn-send-bind-code").onclick = async () => {
       }
     } else if (bindAuthExpired(r, d)) {
       localStorage.removeItem("token");
-      location.href = "/login.html?v=21";
+      location.href = "/login.html?v=22";
     } else {
       showMsg(d.detail || "发送失败，请稍后再试");
       btn.disabled = false;
@@ -231,7 +231,7 @@ $("#btn-bind-email").onclick = async () => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { showMsg("邮箱格式不正确"); return; }
   if (!pwd) { showMsg("请输入当前密码"); return; }
   if (!/^\d{6}$/.test(code)) { showMsg("请输入邮箱验证码（6位），没有收到请点「发送验证码」"); return; }
-  if (!token) { location.href = "/login.html?v=21"; return; }
+  if (!token) { location.href = "/login.html?v=22"; return; }
   const btn = $("#btn-bind-email");
   if (btn.disabled) return;
   btn.disabled = true;
@@ -249,7 +249,7 @@ $("#btn-bind-email").onclick = async () => {
       setTimeout(() => { location.href = "/center.html"; }, 900);
     } else if (bindAuthExpired(r, d)) {
       localStorage.removeItem("token");
-      location.href = "/login.html?v=21";
+      location.href = "/login.html?v=22";
     } else {
       showMsg(d.detail || "保存失败，请稍后再试");
     }

@@ -22,9 +22,9 @@
     backdrop-filter:blur(8px);border-bottom:1px solid var(--line);
     padding:10px 18px;display:flex;align-items:center;gap:20px;flex-wrap:wrap;
   }
-  /* 退出按钮固定在 header 右上角：之前它跟在导航后面参与 flex 换行，
-     窄屏会掉到菜单下面。只有按钮可见时才给 header 右侧留位。 */
-  header.has-logout{padding-right:84px}
+  /* 登录/退出按钮固定在 header 右上角：之前它跟在导航后面参与 flex 换行，
+     窄屏会掉到菜单下面。右上角总有一个入口（游客=登录、已登录=退出），始终留位。 */
+  header.has-auth{padding-right:84px}
   #user-icon-area{position:absolute;top:10px;right:18px;z-index:30}
   h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.3px}
   nav{display:flex;gap:6px;flex-wrap:wrap}   /* admin 登录后导航有 6 项，窄屏必须能换行 */
@@ -121,6 +121,72 @@
   .prob .val{font-size:16px;font-weight:600}
   .prob.top{border-color:var(--acc);background:rgba(74,158,255,.08)}
   .prob.top .val{color:var(--acc)}
+  /* 竞彩单场五项玩法：只展示概率分布，不标“最热”，避免被读成方向推荐 */
+  .five-wrap{display:grid;gap:12px}
+  .five-diff{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--dim)}
+  .five-plays{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+  .five-plays .blk>h3{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+  .five-plays .blk>h3 small{font-weight:400;letter-spacing:0;text-transform:none;color:var(--dim2)}
+  .five-chips{display:flex;gap:6px;flex-wrap:wrap}
+  .five-chip{
+    background:var(--bg);border:1px solid var(--line);border-radius:7px;
+    padding:6px 9px;display:flex;gap:8px;align-items:baseline;font-size:12px;
+  }
+  .five-chip b{font-size:14px;color:var(--fg)}
+  .five-chip.crs b{font-size:16px;color:var(--acc)}
+  .five-hafu{display:grid;grid-template-columns:auto repeat(3,minmax(0,1fr));gap:5px;font-size:12px}
+  .five-hafu .h,.five-hafu .r{color:var(--dim);font-size:11px;display:flex;align-items:center;justify-content:center}
+  .five-hafu .r{justify-content:flex-start;padding-right:4px;white-space:nowrap}
+  .five-hafu .cell{background:var(--bg);border:1px solid var(--line);border-radius:6px;text-align:center;padding:8px 2px;font-weight:600}
+  .five-combos{display:grid;gap:6px}
+  .five-combo{display:flex;justify-content:space-between;gap:12px;font-size:13px;padding:6px 0;border-bottom:1px dashed var(--line)}
+  .five-combo:last-child{border-bottom:0}
+  .five-combo>span:first-child{color:var(--dim)}
+  .five-wrap details.lineup-block{margin-top:0}
+  .five-hit{color:var(--ok);font-weight:700;margin-left:3px}
+  .prob.hit{border-color:rgba(47,208,122,.55);background:rgba(47,208,122,.07)}
+  .five-chip.hit{border-color:rgba(47,208,122,.55);background:rgba(47,208,122,.08)}
+  .five-hafu .cell.hit{border-color:rgba(47,208,122,.55);color:var(--ok);background:rgba(47,208,122,.07)}
+  .five-combo.hit{border-color:rgba(47,208,122,.34);background:rgba(47,208,122,.05);padding-left:6px;padding-right:6px;border-radius:7px}
+  .five-combo-hit{color:var(--ok);font-size:11px;margin-left:5px}
+  .five-combo-miss{color:var(--bad);font-size:11px;margin-left:5px}
+  .five-eval{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:9px 11px;
+    border:1px solid rgba(47,208,122,.28);border-radius:8px;font-size:12px;color:var(--dim)}
+  .five-eval b{color:var(--fg);font-size:13px}
+  .five-eval-tag{font-size:11px;padding:2px 7px;border-radius:999px;border:1px solid var(--line)}
+  .five-eval-tag.ok{color:var(--ok);border-color:rgba(47,208,122,.38)}
+  .five-eval-tag.bad{color:var(--bad);border-color:rgba(255,95,109,.38)}
+  .five-basis{padding:8px 10px;border-left:2px solid rgba(255,176,32,.5);
+    background:rgba(255,176,32,.05);line-height:1.6}
+  .five-miss{color:var(--bad);margin-top:5px}
+  .five-stats{margin:12px 0 14px;padding:13px 15px}
+  .five-stats-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+  .five-stats-head b{font-size:14px}
+  .five-stats-head .hint{margin-left:auto}
+  .five-stats-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:8px;
+    padding-top:8px;border-top:1px dashed var(--line);font-size:12px;color:var(--dim)}
+  .five-stats-row b{color:var(--fg)}
+  .five-stat{font-size:11px;padding:2px 8px;border:1px solid var(--line);border-radius:999px;color:var(--fg)}
+  .five-stat i{font-style:normal;color:var(--dim2);margin-left:3px}
+  .five-stats-note{margin-top:7px;font-size:10.5px;color:var(--dim2);line-height:1.55}
+  details.lineup-block>summary{
+    display:flex;justify-content:space-between;align-items:center;gap:8px;
+    list-style:none;margin:0;font-size:11px;color:var(--dim);font-weight:600;
+    letter-spacing:1.1px;text-transform:uppercase;
+  }
+  details.lineup-block>summary::-webkit-details-marker{display:none}
+  details.lineup-block>summary .caret{color:var(--dim2);font-size:10px;
+                                       transition:transform .15s}
+  details.lineup-block[open]>summary .caret{transform:rotate(90deg)}
+  .lineup-team{padding:8px 0;border-bottom:1px dashed var(--line)}
+  .lineup-team:first-of-type{padding-top:10px}
+  .lineup-team:last-child{border-bottom:0;padding-bottom:0}
+  .lineup-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;
+               font-size:12px;color:var(--dim)}
+  .lineup-head b{color:var(--fg);font-weight:600}
+  .lineup-players{margin-top:4px;font-size:13px;line-height:1.75;
+                  color:var(--fg);word-break:break-word}
+  @media(max-width:480px){ .five-plays{grid-template-columns:1fr} }
   .prose{color:#c8cedb;font-size:13px;white-space:pre-wrap;word-break:break-word}
   .prose+.prose{margin-top:9px;padding-top:9px;border-top:1px dashed var(--line)}
   .prose b{color:var(--dim);font-weight:600;font-size:11px;display:block;margin-bottom:2px;letter-spacing:.5px}
@@ -297,58 +363,6 @@
      桌面端空间富余时就是「中间」那段，手机端超长自动省略号。 */
   #tab-jc .bar > #jc-meta{flex:1 1 0;min-width:0;text-align:center;margin:0 6px}
 
-  /* ---- 比赛日回顾：历史分析页顶部，只统计最近一个有赛果的竞彩比赛日 ----
-     数字来自收盘赔率去水 + 已同步赛果，不依赖历史回放任务是否跑过。 */
-  .daysum{margin:12px 0 14px;padding:15px 17px;border:1px solid rgba(74,158,255,.26);
-          border-radius:11px;
-          background:radial-gradient(1100px 130px at 0% 0%,rgba(74,158,255,.13),transparent 62%),
-                     var(--panel)}
-  .daysum-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
-  .daysum-head b{font-size:15px;letter-spacing:.3px}
-  .daysum-date{color:var(--acc);font-size:13px;font-weight:600;
-               font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-  .daysum-badge{font-size:10.5px;color:var(--warn);border:1px solid rgba(255,176,32,.42);
-                background:rgba(255,176,32,.08);padding:1px 7px;border-radius:999px;
-                white-space:nowrap;line-height:1.7}
-  .daysum-tag{margin-left:auto;color:var(--dim2);font-size:11.5px}
-  .daysum-kpis{display:grid;grid-template-columns:1.35fr 1fr 1fr 1fr;gap:9px;margin-top:12px}
-  .daysum-kpi{min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:9px;
-              background:rgba(15,17,21,.42);display:flex;flex-direction:column;gap:2px}
-  .daysum-kpi.main{border-color:rgba(74,158,255,.34);background:rgba(74,158,255,.07)}
-  .daysum-kpi .k{font-size:11px;color:var(--dim);letter-spacing:.04em;white-space:nowrap}
-  .daysum-kpi .v{font-size:25px;font-weight:700;line-height:1.15;color:var(--fg);
-                 font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
-                 font-variant-numeric:tabular-nums}
-  .daysum-kpi.main .v{font-size:32px;color:var(--acc)}
-  .daysum-kpi .v.ok{color:var(--ok)}
-  .daysum-kpi .v.bad{color:var(--bad)}
-  .daysum-kpi .s{font-size:11px;color:var(--dim2);line-height:1.45}
-  .daysum-sides{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-  .daysum-side{font-size:11.5px;color:var(--dim);padding:3px 9px;border-radius:999px;
-               border:1px solid var(--line);background:rgba(255,255,255,.025)}
-  .daysum-side b{color:var(--fg);font-weight:600}
-  .daysum-upsets{margin-top:11px;padding-top:10px;border-top:1px dashed rgba(255,95,109,.28)}
-  .daysum-upsets-head{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
-  .daysum-upsets-head b{font-size:12.5px;color:var(--bad);letter-spacing:.03em}
-  .daysum-upsets-head span{font-size:11px;color:var(--dim2)}
-  .daysum-upsets-note{margin-top:4px;color:var(--dim2);font-size:10.5px;line-height:1.55}
-  .daysum-upset-list{margin-top:8px;display:flex;flex-direction:column;gap:7px}
-  .daysum-upset{padding:8px 10px;border:1px solid var(--line);border-radius:8px;
-                background:rgba(255,95,109,.045)}
-  .daysum-upset .u-head{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
-  .daysum-upset .u-head b{font-size:12.5px;color:var(--fg)}
-  .daysum-upset .u-score{font-size:12.5px;font-weight:600;color:var(--fg);
-                         font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-  .daysum-upset .u-line{margin-top:3px;font-size:11px;color:var(--dim);line-height:1.55}
-  .daysum-upset .u-line b{color:var(--fg);font-weight:600}
-  .daysum-upset .u-why{margin-top:2px;font-size:10.5px;color:var(--dim2);line-height:1.5}
-  details.daysum-upset-more{margin-top:8px}
-  details.daysum-upset-more>summary{cursor:pointer;font-size:11.5px;color:var(--acc);
-                                     user-select:none;padding:2px 0}
-  .daysum-foot{margin-top:9px;color:var(--dim2);font-size:10.5px;line-height:1.55}
-  .daysum-foot b{color:var(--fg);font-weight:600}
-  .daysum-empty{padding:8px 0 2px;color:var(--dim2);font-size:12.5px}
-
   /* ---- 历史比赛按比赛日分组：日期单独成列、大字显示 ----
      前 20 条常跨 2~3 天，日期不再塞进每张卡的小标签里。 */
   .hist-day{display:grid;grid-template-columns:98px minmax(0,1fr);
@@ -399,6 +413,9 @@
   .pick-badge{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;
               background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);
               color:#ffd166;font-size:10px;font-weight:600;vertical-align:1px}
+  .single-badge{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;
+                background:rgba(255,95,109,.16);border:1px solid rgba(255,95,109,.55);
+                color:var(--bad);font-size:10px;font-weight:700;vertical-align:1px}
   .empty,.loading{padding:40px 16px;text-align:center;color:var(--dim)}
   .err{
     margin-top:12px;background:rgba(255,95,109,.08);border:1px solid rgba(255,95,109,.35);
@@ -617,26 +634,14 @@
     .sfc-latest{padding:12px}
     .sfc-ticket-chip{padding:3px 6px;font-size:11.5px}
     .sfc-review-item{padding:9px 10px}
-    /* 比赛日回顾：大字命中率独占一行，其余三项一行放完 */
-    .daysum{padding:12px 13px;margin:10px 0 12px}
-    .daysum-tag{margin-left:0;flex-basis:100%}
-    .daysum-kpis{grid-template-columns:repeat(3,1fr);gap:7px}
-    .daysum-kpi{padding:8px 9px}
-    .daysum-kpi.main{grid-column:1/-1}
-    .daysum-kpi.main .v{font-size:28px}
-    .daysum-kpi .v{font-size:20px}
-    .daysum-kpi .k{font-size:10.5px}
-    .daysum-side{font-size:10.5px;padding:2px 8px}
-    .daysum-upset{padding:7px 9px}
-    .daysum-upset .u-line{font-size:10.5px}
   }
   @media(max-width:480px){
     /* 手机上导航会折成 2~3 行；再 sticky 就等于永久占掉 1/4 屏幕，改成随页面滚走 */
     header{position:relative;padding:10px 12px;gap:10px}
-    /* 退出按钮绝对定位在第一行（标题行）右侧；只让标题行避让，
+    /* 登录/退出按钮绝对定位在第一行（标题行）右侧；只让标题行避让，
        不要给整块 header 留 80px——那会把下面的合规小字和导航也一起压窄 */
-    header.has-logout{padding-right:12px}
-    header.has-logout h1{padding-right:64px}
+    header.has-auth{padding-right:12px}
+    header.has-auth h1{padding-right:64px}
     #user-icon-area{top:8px;right:12px}
     h1{font-size:14px}
     /* 菜单固定一行：放不下就横向滑动，不再把「个人中心/关于我们」折到第二行 */
@@ -801,14 +806,14 @@
     const icon = document.getElementById("btn-user-icon");
     if (icon) {
       icon.onclick = () => {
-        location.href = "/login.html?v=21";
+        location.href = "/login.html?v=22";
       };
     }
     // 个人中心里的登录按钮也跳独立页
     const ucLogin = document.getElementById("uc-to-login");
-    if (ucLogin) ucLogin.onclick = () => location.href = "/login.html?v=21";
+    if (ucLogin) ucLogin.onclick = () => location.href = "/login.html?v=22";
     const ucReg = document.getElementById("uc-to-register");
-    if (ucReg) ucReg.onclick = () => location.href = "/login.html?v=21#register";
+    if (ucReg) ucReg.onclick = () => location.href = "/login.html?v=22#register";
   });
 })();
 </script>
@@ -817,7 +822,7 @@
 <script>
 // 会话失效检查：页面加载时 + 接口 401 时跳转登录页
 (function(){
-  const LOGIN = "/login.html?v=21";
+  const LOGIN = "/login.html?v=22";
   async function checkSession() {
     const token = localStorage.getItem("token");
     if (!token) return false;
@@ -873,8 +878,8 @@
 
 </head>
 <body>
-<header>
-  <h1>AI Football · 分析台</h1><span class="hint hdr-hint">仅供体育数据分析与模型研究，不提供任何投注建议、彩票销售或博彩服务</span>
+<header class="has-auth">
+  <h1>AI Football · 分析台</h1><span class="hint hdr-hint">仅供体育数据分析与模型研究，仅提供预测建议，不构成实际投注，不提供彩票销售或博彩服务</span>
   <nav>
     <button data-tab="jc" class="on">竞彩</button>
     <button data-tab="sfc">胜负14场</button>
@@ -886,6 +891,7 @@
   </nav>
   <span class="hint" id="net" style="display:none"></span>
   <div id="user-icon-area">
+    <button id="btn-login-direct" style="display:none;background:var(--acc);border:1px solid var(--acc);color:#fff;padding:6px 14px;border-radius:16px;cursor:pointer;font-size:13px;margin-left:8px;">登录</button>
     <button id="btn-logout-direct" style="display:none;background:transparent;border:1px solid var(--bad);color:var(--bad);padding:6px 12px;border-radius:16px;cursor:pointer;font-size:13px;margin-left:8px;">退出</button>
     <div id="user-dropdown" style="display:none;position:absolute;right:0;top:36px;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:140px;z-index:50;padding:6px 0;">
       <div id="dd-login" style="padding:8px 14px;cursor:pointer;">登录</div>
@@ -931,8 +937,6 @@
       <div class="bar-actions">
         <button class="act" id="sfc-run" style="display:none;"
           title="仅管理员可运行；公共结果在停售前 1 小时自动公布">分析 14 场赛事</button>
-        <button class="act" id="sfc-archive" style="display:none;"
-          title="把本期 14 场 + 赛前预测快照存进库，赛后在「历史」页的【分类=胜负14场】看复盘。打开本页时会自动存一次，这个按钮是手动补一炮">保存本期分析</button>
         <button class="act" id="sfc-refresh" type="button">刷新</button>
       </div>
     </div>
@@ -1035,28 +1039,33 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g,
   c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 
-/* 用户行为上报：只上报菜单/按钮名，不带页面内容。未登录或失败都静默忽略。 */
-function trackClick(name) {
+/* 用户行为上报：只上报菜单/按钮名，不带页面内容。未登录或失败都静默忽略。
+   kind=nav 进入/浏览菜单，kind=button 点按钮；管理端自己的操作不记。 */
+function trackClick(name, kind) {
   const token = localStorage.getItem("token");
   if (!token || !name) return;
   try {
     fetch("/api/audit/click", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
-      body: JSON.stringify({ name, page: (location.pathname + location.search).slice(0, 255) }),
+      body: JSON.stringify({
+        name,
+        page: (location.pathname + location.search).slice(0, 255),
+        kind: kind || "",
+      }),
       keepalive: true,
     }).catch(() => {});
   } catch (e) { /* 上报失败不影响操作 */ }
 }
 window.trackClick = trackClick;
 
-/* 通用按钮点击上报：除了顶部菜单（已单独上报）和管理页（避免日志查询把自己刷屏），
+/* 通用按钮点击上报：顶部菜单由 switchTab 记「浏览」，管理页（避免日志查询把自己刷屏）跳过，
    其余按钮都记一条，文字过长截断。 */
 document.addEventListener("click", ev => {
   const b = ev.target.closest("button");
   if (!b || b.closest("nav") || b.closest("#tab-admin")) return;
   const name = (b.textContent || "").trim().replace(/\s+/g, " ").slice(0, 60);
-  if (name) trackClick("按钮：" + name);
+  if (name) trackClick("按钮：" + name, "button");
 });
 
 /* 赛事给的都是北京时间字符串（"2026-09-18 22:00:00"），本机 TZ 就是 Asia/Shanghai，
@@ -1281,6 +1290,7 @@ function normalizePredict(r, fixture) {
       handicap: r.handicap || null,
     },
     llm: r.llm || null,
+    plays: r.plays || null,
     result: (f.goals_home === null || f.goals_home === undefined) ? null : {
       score: `${f.goals_home}-${f.goals_away}`,
       win_correct: null, over25_correct: null, handicap_correct: null, top3_correct: null,
@@ -1434,6 +1444,171 @@ function injuryBlockHtml(l) {
   return `<div class="blk"><h3>伤停信息</h3>${rows}</div>`;
 }
 
+/* ---------------- 首发名单 ----------------
+   后方只返回 _fetch_lineups_text 的原文：确认首发时是
+     确认首发:
+     主队 Team 4-3-3: A(G), B(D), ...
+   未公布/获取失败时是提示句。这里只渲染「确认首发」块；
+   没有确认名单就保持折叠内容为空，不把 API 的提示句/猜测当名单。 */
+function parseLineupTeams(text) {
+  const s = String(text || "").trim();
+  if (!s.startsWith("确认首发")) return [];
+  const out = [];
+  for (const raw of s.split(/\r?\n/).slice(1)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(/^(主队|客队|球队)\s+(.+?)\s+([0-9][0-9-]*|未知阵型):\s*(.*)$/);
+    if (!m) continue;
+    const players = m[4].split(",").map(x => x.trim()).filter(Boolean);
+    if (players.length) out.push({ side: m[1], team: m[2], formation: m[3], players });
+  }
+  return out;
+}
+function lineupBlockHtml(l) {
+  const teams = parseLineupTeams(l && l.lineups);
+  const body = teams.map(t => `<div class="lineup-team">
+      <div class="lineup-head"><b>${esc(t.side)}</b><span>${esc(t.team)}</span>
+        <span class="tag">${esc(t.formation)}</span></div>
+      <div class="lineup-players">${t.players.map(esc).join(" · ")}</div>
+    </div>`).join("");
+  return `<details class="blk lineup-block">
+    <summary><span>首发名单</span><span class="caret">▸</span></summary>
+    ${body}
+  </details>`;
+}
+
+/* ---------------- 竞彩单场：五项玩法概率 ----------------
+   只给分布和难度对应的复式覆盖，不给方向/信心/主推。
+   波胆固定 2 选；其他玩法要难度=高、且没有一边倒（热门<62%）才组 2 选复式。 */
+function renderPlays(p, l, ev) {
+  if (!p || !p.had) return "";
+  const diff = p.difficulty || {};
+  const lvlCls = diff.label === "高" ? "bad" : diff.label === "中" ? "warn" : "ok";
+  const had = p.had || {}, hhad = p.hhad || {}, ttg = p.ttg || {},
+        crs = p.crs || {}, hafu = p.hafu || {};
+  ev = ev || p.eval || null;
+  const actual = (ev && ev.actual) || {};
+  const hits = (ev && ev.hits) || {};
+  const isHit = (play, key) => !!ev && actual[play] === key;
+  const mark = (play, key) =>
+    isHit(play, key) ? `<span class="five-hit">✓</span>` : "";
+  // 首发/伤停是事实信息，不属于「投注方向」，单场五项卡继续展示。
+  // 这里只接 llm 里的 lineups/injuries 原文，不渲染 win/score 等方向字段。
+  const lineup = l && l.engine !== "history" ? lineupBlockHtml(l) : "";
+  const injury = l && l.engine !== "history" ? injuryBlockHtml(l) : "";
+
+  const probCards = (opts, play) => (opts || []).map(o =>
+    `<div class="prob${isHit(play, o.key) ? " hit" : ""}"><span class="lbl">` +
+    `${esc(o.label)}${mark(play, o.key)}</span>` +
+    `<span class="val num">${pct(o.prob, 0)}</span></div>`).join("");
+
+  const ttgChips = (ttg.options || []).map(o =>
+    `<span class="five-chip${isHit("ttg", o.key) ? " hit" : ""}">` +
+    `<span>${esc(o.label)}${mark("ttg", o.key)}</span>` +
+    `<b class="num">${pct(o.prob, 0)}</b></span>`).join("");
+
+  const crsChips = (crs.options || []).map(o =>
+    `<span class="five-chip crs${isHit("crs", o.key) ? " hit" : ""}">` +
+    `<span>${esc(o.label)}${mark("crs", o.key)}</span>` +
+    `<b class="num">${pct(o.prob, 0)}</b></span>`).join("");
+  const crsMiss = ev && actual.crs &&
+      !(crs.options || []).some(o => o.key === actual.crs)
+    ? `<div class="hint five-miss">实际比分 ${esc(actual.crs)} 不在固定 2 选内，本项未覆盖。</div>`
+    : "";
+
+  // 半全场 3x3：行=半场结果，列=全场结果
+  const order = ["home", "draw", "away"], cn = { home: "胜", draw: "平", away: "负" };
+  let hafuGrid = `<div class="five-hafu"><span></span>` +
+    order.map(f => `<span class="h">全场${cn[f]}</span>`).join("");
+  order.forEach(h => {
+    hafuGrid += `<span class="r">半场${cn[h]}</span>`;
+    order.forEach(f => {
+      const key = `${h}_${f}`;
+      const o = (hafu.options || []).find(x => x.key === key);
+      hafuGrid += `<span class="cell num${isHit("hafu", key) ? " hit" : ""}">` +
+        `${o ? pct(o.prob, 0) : "–"}${mark("hafu", key)}</span>`;
+    });
+  });
+  hafuGrid += `</div>`;
+
+  const comboRows = [["had", had], ["hhad", hhad], ["ttg", ttg],
+                     ["crs", crs], ["hafu", hafu]]
+    .filter(([, pl]) => pl && pl.combo)
+    .map(([key, pl]) => {
+      const c = pl.combo;
+      const result = (ev && hits[key] !== null && hits[key] !== undefined)
+        ? (hits[key] ? `<span class="five-combo-hit">✓ 覆盖</span>`
+                     : `<span class="five-combo-miss">✗ 未覆盖</span>`)
+        : "";
+      return `<div class="five-combo${ev && hits[key] === 1 ? " hit" : ""}">
+        <span>${esc(c.label)} ${result}</span>
+        <span><b>${esc((c.labels || []).join(" / "))}</b>
+          <span class="num" style="color:var(--acc)">${pct(c.probability, 0)}</span></span>
+      </div>`;
+    }).join("");
+
+  const evalOrder = [["had", "胜平负"], ["hhad", "让球"], ["ttg", "总进球"],
+                     ["crs", "波胆"], ["hafu", "半全场"]];
+  const evalTags = ev ? evalOrder.map(([k, label]) => {
+    const v = hits[k];
+    if (v === null || v === undefined) return "";
+    return `<span class="five-eval-tag ${v ? "ok" : "bad"}">${label}${v ? " ✓" : " ✗"}</span>`;
+  }).join("") : "";
+  const evalSummary = ev && ev.covered !== null && ev.covered !== undefined
+    ? `<div class="five-eval"><b>五项覆盖 ${ev.covered}/5</b>${evalTags}
+         <span class="hint">打勾=实际结果落在复式覆盖内；不是回头改概率。</span></div>`
+    : "";
+
+  // 历史卡必须把「这不是当时的定版」说清楚；定版卡则说明已锁死。
+  const basisNote = p.origin === "replay"
+    ? `<div class="hint five-basis">收盘回放：按收盘 1X2 赔率重算，属于市场模型，
+         不是 XGBoost/LLM，也不是赛前定版。旧历史没有 T-30 快照，只能这样回算；
+         打勾仅用于看当时的收盘口径覆盖，不代表当时的实时预测。</div>`
+    : p.origin === "frozen"
+    ? `<div class="hint five-basis">赛前定版：停售前 30 分钟落库${p.freeze_at ? `（${esc(p.freeze_at)} 定版）` : ""}；
+         后续盘口/伤停变化不改这张卡。${p.source === "market"
+           ? "本场当时没有预测记录，五项由竞彩盘口兜底生成。" : ""}</div>`
+    : "";
+  const basisBadge = p.origin === "replay"
+    ? `<span class="tag warn">收盘回放</span>`
+    : p.origin === "frozen"
+    ? `<span class="tag ok">T-30 定版</span>`
+    : "";
+  const comboNote = diff.combo ? "" :
+    `<div class="hint" style="margin-top:6px">` +
+    (diff.label === "高"
+      ? "热门优势明显，其余玩法不做复式"
+      : `本场难度${esc(diff.label || "低")}，其余玩法不做复式`) +
+    `；波胆固定 2 选。</div>`;
+
+  return `<div class="five-wrap">
+    <div class="five-diff">
+      <span style="color:var(--fg);font-weight:600">五项玩法概率</span>
+      ${basisBadge}
+      <span class="tag ${lvlCls}">难度 ${esc(diff.label || "–")}</span>
+      <span>${esc(diff.reason || "")}</span>
+      <span class="hint" style="margin-left:auto">只给概率分布，不判断投注方向</span>
+    </div>
+    <div class="five-plays">
+      <div class="blk"><h3>胜平负</h3><div class="probs">${probCards(had.options, "had")}</div></div>
+      <div class="blk"><h3>让球胜平负<small>${esc(hhad.line_text || "")}</small></h3>
+        <div class="probs">${probCards(hhad.options, "hhad")}</div></div>
+      <div class="blk"><h3>总进球</h3><div class="five-chips">${ttgChips}</div></div>
+      <div class="blk"><h3>波胆<small>固定 2 选</small></h3><div class="five-chips">${crsChips}</div>${crsMiss}</div>
+      <div class="blk" style="grid-column:1/-1"><h3>半全场</h3>${hafuGrid}</div>
+    </div>
+    ${lineup}
+    ${injury}
+    <div class="blk"><h3>复式覆盖</h3>
+      <div class="five-combos">${comboRows}</div>${comboNote}</div>
+    ${evalSummary}
+    ${basisNote}
+    <div class="hint">${p.anchor === "jc"
+      ? "胜平负概率以竞彩去水盘为锚，比分分布由模型生成"
+      : "竞彩盘口不可用，胜平负概率由本场模型计算"}；盘口、伤停、近况等用于难度与复式覆盖。仅为概率分布参考，不构成实际投注。</div>
+  </div>`;
+}
+
 function renderRecord(d, opts = {}) {
   const b = d.basic || {}, x = d.xgb || {}, l = d.llm || {}, r = d.result;
   const p = x.prob || {};
@@ -1471,7 +1646,19 @@ function renderRecord(d, opts = {}) {
 
   const modelTitle = x.model_label || "XGBoost 模型";
   const llmTitle = l.label || "LLM 分析";
-  const body = `
+  // 竞彩单场：只展示五项玩法概率。历史/多场/胜负14 不传 showPlays，原有卡片不变。
+  // 🔴 单场模式即使 plays 缺失也不退回首卡（那会露出方向/信心），只提示重试。
+  const fiveBody = opts.showPlays
+    ? (renderPlays(d.plays, l, d.plays && d.plays.eval) ||
+       `<div class="hint">五项玩法概率暂不可用，请稍后重试。</div>`)
+    : "";
+  // 五项卡替代旧的方向/信心主体；历史卡仍要把下面的竞彩市场/真实记录挂回来。
+  // 🔴 不把 l.brief（LLM 方向结论）带回五项卡：那正是「只给概率、不给方向」
+  //    要藏起来的内容，单场和历史卡都不能漏出来。
+  const fiveExtra = opts.showPlays && opts.extraBlocks
+    ? `<div style="grid-column:1/-1">${opts.extraBlocks}</div>`
+    : "";
+  const body = opts.showPlays ? (fiveBody + fiveExtra) : `
     <div class="grid">
       <div class="blk">
         <h3>${esc(modelTitle)}</h3>
@@ -1535,7 +1722,15 @@ function renderRecord(d, opts = {}) {
 }
 
 /* ---------------- Tab 切换 ---------------- */
+let activeTab = "jc";
+function tabLabel(name) {
+  const b = document.querySelector(`nav button[data-tab="${name}"]`);
+  return (b && b.textContent.trim())
+    || { jc: "竞彩", sfc: "胜负14场", predict: "分析赛事",
+         history: "历史分析", admin: "管理" }[name] || name;
+}
 function switchTab(name) {
+  const changed = name !== activeTab;
   $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
   $("#tab-jc").hidden      = name !== "jc";
   $("#tab-sfc").hidden     = name !== "sfc";
@@ -1557,12 +1752,14 @@ function switchTab(name) {
     if (!token) { switchTab("jc"); return; }
     if (window.loadAdminUsers) window.loadAdminUsers();
   }
+  activeTab = name;
+  // 只在真的切换时记一条「浏览」，同一菜单反复点不刷屏。
+  if (changed) trackClick("浏览：" + tabLabel(name), "nav");
 }
 /* 进「预测比赛」页的两类入口都要过会员门槛（ensureMember）：
    没登录 → 登录页；登录了但没会员 → 个人中心充值页（/center.html）。
    否则从赛事/多场预测的场次编号链接、历史页「重新跑这场」可以直接进预测页，绕过门槛。 */
 $$("nav button").forEach(b => b.onclick = async () => {
-  trackClick("菜单：" + b.textContent.trim());
   if (b.dataset.tab === "predict" && !(await window.ensureMember())) return;
   switchTab(b.dataset.tab);
 });
@@ -1787,13 +1984,22 @@ function renderJcMatches() {
     const badge = pk
       ? `<span class="pick-badge" title="精选：${esc(pk.side_label)} ${fnum(pk.odds)}，同赔区间历史 ${pk.hist_n} 场命中 ${pct(pk.hist_rate)}">精选</span>`
       : "";
+    // 单关：后端只把「有赔率且开单关」的玩法放进 single_pools。
+    // 两个玩法都开时给一个「单」，tooltip 里列清楚，避免误以为每个玩法都能单场投。
+    const singlePools = (m.single_pools || []).map(x => String(x).toLowerCase());
+    const singleLabel = singlePools
+      .map(x => x === "had" ? "胜平负" : (x === "hhad" ? "让球" : x))
+      .join(" / ");
+    const singleBadge = singleLabel
+      ? `<span class="single-badge" title="单关：${esc(singleLabel)}">单</span>`
+      : "";
 
     // fixture_id 由后端 jc_match_service 现场解析（9-24 起不再读 jc_map.json）。
     // 给得出就做成可点入口，直接跳到预测页跑这场；编号下面那行永远显示 id 本身。
     const numCell = (m.fixture_id
       ? `<a class="small jump" data-fid="${esc(m.fixture_id)}"
             title="在「预测」页跑这场">${esc(m.match_num)}</a>`
-      : esc(m.match_num)) + badge + fidLine(m);
+      : esc(m.match_num)) + singleBadge + badge + fidLine(m);
 
     return `<tr>
       <td class="mnum" data-label="编号 / id">${numCell}</td>
@@ -1850,7 +2056,11 @@ function renderJcPicks() {
         title="同赔区间历史 ${Number(p.hist_n || 0).toLocaleString()} 场，
                命中率 ${pct(p.hist_rate)}（95% 置信区间 ${pct(p.ci_low)} ~ ${pct(p.ci_high)}）"
       >${esc(p.tier || "")} ${esc(p.tier_label || "")}</span>`;
-    const inner = `<div class="p-top">${tierTag}
+    // 只在单关场次上做提醒；不解释组合方式，也不给非单关场次加任何提示。
+    const singleTag = p.single
+      ? `<span class="single-badge" title="该场胜平负开单关">单</span>`
+      : "";
+    const inner = `<div class="p-top"><span>${tierTag}${singleTag}</span>
         <span class="p-meta">${esc(p.match_num || "")} · ${esc(p.league || "")}</span></div>
       <div class="p-teams">${esc(p.home)} <span style="color:var(--dim2)">vs</span> ${esc(p.away)}</div>
       <div class="p-meta">开球 ${fmtDate(p.kickoff)}</div>
@@ -1875,7 +2085,7 @@ function renderJcPicks() {
     </div>
     <div class="picks-grid">${cards}</div>
     <div class="picks-foot">「精选」= 市场最看好的一路赔率落在历史高命中区间（赔率越低历史命中越高）。
-      历史统计不代表未来结果，不构成投注建议，请理性购彩。</div>
+      足球是圆的，任何结果都可能发生；历史统计不代表未来结果，不构成投注建议，请理性购彩。</div>
   </div>`;
 
   $$("#jc-picks a.pick", box).forEach(a => a.onclick = ev => {
@@ -2110,11 +2320,9 @@ async function loadSfcIssues(force) {
 }
 
 function sfcSetAdminButtons(show) {
-  const run = $("#sfc-run"), arc = $("#sfc-archive");
-  if (!run || !arc) return;
-  const on = show && !!window.__isAdmin;
-  run.style.display = on ? "" : "none";
-  arc.style.display = on ? "" : "none";
+  const run = $("#sfc-run");
+  if (!run) return;
+  run.style.display = (show && !!window.__isAdmin) ? "" : "none";
 }
 
 function selectSfcIssue(issue) {
@@ -2256,7 +2464,7 @@ async function loadSfcArchivedIssue(issue) {
     const out = $("#sfc-out");
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看第 ${esc(issue)} 期存档<br>
-        <a href="/login.html?v=21">去登录</a> · <a href="/login.html?v=21#register">免费注册</a></div>`;
+        <a href="/login.html?v=22">去登录</a> · <a href="/login.html?v=22#register">免费注册</a></div>`;
     } else if (e.status === 404) {
       out.innerHTML = `<div class="empty">第 ${esc(issue)} 期没有存档。</div>`;
     } else {
@@ -2660,7 +2868,7 @@ $("#sfc-out").addEventListener("click", ev => {
     ev.preventDefault();
     const kind = locked.dataset.lock || "member";
     if (kind === "guest") {
-      location.href = "/login.html?v=21#register";
+      location.href = "/login.html?v=22#register";
     } else if (kind === "nonmember") {
       sfcNoPermission("nonmember");
     } else {
@@ -2689,39 +2897,12 @@ $("#sfc-out").addEventListener("click", ev => {
   if (m) toggleSfcFull(tr, m);
 });
 
-/* 保存本期分析。打开本页时【已经自动存过一次】了（后端 120 秒防抖），这个按钮是手动补一炮：
-   跑完 14 场预测之后想让快照记上刚跑的值，或者不放心自动那次有没有走到。
-   🔴 赛前快照是【填空白、不覆盖】的：已经存过头的场次，再存不会把它改掉 ——
-   所以"补一炮"补的是当初还没跑过预测的那些空位，不是把旧值刷成新值。 */
-$("#sfc-archive").onclick = async () => {
-  const btn = $("#sfc-archive");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  const old = btn.textContent;
-  btn.textContent = "存档中…";
-  try {
-    const res = await api("/api/sfc/archive", { method: "POST" });
-    const b = res.body || {};
-    showNet(`保存分析 · ${res.status} · ${res.ms}ms`);
-    $("#sfc-meta").textContent =
-      `已存档第 ${b.issue} 期：${b.matches} 场（预测快照 ${b.with_pred} · 关联 id ${b.with_fixture}）` +
-      ` —— 赛后在「历史」页的分类里选「胜负14场」看复盘`;
-  } catch (e) {
-    showNet(`存档失败 · HTTP ${e.status || "–"} · ${e.ms || "–"}ms`);
-    $("#sfc-meta").textContent = `存档失败：${e.message}`;
-  } finally {
-    // 按钮文案在重画时会回到「跑预测 x/y」，这里只还原自己改的那个
-    btn.disabled = false;
-    btn.textContent = old;
-  }
-};
-
 /* 跑单场，返回 true=成功。批量和格子上的「重跑」共用这一条路径 ——
    两处各写一遍 normalizePredict + 「刚刚」时间戳迟早会改漏一处。 */
 async function runOneSfcPredict(fid) {
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=21";
+    location.href = "/login.html?v=22";
     return false;
   }
   const at = "跑于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
@@ -2936,7 +3117,7 @@ async function runPredict() {
     const rec = normalizePredict(res.body.result, fixture);
 
     showNet(`POST /api/predict/${fid} · ${res.status} · ${res.ms}ms`);
-    out.innerHTML = renderRecord(rec);
+    out.innerHTML = renderRecord(rec, { showPlays: true });
   } catch (e) {
     showNet(`POST /api/predict/${fid} · 失败`);
     out.innerHTML = `<div class="err">预测失败\n${esc(e.message)}</div>`;
@@ -3038,7 +3219,7 @@ async function loadHistory(page) {
     // 401=没登录（历史现在要求登录，免费注册即可看）；403=没会员（如后续收紧）
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看预测记录<br>
-        <a href="/login.html?v=21">去登录</a> · <a href="/login.html?v=21#register">免费注册</a></div>`;
+        <a href="/login.html?v=22">去登录</a> · <a href="/login.html?v=22#register">免费注册</a></div>`;
     } else if (e.status === 403) {
       out.innerHTML = `<div class="empty">开通会员后可查看预测记录<br>
         <a href="/center.html">去个人中心开通</a></div>`;
@@ -3092,8 +3273,8 @@ async function loadSfcHistory(seq) {
         ? `<div class="empty">本页没有数据 —— 当前共 ${total} 期、${pages} 页，
              请回到第 1~${pages} 页</div>`
         : `<div class="empty">还没有已开奖的胜负14场复盘。<br>
-             存档是打开「胜负14场」页时自动做的（也可手动点「保存本期分析」），
-             只显示已经开奖的期号，当前期开奖后会自动出现在这里。</div>`;
+             存档是打开「胜负14场」页时自动做的，只显示已经开奖的期号，
+             当前期开奖后会自动出现在这里。</div>`;
       $("#h-total").textContent =
         total ? `共 ${total} 期 · 第 ${state.page}/${pages} 页` : "共 0 期";
       if (total) renderPager(pages);
@@ -3117,7 +3298,7 @@ async function loadSfcHistory(seq) {
     if (seq !== historySeq) return;
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看胜负14场复盘<br>
-        <a href="/login.html?v=21">去登录</a> · <a href="/login.html?v=21#register">免费注册</a></div>`;
+        <a href="/login.html?v=22">去登录</a> · <a href="/login.html?v=22#register">免费注册</a></div>`;
     } else {
       out.innerHTML = `<div class="err">加载失败\n${esc(e.message)}</div>`;
     }
@@ -3147,116 +3328,6 @@ const jcHitTag = hit => hit === true ? `<span class="tag ok">命中</span>`
 function jcResultTag(result) {
   if (!result || !JC_RES_NAME[result]) return `<span class="tag">未完赛</span>`;
   return `<span class="tag acc">赛果 ${JC_RES_NAME[result]}</span>`;
-}
-
-/* 收盘热门未中的逐场复盘。只摆收盘赔率里已有的事实：热门方向/概率 vs
-   实际赛果方向/概率；不编造伤停、红牌等没有落库的原因，也不按赛果反推。
-   expected_misses=Σ(1-热门概率)，是「按收盘赔率本来就应该冷几场」的基准。 */
-function jcMissReview(d) {
-  const list = Array.isArray(d.miss_list) ? d.miss_list : [];
-  const predicted = Number(d.predicted || 0);
-  const misses = Number(d.misses || 0);
-  const exp = (d.expected_misses === null || d.expected_misses === undefined)
-    ? null : Number(d.expected_misses);
-  if (!predicted) return "";
-  if (!misses || !list.length) {
-    return `<div class="daysum-upsets">
-      <div class="daysum-upsets-head"><b>冷门复盘</b>
-        <span>本轮收盘热门全部命中，没有未中需要复盘</span></div>
-      ${exp === null ? "" : `<div class="daysum-upsets-note">按收盘概率推算，本轮预计冷门约
-        ${fnum(exp, 1)} 场，实际 0 场。</div>`}
-    </div>`;
-  }
-  const row = x => {
-    const fav = JC_SIDE_NAME[x.fav] || "–";
-    const act = JC_SIDE_NAME[x.actual] || "–";
-    return `<div class="daysum-upset">
-      <div class="u-head"><b>${esc(x.home)} vs ${esc(x.away)}</b>
-        ${x.score ? `<span class="u-score">${esc(x.score)}</span>` : ""}
-        ${x.league ? `<span class="tag">${esc(x.league)}</span>` : ""}
-        <span class="tag" style="color:var(--bad);border-color:rgba(255,95,109,.42)">冷门</span></div>
-      <div class="u-line">收盘热门：<b>${fav} ${pct(x.fav_prob)}</b>（${jcOdds(x.fav_odds)}）
-        → 实际：<b>${act} ${pct(x.actual_prob)}</b>（${jcOdds(x.actual_odds)}）</div>
-      <div class="u-why">收盘市场已给「非${fav}」约 ${pct(1 - Number(x.fav_prob))} 的概率，
-        本场落在这一侧，属于赔率已定价的冷门。</div>
-    </div>`;
-  };
-  const rows = list.map(row).join("");
-  const body = list.length > 4
-    ? `<details class="daysum-upset-more">
-         <summary>展开全部 ${list.length} 场冷门明细（按冷门幅度排序）</summary>
-         <div class="daysum-upset-list">${rows}</div></details>`
-    : `<div class="daysum-upset-list">${rows}</div>`;
-  const diff = exp === null ? 0 : misses - exp;
-  const diffTxt = exp === null ? "" : (Math.abs(diff) < 0.05 ? "与预期接近"
-    : `比预期${diff > 0 ? "多" : "少"} ${fnum(Math.abs(diff), 1)} 场`);
-  return `<div class="daysum-upsets">
-    <div class="daysum-upsets-head"><b>冷门复盘</b>
-      <span>${misses} 场未中（收盘热门与实际赛果不一致）</span></div>
-    ${exp === null ? "" : `<div class="daysum-upsets-note">按收盘概率推算，本轮预计冷门约
-      ${fnum(exp, 1)} 场，实际 ${misses} 场${diffTxt ? `（${diffTxt}）` : ""}。
-      冷门是收盘赔率已经计入的概率结果，本卡只做数据复盘，不做事后因果归因。</div>`}
-    ${body}
-  </div>`;
-}
-
-/* 最近的竞彩比赛日回顾。数字由后端从「收盘赔率 + 已同步赛果」现算，
-   不依赖历史回放任务是否跑过；没有赛果的场次不进命中率。 */
-function jcDayReview(d) {
-  if (!d || !d.date) return "";
-  const total = Number(d.total || 0);
-  const settled = Number(d.settled || 0);
-  const predicted = Number(d.predicted || 0);
-  const hits = Number(d.hits || 0);
-  const misses = Number(d.misses || 0);
-  const missing = Math.max(0, settled - predicted);
-  const title = d.latest ? "最近比赛日" : "比赛日回顾";
-  if (!total) {
-    return `<div class="daysum">
-      <div class="daysum-head"><b>${title}</b>
-        <span class="daysum-date">${esc(d.date)}</span>
-        <span class="daysum-tag">竞彩</span></div>
-      <div class="daysum-empty">当日没有竞彩比赛记录。</div>
-    </div>`;
-  }
-  const labels = { h: "主胜", d: "平局", a: "客胜" };
-  const sides = ["h", "d", "a"].map(k => {
-    const s = (d.by_side || {})[k] || {};
-    const n = Number(s.n || 0), h = Number(s.hits || 0);
-    return `<span class="daysum-side">${labels[k]} <b>${n}</b> 场${
-      n ? ` · 中 <b>${h}</b> · ${pct(s.rate)}` : ""}</span>`;
-  }).join("");
-  const dist = d.result_dist || {};
-  const resultTxt = `实际赛果：主胜 ${Number(dist.home || 0)} · 平 ${Number(dist.draw || 0)}`
-    + ` · 客胜 ${Number(dist.away || 0)}`;
-  const tag = `竞彩 · 全部 ${total} 场` + (settled < total ? ` · 已完赛 ${settled} 场` : "");
-  return `<div class="daysum">
-    <div class="daysum-head"><b>${title}</b>
-      <span class="daysum-date">${esc(d.date)}</span>
-      <span class="daysum-badge">按收盘赔率统计</span>
-      <span class="daysum-tag">${tag}</span></div>
-    <div class="daysum-kpis">
-      <div class="daysum-kpi main">
-        <span class="k">收盘赔率命中率</span>
-        <span class="v">${predicted ? pct(d.hit_rate) : "–"}</span>
-        <span class="s">${predicted ? `${hits} 中 · ${misses} 未中` : "暂无可统计场次"}</span>
-      </div>
-      <div class="daysum-kpi"><span class="k">命中</span>
-        <span class="v ${hits ? "ok" : ""}">${hits}</span><span class="s">场</span></div>
-      <div class="daysum-kpi"><span class="k">未中</span>
-        <span class="v ${misses ? "bad" : ""}">${misses}</span><span class="s">场</span></div>
-      <div class="daysum-kpi"><span class="k">平均收盘概率</span>
-        <span class="v">${predicted ? pct(d.avg_confidence) : "–"}</span>
-        <span class="s">收盘热门项的去水概率</span></div>
-    </div>
-    <div class="daysum-sides">${sides}</div>
-    ${jcMissReview(d)}
-    <div class="daysum-foot">${resultTxt}。<b>口径说明</b>：本卡是<b>收盘赔率复盘，
-      不是赛前实时预测</b>。每场取收盘 1X2 赔率去水后概率最高的一项作为统计项，再与实际赛果比较；
-      临场赔率会变化，赛前某一时刻的预测方向可能与收盘热门不同，命中/未中一律以收盘赔率为准，
-      不按赛前预测改算。只统计已完赛且有完整胜平负赔率的场次${missing ? `（另有 ${missing} 场缺赔率未计入）` : ""}。
-      赛果由每日历史任务同步，页面数据非实时；历史统计不代表未来，不构成投注建议。</div>
-  </div>`;
 }
 
 function jcProbBoxes(prob, top) {
@@ -3355,8 +3426,13 @@ function renderJcHistoryCard(r, cov) {
   // 比分贴在对阵后面；彩种/日期等 meta 之后才是赛果与模型标签，
   // 保证「第一个 .tag.acc」仍是联赛（关键词筛选测试和用户扫读都靠这个）。
   const extra = [score].join("");
+  const playsTag = p && p.plays
+    ? `<span class="tag ${p.plays.origin === "frozen" ? "ok" : ""}">${
+        p.plays.origin === "frozen" ? "五项定版" : "五项回放"}</span>`
+    : "";
   const tail = [
     jcResultTag(r.result),
+    playsTag,
     `<span class="tag acc">市场模型</span>`,
     m ? `<span class="tag">市场热门 ${esc(m.fav_label)}</span>${jcHitTag(m.hit)}` : "",
     md ? `<span class="tag acc">真实预测记录</span>` : "",
@@ -3369,6 +3445,8 @@ function renderJcHistoryCard(r, cov) {
     return renderRecord(p, {
       collapsible: true, attrs, headerExtra: extra, headerTail: tail,
       extraBlocks: extras, hideInjury: true, hideDate: true,
+      // 有五项回放就换成五项卡；老记录没有 plays 时保持原卡，别把页面打空。
+      showPlays: !!p.plays,
     });
   }
 
@@ -3424,6 +3502,42 @@ function renderJcHistoryGroups(rows, cov) {
   return html;
 }
 
+/* 五项玩法统计：收盘回放（全部旧历史）与 T-30 定版（2026-12-09 起）分开展示。
+   🔴 绝不能把两套样本合并成一个命中率 —— 前者不是当时的定版画面。 */
+function jcPlaysStatsHtml(st) {
+  const replay = st && st.plays, official = st && st.official_plays;
+  if (!replay && !official) return "";
+  const playsTags = block => (block.plays || []).filter(p => p.n).map(p =>
+    `<span class="five-stat">${esc(p.label)} ${pct(p.rate)}<i>n=${p.n}</i></span>`).join("");
+  const fullRate = block => {
+    if (!block || !block.n) return "–";
+    return pct(((block.covered || {})["5"] || 0) / block.n);
+  };
+  const row = (label, block, badge) => {
+    if (!block) return "";
+    const tags = playsTags(block);
+    if (!block.n) {
+      return `<div class="five-stats-row"><b>${esc(label)}</b>
+        <span class="tag">${esc(badge)}</span>
+        <span class="hint">还没有已结算样本${block.pending ? `（待结算 ${block.pending} 场）` : ""}；
+          统计从 2026-12-09 起累积。</span></div>`;
+    }
+    return `<div class="five-stats-row"><b>${esc(label)}</b>
+      <span class="tag">${esc(badge)}</span>${tags}
+      <span class="five-stat">五项全中 ${fullRate(block)}<i>n=${block.n}</i></span>
+      ${block.pending ? `<span class="hint">待结算 ${block.pending} 场</span>` : ""}</div>`;
+  };
+  return `<section class="five-stats card">
+    <div class="five-stats-head"><b>五项玩法历史统计</b>
+      <span class="hint">按「复式覆盖是否包含实际结果」打勾</span></div>
+    ${row("收盘回放", replay, "旧历史 · 非定版")}
+    ${row("T-30 定版", official, "新比赛 · 赛前定版")}
+    <div class="five-stats-note">两套口径分开统计，不合并：收盘回放是按收盘 1X2 赔率重算的旧历史，
+      没有当时的 T-30 画面；T-30 定版是停售前 30 分钟落库的真实卡。命中率不代表未来，
+      仅为历史复盘，不构成实际投注建议。</div>
+  </section>`;
+}
+
 async function loadJcHistory(seq) {
   const out = $("#history-out");
   const qs = new URLSearchParams({ page: state.page, page_size: state.size });
@@ -3436,7 +3550,8 @@ async function loadJcHistory(seq) {
   try {
     const res = await api(`/api/jc/history?${qs}`);
     if (seq !== historySeq) return;
-    const { data = [], total = 0, day_summary = null, model_coverage = {} } = res.body || {};
+    const { data = [], total = 0, model_coverage = {},
+            history_stats = null } = res.body || {};
     state.total = total;
     state.loaded = true;
     showNet(`竞彩历史 · ${res.status} · ${res.ms}ms`);
@@ -3456,14 +3571,14 @@ async function loadJcHistory(seq) {
 
     $("#h-total").textContent =
       `共 ${total} 场 · 第 ${state.page}/${pages} 页` + (state.date ? ` · ${state.date}` : "");
-    out.innerHTML = jcDayReview(day_summary)
+    out.innerHTML = jcPlaysStatsHtml(history_stats)
       + renderJcHistoryGroups(data, model_coverage);
     renderPager(pages);
   } catch (e) {
     if (seq !== historySeq) return;
     if (e.status === 401) {
       out.innerHTML = `<div class="empty">登录后可查看竞彩历史分析（免费注册）<br>
-        <a href="/login.html?v=21">去登录</a> · <a href="/login.html?v=21#register">免费注册</a></div>`;
+        <a href="/login.html?v=22">去登录</a> · <a href="/login.html?v=22#register">免费注册</a></div>`;
     } else {
       out.innerHTML = `<div class="err">加载失败\n${esc(e.message)}</div>`;
     }
@@ -3810,7 +3925,7 @@ async function loadSfcCurrent() {
     if (e.status === 401) {
       // 游客点进来就是注册页：整卡可点，不先给登录表单，少一步。
       box.innerHTML = `<a class="card rev sfc-latest sfc-guest-card"
-        href="/login.html?v=21#register">
+        href="/login.html?v=22#register">
         <div class="rh"><span class="iss">本期胜负14公共结果</span>
           <span class="tag">会员可见</span></div>
         <div class="sfc-lock">登录并开通会员后，可在停售前 1 小时查看本期公共结果，
@@ -3943,7 +4058,7 @@ async function loadSfcLatestReview(seq) {
     if (e.status === 401) {
       box.innerHTML = `<section class="card rev sfc-latest">
         <div class="empty">登录后可查看上一期复盘<br>
-          <a href="/login.html?v=21">去登录</a> · <a href="/login.html?v=21#register">免费注册</a></div>
+          <a href="/login.html?v=22">去登录</a> · <a href="/login.html?v=22#register">免费注册</a></div>
       </section>`;
     } else {
       box.innerHTML = `<section class="card rev sfc-latest">
@@ -4123,6 +4238,8 @@ $("#h-q").onkeydown = ev => {
 /* ---------------- 启动：默认落在赛事页（每天的入口） ---------------- */
 // showNet removed
 loadJc(false);
+// 默认落地页本身也是一次「浏览」：只看竞彩、从不切菜单的用户不能是空白。
+trackClick("浏览：" + tabLabel("jc"), "nav");
 
 document.getElementById("reg-plan-sel")?.addEventListener("change", e => {
   const prices = {week:188, month:588, quarter:1488, year:4888};
@@ -4250,7 +4367,7 @@ window.checkAuth = async function checkAuth() {
   return null;
 }
 function requireLogin() {
-  location.href = "/login.html?v=21";
+  location.href = "/login.html?v=22";
   return false;
 }
 /* kind: "expired" = 开过会员但已到期，需续费；"open" = 从未开通；空 = 通用支付框 */
@@ -4400,20 +4517,19 @@ document.getElementById("btn-close-login").onclick = () => {
   document.getElementById("login-modal").style.display = "none";
 };
 document.getElementById("btn-login").onclick = () => {
-  location.href = "/login.html?v=21";
+  location.href = "/login.html?v=22";
 };
 // login-page 那套没有配套的登录逻辑（登录要验证码），登录按钮统一指到 /login.html。
 // 注意：#login-page 的 DOM 在这段脚本之后才解析，必须用事件委托，不能直接 getElementById
 document.addEventListener("click", ev => {
-  if (ev.target.closest("#btn-do-login")) location.href = "/login.html?v=21";
+  if (ev.target.closest("#btn-do-login")) location.href = "/login.html?v=22";
 });
 document.getElementById("btn-register").onclick = () => {
-  location.href = "/login.html?v=21#register";
+  location.href = "/login.html?v=22#register";
 };
 
 // 拦截需要登录的按钮
 const _origSfcRun = document.getElementById("sfc-run")?.onclick;
-const _origSfcArchive = document.getElementById("sfc-archive")?.onclick;
 if (document.getElementById("sfc-run")) {
   document.getElementById("sfc-run").onclick = async function() {
     // 胜负14本期只有管理员能跑；非 admin 的按钮本来就不显示，这里再兜一层。
@@ -4422,13 +4538,6 @@ if (document.getElementById("sfc-run")) {
       return;
     }
     if (_origSfcRun) return _origSfcRun.call(this);
-  };
-}
-if (document.getElementById("sfc-archive")) {
-  document.getElementById("sfc-archive").onclick = async function() {
-    const me = await checkAuth();
-    if (!me) { requireLogin(); return; }
-    if (_origSfcArchive) return _origSfcArchive.call(this);
   };
 }
 
@@ -4685,8 +4794,9 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
     </p>
     <label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;color:var(--dim);margin-bottom:12px;line-height:1.5;cursor:pointer;">
       <input type="checkbox" id="reg-agree" style="margin-top:2px;flex:none;">
-      <span>我已阅读并同意<a href="/legal.html#privacy" target="_blank" rel="noopener" style="color:var(--acc);text-decoration:none;">《隐私政策》</a></span>
+      <span>我已阅读并同意<a href="/legal.html#terms" target="_blank" rel="noopener" style="color:var(--acc);text-decoration:none;">《服务条款》</a>和<a href="/legal.html#privacy" target="_blank" rel="noopener" style="color:var(--acc);text-decoration:none;">《隐私政策》</a>；平台仅提供数据分析与预测建议，不构成实际投注。</span>
     </label>
+    <p style="font-size:11px;color:var(--dim);line-height:1.5;margin:-4px 0 12px;">预测不保证结果，足球有冷门；平台不参与投注、不代购、不代兑。</p>
     <button class="act" id="btn-do-register" style="width:100%;margin-bottom:12px">注册</button>
     <p style="text-align:center;font-size:13px;color:var(--dim)">
       已有账号？ <a href="#" id="to-login" style="color:var(--acc)" onclick="
@@ -4918,7 +5028,7 @@ document.getElementById("btn-do-register")?.addEventListener("click", async () =
   if (isWeakPassword(p)) {
     msg.textContent = "密码太简单，请勿使用纯数字、纯字母、连续或重复字符"; return;
   }
-  if (!agree) { msg.textContent = "请先阅读并同意隐私政策"; return; }
+  if (!agree) { msg.textContent = "请先阅读并同意服务条款和隐私政策"; return; }
   if (!/^\d{6}$/.test(ecode)) {
     msg.textContent = "请输入邮箱验证码（6位），没有收到请点「发送验证码」"; return;
   }
@@ -5021,7 +5131,7 @@ document.getElementById("dd-center")?.addEventListener("click", () => {
 });
 document.getElementById("dd-logout")?.addEventListener("click", () => {
   localStorage.removeItem("token");
-  location.href = "/login.html?v=21";
+  location.href = "/login.html?v=22";
 });
 
 // 确保个人中心按钮可点
@@ -5145,7 +5255,7 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
   if(logout){
     logout.onclick = function(){
       localStorage.removeItem("token");
-      location.href = "/login.html?v=21";
+      location.href = "/login.html?v=22";
     };
   }
 })();
@@ -5155,14 +5265,19 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
 <script>
 (function(){
   var logoutBtn = document.getElementById("btn-logout-direct");
+  var loginBtn = document.getElementById("btn-login-direct");
   function updateLogout(){
     var token = localStorage.getItem("token");
     if(logoutBtn) logoutBtn.style.display = token ? "inline-block" : "none";
-    // 只有退出按钮真的显示时才给 header 右上角留位，未登录不白占导航宽度
-    var hdr = document.querySelector("header");
-    if (hdr) hdr.classList.toggle("has-logout", !!token);
+    // 游客右上角给一个登录入口（查看比赛时也能直接登录）
+    if(loginBtn) loginBtn.style.display = token ? "none" : "inline-block";
   }
   updateLogout();
+  if(loginBtn){
+    loginBtn.onclick = function(){
+      location.href = "/login.html?v=22";
+    };
+  }
   if(logoutBtn){
     logoutBtn.onclick = async function(){
       var token = localStorage.getItem("token");
@@ -5170,7 +5285,7 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
       try {
         if(token) await fetch("/api/auth/logout", {method:"POST", headers:{Authorization:"Bearer "+token}});
       } catch(e) {}
-      location.href = "/login.html?v=21";
+      location.href = "/login.html?v=22";
     };
   }
   // 退出按钮固定在 header 右上角（CSS 定位），不再随菜单换行移动。
@@ -5193,10 +5308,8 @@ document.getElementById("btn-user-center")?.addEventListener("click", () => {
     window.__isAdmin = (me.role === "admin");
     if (me.role === "admin") {
       const predictTab = document.getElementById("tab-predict-btn");
-      const archiveBtn = document.getElementById("sfc-archive");
       const runBtn = document.getElementById("sfc-run");
       if (predictTab) predictTab.style.display = "";
-      if (archiveBtn) archiveBtn.style.display = "";
       if (runBtn) runBtn.style.display = "";
     }
   } catch(e) {}
@@ -5230,7 +5343,7 @@ document.addEventListener("click", async function(e) {
   btn.dataset.busy = "1";
   const token = localStorage.getItem("token");
   if (!token) {
-    location.href = "/login.html?v=21";
+    location.href = "/login.html?v=22";
     return;
   }
   // 检查会员状态
@@ -5283,7 +5396,7 @@ async function doPredict(btn, fid) {
         `<div style="display:flex;justify-content:flex-end;margin-bottom:6px">
            <button class="ghost" type="button" data-inline-close>收起</button>
          </div>` +
-        renderRecord(rec);
+        renderRecord(rec, { showPlays: true });
       row.querySelector("[data-inline-close]").onclick = () => row.remove();
       row.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
@@ -5470,7 +5583,6 @@ document.getElementById("adm-users")?.addEventListener("click", ev => {
     // Rebind click handlers
     nav.querySelectorAll("button[data-tab]").forEach(b => {
       b.onclick = async () => {
-        trackClick("菜单：" + b.textContent.trim());
         if (b.dataset.tab === "predict" && !(await window.ensureMember())) return;
         switchTab(b.dataset.tab);
       };
@@ -5591,12 +5703,12 @@ function showModal(msg, opts = {}) {
   #cs-msgs{font-size:14px}
   #cs-end{font-size:14px;padding:8px 16px}
 }
-/* PC 端：客服窗停靠左侧、不挡页面（像常见站点的在线客服），并放大窗口 */
+/* PC 端：客服图标/窗口统一停靠右下，和登录页、手机端一致，并放大窗口 */
 @media(min-width:721px){
-  #cs-btn{left:20px;right:auto}
+  #cs-btn{left:auto;right:20px}
   #cs-modal{
     background:transparent;pointer-events:none;
-    justify-content:flex-start;align-items:flex-end;padding:24px;
+    justify-content:flex-end;align-items:flex-end;padding:24px;
   }
   #cs-box{
     pointer-events:auto;
@@ -5842,7 +5954,7 @@ function showModal(msg, opts = {}) {
   btn.onclick = async function() {
     const token = localStorage.getItem("token");
     // 未登录也能联系客服：登录页会直接打开访客留言窗（无需注册/登录）
-    if (!token) { location.href = "/login.html?v=21&cs=1"; return; }
+    if (!token) { location.href = "/login.html?v=22&cs=1"; return; }
     modal.style.display = "flex";
     hideUnread();
     csErrClear();
@@ -5867,7 +5979,7 @@ function showModal(msg, opts = {}) {
       startPoll();
       resetIdle();
     } else if (r.status === 401) {
-      location.href = "/login.html?v=21";
+      location.href = "/login.html?v=22";
     } else {
       csErr("连接客服失败，请稍后重试");
     }
@@ -5920,7 +6032,7 @@ function showModal(msg, opts = {}) {
         comment: rateComment.value.trim()
       })
     }).then(function(r) {
-      if (r.status === 401) { location.href = "/login.html?v=21"; throw new Error("401"); }
+      if (r.status === 401) { location.href = "/login.html?v=22"; throw new Error("401"); }
       if (!r.ok) throw new Error("rate failed");
       return r.json();
     }).then(function() {
@@ -5988,7 +6100,7 @@ function showModal(msg, opts = {}) {
         });
       }
       if (r.status === 401) {
-        location.href = "/login.html?v=21";
+        location.href = "/login.html?v=22";
         return;
       }
       if (r.status === 422) {
@@ -6020,7 +6132,7 @@ function showModal(msg, opts = {}) {
           headers: { Authorization: "Bearer " + token }
         });
         if (!r0.ok) {
-          if (r0.status === 401) { location.href = "/login.html?v=21"; return; }
+          if (r0.status === 401) { location.href = "/login.html?v=22"; return; }
           csErr("连接客服失败，请稍后重试");
           return;
         }

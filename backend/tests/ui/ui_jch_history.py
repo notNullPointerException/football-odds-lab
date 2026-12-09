@@ -123,6 +123,19 @@ def desktop_test():
     try:
         check("竞彩历史卡片加载", open_jc_history(pg))
 
+        # 五项玩法统计：旧历史收盘回放与 T-30 定版必须分成两行，不能合并
+        stats = pg.js("document.querySelector('#history-out .five-stats')?.textContent || ''")
+        check("五项玩法统计卡存在", "五项玩法历史统计" in stats, stats[:160])
+        check("五项统计两套口径分开展示",
+              all(k in stats for k in
+                  ("收盘回放", "T-30 定版", "旧历史 · 非定版",
+                   "新比赛 · 赛前定版", "两套口径分开统计")), stats[:260])
+        check("收盘回放统计有样本", "n=" in stats and "胜平负" in stats, stats[:220])
+        five = pg.js("document.querySelector('#history-out details.card .five-wrap')?.textContent || ''")
+        check("历史卡显示五项回放与打勾口径",
+              "五项玩法概率" in five and "收盘回放" in five
+              and "五项覆盖" in five, five[-220:])
+
         # 命名口径：菜单=竞彩/胜负14场，分类下拉=竞彩/胜负14场（默认竞彩）
         navs = pg.js("[...document.querySelectorAll('nav button[data-tab]')].map(b=>b.textContent.trim())")
         check("菜单显示竞彩/胜负14场", "竞彩" in navs and "胜负14场" in navs and "体彩" not in "".join(navs), navs)
@@ -142,26 +155,15 @@ def desktop_test():
                        && !document.querySelector('.filter-bar #h-size')"""))
 
         txt = pg.js("document.querySelector('#history-out').textContent")
-        review = pg.js("document.querySelector('#history-out .daysum')?.textContent || ''")
-        check("比赛日回顾卡片存在", bool(review), review[:160])
-        check("回顾含主胜/平局/客胜",
-              all(k in review for k in ("主胜", "平局", "客胜")), review[:180])
-        check("回顾含命中率/命中/未中/平均概率",
-              all(k in review for k in ("收盘赔率命中率", "命中", "未中", "平均收盘概率")),
-              review[:280])
-        check("回顾标注实际赛果与口径说明",
-              "实际赛果" in review and "口径说明" in review, review[:360])
-        check("回顾声明不是赛前实时预测",
-              all(k in review for k in
-                  ("按收盘赔率统计", "不是赛前实时预测", "不按赛前预测改算")), review[:500])
-        check("回顾不显示旧汇总/档位文案",
-              all(k not in review for k in
-                  ("有赛果", "方向命中", "市场热门命中", "S < 1.10")), review[:260])
-        review_date = pg.js("document.querySelector('#history-out .daysum-date')?.textContent.trim()")
-        check("回顾日期是完整比赛日", bool(review_date) and len(review_date) == 10, review_date)
-        summary_txt = pg.js("document.querySelector('#history-out .daysum')?.textContent || ''")
-        check("回顾不显示模型覆盖率", "模型记录" not in summary_txt, summary_txt[:260])
-        check("回顾标注不构成投注建议", "不构成投注建议" in review)
+        check("最近比赛日卡已删除，只保留五项统计",
+              not pg.js("!!document.querySelector('#history-out .daysum')"))
+        check("五项统计排在比赛列表上方",
+              bool(pg.js("""(() => {
+                const s = document.querySelector('#history-out .five-stats');
+                const d = document.querySelector('#history-out details.card');
+                return !!s && !!d
+                  && !!(s.compareDocumentPosition(d) & Node.DOCUMENT_POSITION_FOLLOWING);
+              })()""")))
         check("总条数显示为「共 N 场」", "场" in (pg.js("document.querySelector('#h-total').textContent") or ""),
               pg.js("document.querySelector('#h-total').textContent"))
 
@@ -190,40 +192,22 @@ def desktop_test():
               and groups["dates"][0][5:] == groups["labels"][0]
               and groups["dates"][0] not in groups["firstSummary"], groups)
 
-        # 冷门复盘：最新比赛日 12-08 收盘热门全中，应明确提示没有未中
-        check("回顾含冷门复盘区", "冷门复盘" in review, review[-400:])
-        check("全命中时说明无冷门", "本轮收盘热门全部命中" in review, review[-300:])
-
-        # 选一个有未中的比赛日（12-06）：回顾卡逐场列出收盘热门 vs 实际赛果
+        # 日期筛选只筛比赛列表；最近比赛日卡已删除，不能再出现
         pg.set_value("#h-date", "2026-12-06")
         miss_loaded = pg.wait("""(() => {
-          const s = document.querySelector('#history-out .daysum');
           const cs = [...document.querySelectorAll('#history-out details.card')];
-          return !!s && s.querySelector('.daysum-upsets')
-            && s.textContent.includes('场未中（收盘热门与实际赛果不一致）')
-            && cs.length > 0 && cs.every(c => c.dataset.date === '2026-12-06');
+          return cs.length > 0 && cs.every(c => c.dataset.date === '2026-12-06');
         })()""", 20)
-        check("按日期筛选后回顾显示冷门复盘", bool(miss_loaded),
-              pg.js("document.querySelector('#history-out .daysum')?.textContent.slice(-500)"))
-        mrev = pg.js("document.querySelector('#history-out .daysum-upsets')?.textContent || ''")
-        check("冷门复盘声明预期与实际场次",
-              "预计冷门约" in mrev and "实际" in mrev, mrev[:200])
-        check("冷门复盘逐场给出收盘热门与实际赛果",
-              bool(pg.js("""(() => {
-                const l = document.querySelector('#history-out .daysum-upset .u-line');
-                return !!l && l.textContent.includes('收盘热门')
-                  && l.textContent.includes('实际');
-              })()""")), mrev[:300])
-        check("冷门较多时折叠并可展开",
-              bool(pg.js("""(() => {
-                const d = document.querySelector('#history-out details.daysum-upset-more');
-                return !!d && d.querySelectorAll('.daysum-upset').length > 0
-                  && d.querySelector('summary').textContent.includes('展开全部');
-              })()""")))
-        check("单场卡片市场块也有冷门复盘",
+        check("按日期筛选后列表只剩当天", bool(miss_loaded),
+              pg.js("document.querySelector('#h-total').textContent"))
+        check("日期筛选后不再出现比赛日回顾卡",
+              not pg.js("!!document.querySelector('#history-out .daysum')"))
+        check("日期筛选后五项统计仍在",
+              bool(pg.js("!!document.querySelector('#history-out .five-stats')")))
+        check("单场卡片市场块保留冷门复盘",
               bool(pg.js("""[...document.querySelectorAll('#history-out details.card .bd')]
                 .some(b => b.textContent.includes('属于赔率已定价的冷门'))""")))
-        pg.shot("/tmp/jch-miss-review.png")
+        pg.shot("/tmp/jch-date-filter.png")
 
         # 清掉日期筛选，回到默认列表，继续后面的卡片/分页检查
         pg.set_value("#h-date", "")
@@ -445,7 +429,7 @@ def desktop_test():
         pg.js("loadSfcCurrent(); 1")
         guest_ok = pg.wait("""(() => {
             const a = document.querySelector('#tab-sfc #sfc-current a.sfc-guest-card');
-            return !!a && a.getAttribute('href') === '/login.html?v=21#register';
+            return !!a && a.getAttribute('href') === '/login.html?v=22#register';
         })()""", 30)
         check("游客看本期公共结果=整卡跳注册", bool(guest_ok),
               pg.js("document.querySelector('#tab-sfc #sfc-current')?.textContent?.slice(0,100) || ''"))
@@ -501,10 +485,11 @@ def mobile_test():
                 const a = document.querySelector('.filter-actions').getBoundingClientRect();
                 return Math.abs((c.top + c.bottom) / 2 - (a.top + a.bottom) / 2) < 20;
               })()"""))
-        check("手机端比赛日回顾仍在",
-              "收盘赔率命中率" in (pg.js("document.querySelector('#history-out .daysum')?.textContent") or ""))
-        check("手机端冷门复盘可见",
-              "冷门复盘" in (pg.js("document.querySelector('#history-out .daysum')?.textContent") or ""))
+        check("手机端不再显示最近比赛日卡",
+              not pg.js("!!document.querySelector('#history-out .daysum')"))
+        check("手机端五项统计可见",
+              "五项玩法历史统计" in
+              (pg.js("document.querySelector('#history-out .five-stats')?.textContent") or ""))
         check("手机端日期分组是大字",
               pg.js("""(() => {
                 const b = document.querySelector('#history-out .hist-day-col b');

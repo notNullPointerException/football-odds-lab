@@ -113,11 +113,22 @@ def desktop():
         check("精选卡片数量 = 接口返回", n == pg.js("(jc.payload.picks||[]).length"), n)
         check("精选卡有样本说明", "样本" in (pg.js("document.querySelector('#jc-picks .picks-head')?.textContent") or ""))
         check("精选卡有免责声明", "不构成投注建议" in (pg.js("document.querySelector('#jc-picks .picks-foot')?.textContent") or ""))
+        foot = pg.js("document.querySelector('#jc-picks .picks-foot')?.textContent") or ""
+        check("精选卡写清足球是圆的", "足球是圆的" in foot and "稳赢" not in foot and "包赢" not in foot, foot)
+        tier_text = pg.js("[...document.querySelectorAll('#jc-picks .tier')].map(e=>e.textContent).join(' ')") or ""
+        check("精选档位不写稳/包/必承诺",
+              not any(w in tier_text for w in ("稳", "包赢", "必中")), tier_text)
         first = pg.js("""(() => {const c=document.querySelector('#jc-picks .pick');
           return {txt:c.textContent.replace(/\\s+/g,' ').trim(), fid:c.dataset.fid,
                   tier:c.querySelector('.tier')?.textContent.trim()};})()""")
         check("首张卡有档位/对阵/赔率/命中率",
               bool(first) and first["tier"] and "历史命中" in first["txt"] and "vs" in first["txt"], first)
+        check("精选卡单关角标数量 = 接口返回",
+              pg.js("document.querySelectorAll('#jc-picks .single-badge').length") ==
+              pg.js("(jc.payload.picks||[]).filter(p=>p.single).length") and
+              pg.js("document.querySelectorAll('#jc-picks .single-note').length") == 0,
+              (pg.js("document.querySelectorAll('#jc-picks .single-badge').length"),
+               pg.js("document.querySelectorAll('#jc-picks .single-note').length")))
         check("比赛行有精选角标", pg.js("document.querySelectorAll('#jc-out .pick-badge').length") >= 1,
               pg.js("document.querySelectorAll('#jc-out .pick-badge').length"))
         badges = pg.js("document.querySelectorAll('#jc-out .pick-badge').length")
@@ -125,6 +136,14 @@ def desktop():
         # 角标只加在当前销售日里出现的精选场次上，所以 <= 精选总数
         check("角标数不超过精选数且都带提示",
               badges <= picks and pg.js("[...document.querySelectorAll('#jc-out .pick-badge')].every(b=>b.title.includes('同赔区间历史'))"), (badges, picks))
+        exp_single = pg.js("(jc.payload.days||[]).flatMap(d=>d.matches||[]).filter(m=>(m.single_pools||[]).length).length")
+        got_single = pg.js("document.querySelectorAll('#jc-out .single-badge').length")
+        check("比赛行单关角标数量 = 接口返回", (got_single or 0) == exp_single, (got_single, exp_single))
+        check("单关角标提示写清单关玩法",
+              pg.js("[...document.querySelectorAll('#jc-out .single-badge')].every(b=>b.title.startsWith('单关'))"))
+        check("单关角标是红色",
+              pg.js("(() => {const b=document.querySelector('#jc-out .single-badge');"
+                    "return !b || getComputedStyle(b).color==='rgb(255, 95, 109)';})()"))
         pg.shot("/tmp/jc-picks-desktop.png")
 
         # 点首张卡 → 预测页 + 填入 fixture id（会员门槛在这里已被 ensureMember 拦，
@@ -149,6 +168,9 @@ def mobile():
               pg.js("document.getElementById('jc-picks') ? getComputedStyle(document.getElementById('jc-picks')).display : null"))
         n = pg.js("document.querySelectorAll('#jc-out .pick-badge').length")
         check("手机端仍有精选角标", (n or 0) >= 1, n)
+        exp_single = pg.js("(jc.payload.days||[]).flatMap(d=>d.matches||[]).filter(m=>(m.single_pools||[]).length).length")
+        got_single = pg.js("document.querySelectorAll('#jc-out .single-badge').length")
+        check("手机端单关角标数量 = 接口返回", (got_single or 0) == exp_single, (got_single, exp_single))
         pg.shot("/tmp/jc-picks-mobile.png")
     finally:
         pg.close()

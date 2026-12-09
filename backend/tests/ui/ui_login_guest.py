@@ -46,6 +46,10 @@ def main():
         pg.js("document.getElementById('tab-register').click(); 1")
         check("注册面板已显示",
               bool(pg.wait("getComputedStyle(document.getElementById('panel-register')).display !== 'none'", 8)))
+        reg_text = pg.js("document.getElementById('panel-register').textContent") or ""
+        check("注册协议写清仅提供建议、不构成实际投注",
+              "《服务条款》" in reg_text and "不构成实际投注" in reg_text
+              and "不参与投注" in reg_text, reg_text[:160])
         ids = pg.js(
             "Array.from(document.querySelectorAll('#panel-register input'))"
             ".map(el => el.id).filter(Boolean)")

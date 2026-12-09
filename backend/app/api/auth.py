@@ -624,7 +624,7 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db)):
     if not is_valid_email(email):
         raise HTTPException(400, "邮箱格式不正确")
     if not body.privacy_agree:
-        raise HTTPException(400, "请先阅读并同意隐私政策")
+        raise HTTPException(400, "请先阅读并同意服务条款和隐私政策")
     # 图形验证码只在「发送邮箱验证码」时校验（防止拿注册接口刷邮件）；
     # 注册本身以邮箱验证码为准：能收到信才说明这个邮箱真实且属于本人。
     existing = db.query(User).filter(User.username == username).first()

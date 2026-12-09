@@ -145,6 +145,33 @@ def _pool_close(m: dict) -> str | None:
     return best
 
 
+def _truthy(v) -> bool:
+    """赛事字段有 0/1、'0'/'1'、偶尔 bool；别让 '0' 被当成真。"""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v != 0
+    return str(v).strip().lower() in ("1", "true", "yes", "y")
+
+
+def _pool_single_flags(m: dict) -> dict:
+    """每个玩法是否开单关。返回 {'HAD': bool, 'HHAD': bool}。
+
+    实测（2026-12-09）：原始数据的 had/hhad 子对象里没有 single/bettingSingle，
+    单关信息只在 poolList[] 上；周三009 的 HAD 是 bettingSingle=1，其余全 0。
+    bettingSingle 和 single 都认（OR），因为官方计算器读的是 single，而当前
+    数据源只填 bettingSingle —— 只取一个都会漏。
+    """
+    flags = {}
+    for p in m.get("poolList") or []:
+        code = str(p.get("poolCode") or "").strip().upper()
+        if not code:
+            continue
+        ok = _truthy(p.get("bettingSingle")) or _truthy(p.get("single"))
+        flags[code] = bool(flags.get(code)) or ok
+    return flags
+
+
 def _resolve_fixture_ids(days: list) -> None:
     """就地给每个销售日的每场比赛填 fixture_id / fixture_match。
 
@@ -185,6 +212,17 @@ def _build_payload(force: bool = False) -> dict:
         matches = []
         for m in day.get("subMatchList") or []:
             num = m.get("matchNumStr", "")
+            single_flags = _pool_single_flags(m)
+            had = _parse_pool(m.get("had") or {})
+            hhad = _parse_pool(m.get("hhad") or {}, with_line=True)
+            if had is not None:
+                had["single"] = bool(single_flags.get("HAD"))
+            if hhad is not None:
+                hhad["single"] = bool(single_flags.get("HHAD"))
+            single_pools = [
+                name for name, pool in (("had", had), ("hhad", hhad))
+                if pool is not None and pool.get("single")
+            ]
             matches.append({
                 "match_num": num,
                 "league": m.get("leagueAbbName", ""),
@@ -202,8 +240,11 @@ def _build_payload(force: bool = False) -> dict:
                 "sell_status": m.get("sellStatus"),
                 "home_rank": m.get("homeRank") or None,
                 "away_rank": m.get("awayRank") or None,
-                "had": _parse_pool(m.get("had") or {}),
-                "hhad": _parse_pool(m.get("hhad") or {}, with_line=True),
+                "had": had,
+                "hhad": hhad,
+                # 单关：池子存在且开售单关才算；single_pools 给前端说清是哪个玩法。
+                "single": bool(single_pools),
+                "single_pools": single_pools,
                 # 下面由 _resolve_fixture_ids 现场填，这里不放占位值 ——
                 # 填不上就是 None，语义是「这场没关联上」，不会误关联到别的场次。
             })
@@ -262,7 +303,17 @@ def _history_stats(db, source: str) -> dict:
         "forecast": history_prediction_service.forecast_stats(db, source),
         "tiers": history_prediction_service.tier_stats(db, source),
         "coverage": history_prediction_service.coverage(db, source),
+        # 五项玩法：收盘回放统计（旧历史）与 T-30 定版统计（新比赛）分开返回，
+        # 页面也必须分开展示，不能合并成一个命中率。
+        "plays": history_prediction_service.plays_stats(db, source),
+        "official_plays": None,
     }
+    if source == "jc":
+        try:
+            from app.services import jc_play_snapshot_service
+            out["official_plays"] = jc_play_snapshot_service.plays_stats(db)
+        except Exception as e:
+            logger.warning(f"定版五项统计失败(不影响历史列表): {type(e).__name__}: {e}")
     history_cache_service.set_json("stats", parts, out, ttl=600)
     return out
 

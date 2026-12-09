@@ -119,6 +119,14 @@ async def predict_match(fixture_id: int, request: Request,
         raise HTTPException(status_code=502, detail=e.reason)
     if result is None:
         raise HTTPException(status_code=400, detail="无需预测（比赛不存在或已拉黑）")
+    # 停售前 30 分钟已经定版的场次，一律返回定版卡；否则同一场在不同时间点开
+    # 会看到不同概率，历史页也无法按「当时那张卡」打勾。失败只记日志，不挡预测。
+    try:
+        from app.services import jc_play_snapshot_service
+        result = jc_play_snapshot_service.override_result(result, fixture_id)
+    except Exception as e:
+        logger.warning(f"定版覆盖失败(返回临时计算) fixture={fixture_id}: "
+                       f"{type(e).__name__}: {e}")
     return {"status": "ok", "fixture_id": fixture_id, "result": result}
 
 
@@ -211,7 +219,7 @@ def _get_predictions_sync(db, date, category, page, page_size,
                    p.llm_handicap, p.llm_over_under,
                    p.llm_handicap_num, p.llm_handicap_team, p.llm_handicap_pct,
                    p.llm_ou_line, p.llm_ou_type, p.llm_ou_pct,
-                   p.llm_injuries, p.llm_lineups,
+                   p.llm_injuries, p.llm_lineups, p.plays_json,
                    p.home_logo, p.away_logo,
                    COALESCE(ht.name_zh, p.home_name) AS home_name,
                    COALESCE(at.name_zh, p.away_name) AS away_name,
@@ -239,7 +247,7 @@ def _get_predictions_sync(db, date, category, page, page_size,
         data = []
         for r in rows:
             d = dict(r._mapping)
-            for field in ('top3_scores', 'odds_meta', 'jc_meta'):
+            for field in ('top3_scores', 'odds_meta', 'jc_meta', 'plays_json'):
                 if isinstance(d.get(field), str):
                     try:
                         d[field] = _json.loads(d[field])
@@ -299,6 +307,10 @@ def _get_predictions_sync(db, date, category, page, page_size,
                     "injuries": d.get("llm_injuries"),
                     "lineups": d.get("llm_lineups"),
                 },
+                # 五项玩法：老预测没有 plays_json 就是 None，前端按旧卡降级；
+                # 不在这里现算，避免历史列表读 20 场却跑 20 次矩阵。
+                "plays": (d.get("plays_json")
+                          if isinstance(d.get("plays_json"), dict) else None),
                 "result": {
                     "score": f"{d['actual_h']}-{d['actual_a']}" if d.get("actual_h") is not None else None,
                     "win_correct": d.get("win_correct"),

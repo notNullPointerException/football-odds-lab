@@ -379,8 +379,9 @@ input:focus { border-color: #4a9eff; }
     <p class="panel-hint" style="margin-top:-4px;">先填上方图形验证码，再点「发送验证码」；邮箱码 10 分钟内有效。</p>
     <label class="remember agree" for="reg-agree">
       <input type="checkbox" id="reg-agree">
-      <span>我已阅读并同意<a href="/legal.html#privacy" target="_blank" rel="noopener">《隐私政策》</a></span>
+      <span>我已阅读并同意<a href="/legal.html#terms" target="_blank" rel="noopener">《服务条款》</a>和<a href="/legal.html#privacy" target="_blank" rel="noopener">《隐私政策》</a>；平台仅提供数据分析与预测建议，不构成实际投注。</span>
     </label>
+    <p class="panel-hint" style="margin-top:-4px;line-height:1.5;">预测不保证结果，足球有冷门；平台不参与投注、不代购、不代兑。</p>
     <button class="btn" id="btn-register">注册</button>
     <p class="msg" id="reg-msg"></p>
   </div>
@@ -858,7 +859,7 @@ $("#btn-register").onclick = async () => {
   if (isWeakPassword(p)) {
     setMsg(msg, "密码太简单，请勿使用纯数字、纯字母、连续或重复字符"); return;
   }
-  if (!agree) { setMsg(msg, "请先阅读并同意隐私政策"); return; }
+  if (!agree) { setMsg(msg, "请先阅读并同意服务条款和隐私政策"); return; }
   if (!/^\d{6}$/.test(ecode)) { setMsg(msg, "请输入邮箱验证码（6位），没有收到请点「发送验证码」"); return; }
   const btn = $("#btn-register");
   if (btn.disabled) return;   // 连点只发一次：验证码一次性，第二次必失败会覆盖成功提示

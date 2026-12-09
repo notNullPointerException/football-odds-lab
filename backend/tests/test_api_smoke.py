@@ -73,11 +73,16 @@ class ApiSmokeTest(unittest.TestCase):
         self.assertIn("游客咨询", html)
         self.assertIn("cs_guest_token", html)
         self.assertIn("/api/cs/guest/session", html)
+        # 注册协议：平台只给建议，不构成实际投注
+        self.assertIn("《服务条款》", html)
+        self.assertIn("平台仅提供数据分析与预测建议，不构成实际投注", html)
 
         idx = self.c.get("/").text
-        self.assertIn('login.html?v=21&cs=1', idx)
+        self.assertIn('login.html?v=22&cs=1', idx)
         self.assertIn("cap-spin", idx)
         self.assertLess(idx.index('id="reg-email"'), idx.index('id="reg-email-code"'))
+        self.assertIn("《服务条款》", idx)
+        self.assertIn("平台仅提供数据分析与预测建议，不构成实际投注", idx)
 
     # ---------------- 系统错误兜底（不向用户泄露内部细节） ----------------
     def test_friendly_404(self):
@@ -139,7 +144,7 @@ class ApiSmokeTest(unittest.TestCase):
                        "修改密码", "6-12位"):
             self.assertIn(needle, r.text, needle)
         r = self.c.get("/legal.html")
-        for needle in ("Resend", "邮箱", "验证码", "2026-12-07"):
+        for needle in ("Resend", "邮箱", "验证码", "2026-12-07", "不构成实际投注", "不参与、不组织、不代购"):
             self.assertIn(needle, r.text, needle)
 
     def test_login_does_not_require_privacy_consent(self):
@@ -243,6 +248,15 @@ class ApiSmokeTest(unittest.TestCase):
             for m in day["matches"]:
                 self.assertTrue(m["match_num"])
                 self.assertTrue(m["home"] and m["away"])
+                self.assertIsInstance(m.get("single"), bool)
+                self.assertIsInstance(m.get("single_pools"), list)
+                for name in m["single_pools"]:
+                    self.assertIn(name, ("had", "hhad"))
+                    self.assertTrue((m.get(name) or {}).get("single"))
+                if m.get("had") is not None:
+                    self.assertIsInstance(m["had"].get("single"), bool)
+                if m.get("hhad") is not None:
+                    self.assertIsInstance(m["hhad"].get("single"), bool)
 
         picks = d.get("picks")
         self.assertIsInstance(picks, list)
@@ -265,6 +279,9 @@ class ApiSmokeTest(unittest.TestCase):
             self.assertEqual(pk["side_label"], {"h": "主胜", "d": "平局", "a": "客胜"}[pk["side"]])
             self.assertLess(pk["odds"], 1.40)
             self.assertEqual(pk["tier"], tier_of(pk["odds"]))
+            self.assertIsInstance(pk.get("single"), bool)
+            # 精选腿=胜平负，单关状态只能取 HAD，不能被 HHAD 的单关带偏
+            self.assertEqual(pk["single"], bool(had.get("single")))
             t = tiers[pk["tier"]]
             self.assertEqual(pk["hist_n"], t["n"])
             self.assertEqual(pk["hist_rate"], t["rate"])

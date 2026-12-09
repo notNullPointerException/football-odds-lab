@@ -24,16 +24,18 @@ router = APIRouter()
 class ClickIn(BaseModel):
     name: str = Field(max_length=120)
     page: str = Field(default="", max_length=255)
+    # nav = 进入/浏览菜单；button = 点按钮。旧客户端不传，按 menu 处理。
+    kind: str = Field(default="", max_length=16)
 
 
 @router.post("/audit/click")
 async def audit_click(body: ClickIn, request: Request,
                       user: User = Depends(require_login)):
-    """记录一次菜单/按钮点击。写失败不影响前端。"""
+    """记录一次菜单浏览/按钮点击。写失败不影响前端。"""
     log_action(
         user_id=user.id,
         username=user.username,
-        action_type="menu",
+        action_type="button" if body.kind == "button" else "menu",
         action=body.name,
         method="POST",
         path=(body.page or request.url.path)[:255],
@@ -63,6 +65,7 @@ def _parse_date(value: str, end_of_day: bool = False) -> datetime:
 def audit_logs(
     username: str = "",
     action_type: str = "",
+    kind: str = "",
     keyword: str = "",
     days: int = Query(7, ge=0, le=365),
     start: str = "",
@@ -77,6 +80,28 @@ def audit_logs(
         q = q.filter(UserActionLog.username == username.strip())
     if action_type.strip():
         q = q.filter(UserActionLog.action_type == action_type.strip())
+    # 行为日志页用的分类。不传 kind 时保持旧接口行为（含接口访问）；
+    # activity 才排除 api，nav/button/auth/admin 各自只看一类。
+    kind = kind.strip()
+    if kind == "activity":
+        q = q.filter(UserActionLog.action_type != "api")
+    elif kind == "nav":
+        q = q.filter(
+            UserActionLog.action_type == "menu",
+            or_(
+                UserActionLog.action.like("浏览：%"),
+                UserActionLog.action.like("菜单：%"),   # 2026-12-09 之前的旧记录
+            ),
+        )
+    elif kind == "button":
+        q = q.filter(or_(
+            UserActionLog.action_type == "button",
+            UserActionLog.action.like("按钮：%"),       # 旧记录统一存在 menu 类型里
+        ))
+    elif kind == "auth":
+        q = q.filter(UserActionLog.action_type == "auth")
+    elif kind == "admin":
+        q = q.filter(UserActionLog.action_type == "admin")
     if keyword.strip():
         like = f"%{keyword.strip()}%"
         q = q.filter(or_(

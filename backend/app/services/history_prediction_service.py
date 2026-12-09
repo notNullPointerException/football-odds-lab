@@ -27,6 +27,8 @@ from sqlalchemy import bindparam, text
 from loguru import logger
 
 from app.services.jc_history_service import devig
+from app.services.jc_play_service import (PLAY_EVAL_VERSION, build_plays,
+                                          evaluate_plays, play_eval_columns)
 from app.services.pick_service import tier_of
 
 # ── 市场模型：1X2 去水概率 → 独立泊松 λ ────────────────────────────────
@@ -177,6 +179,13 @@ _DDL = """CREATE TABLE IF NOT EXISTS history_predictions (
   score VARCHAR(16) NULL,
   pick_correct TINYINT NULL,
   over25_correct TINYINT NULL,
+  plays_version TINYINT NULL COMMENT '五项玩法核对口径版本',
+  play_had TINYINT NULL COMMENT '胜平负复式覆盖是否命中',
+  play_hhad TINYINT NULL COMMENT '让球胜平负覆盖是否命中',
+  play_ttg TINYINT NULL COMMENT '总进球覆盖是否命中',
+  play_crs TINYINT NULL COMMENT '波胆 2 选是否命中',
+  play_hafu TINYINT NULL COMMENT '半全场覆盖是否命中',
+  plays_covered TINYINT NULL COMMENT '五项中覆盖命中的数量 0..5',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uk_hist_pred (source, source_match_id),
@@ -188,6 +197,18 @@ _DDL = """CREATE TABLE IF NOT EXISTS history_predictions (
 
 _ENSURED = False
 _ENSURE_LOCK = threading.Lock()
+# 老库是 CREATE TABLE IF NOT EXISTS 建出来的，不会自动长新列；这里做一次
+# information_schema 检查再 ALTER。MySQL 不支持 ADD COLUMN IF NOT EXISTS，
+# 不能靠吞异常，否则真出错也会被当成「列已存在」。
+_PLAY_COLUMNS = {
+    "plays_version": "TINYINT NULL COMMENT '五项玩法核对口径版本'",
+    "play_had": "TINYINT NULL COMMENT '胜平负复式覆盖是否命中'",
+    "play_hhad": "TINYINT NULL COMMENT '让球胜平负覆盖是否命中'",
+    "play_ttg": "TINYINT NULL COMMENT '总进球覆盖是否命中'",
+    "play_crs": "TINYINT NULL COMMENT '波胆 2 选是否命中'",
+    "play_hafu": "TINYINT NULL COMMENT '半全场覆盖是否命中'",
+    "plays_covered": "TINYINT NULL COMMENT '五项中覆盖命中的数量 0..5'",
+}
 
 
 def ensure_table(db) -> None:
@@ -199,6 +220,27 @@ def ensure_table(db) -> None:
             return
         db.execute(text(_DDL))
         db.commit()
+        try:
+            existing = {str(r[0]) for r in db.execute(text(
+                """SELECT COLUMN_NAME FROM information_schema.COLUMNS
+                   WHERE TABLE_SCHEMA = DATABASE()
+                     AND TABLE_NAME = 'history_predictions'""")).fetchall()}
+            for name, ddl in _PLAY_COLUMNS.items():
+                if name in existing:
+                    continue
+                try:
+                    db.execute(text(
+                        f"ALTER TABLE history_predictions ADD COLUMN {name} {ddl}"))
+                    db.commit()
+                except Exception as e:
+                    # 多 worker 同时升级时可能一个成功一个撞 Duplicate column；
+                    # 列已在就是目的达成，不把请求打死。
+                    db.rollback()
+                    if "Duplicate column name" not in str(e):
+                        raise
+        except Exception:
+            db.rollback()
+            raise
         _ENSURED = True
 
 
@@ -290,7 +332,76 @@ def _row_common(source, source_match_id, match_date, league, home, away,
         "tier": tier, "is_pick": is_pick,
         "actual_result": actual_result, "score": score,
         "pick_correct": pick_correct, "over25_correct": over_correct,
+        # 五项玩法只在竞彩回放里算；胜负彩没有这五项，保持 NULL。
+        "plays_version": None, "play_had": None, "play_hhad": None,
+        "play_ttg": None, "play_crs": None, "play_hafu": None,
+        "plays_covered": None,
     }
+
+
+def replay_plays(analysis: dict, model_kind: str, model_group: str | None,
+                 goal_line=None, score=None, half_score=None,
+                 actual_result: str | None = None) -> dict | None:
+    """收盘回放的五项玩法。
+
+    历史场没有「赛前 T-30 的画面」，只能按收盘 1X2 赔率/λ 重算一张，
+    所以必须带 origin=basis 标记，历史页要明确写「收盘回放，不是定版」。
+    market_poisson 的 HAD 锚定收盘去水盘；replay_xgb 保留模型 HAD，只借
+    竞彩让球线。两者都不调 DeepSeek / API-Football。
+    """
+    prob = analysis.get("prob") or {}
+    lam = analysis.get("lambda") or {}
+    p_home, p_draw, p_away = (_f(prob.get("home")), _f(prob.get("draw")),
+                              _f(prob.get("away")))
+    if all(v is None for v in (p_home, p_draw, p_away)):
+        return None
+    xgb = {
+        "win_home": p_home, "win_draw": p_draw, "win_away": p_away,
+        "lambda_home": lam.get("home"), "lambda_away": lam.get("away"),
+        "over25_prob": analysis.get("over25"),
+        "handicap": analysis.get("handicap"),
+    }
+    jc: dict = {}
+    if model_kind != "replay_xgb" and None not in (p_home, p_draw, p_away):
+        jc["had"] = {"devig": [p_home, p_draw, p_away]}
+    if goal_line is not None:
+        try:
+            jc["hhad"] = {"line": float(goal_line)}
+        except (TypeError, ValueError):
+            pass
+    try:
+        plays = build_plays(xgb, jc or None, model_group=model_group or "MARKET")
+    except Exception as e:
+        logger.debug(f"历史五项回放失败 kind={model_kind}: {type(e).__name__}: {e}")
+        return None
+    plays["origin"] = "replay"
+    plays["basis"] = "closing"
+    plays["plays_version"] = PLAY_EVAL_VERSION
+    plays["source_label"] = "收盘回放"
+    plays["eval"] = evaluate_plays(
+        plays, score=score, half_score=half_score,
+        actual_result=actual_result)
+    return plays
+
+
+def plays_from_row(row: dict, goal_line=None, half_score=None) -> dict | None:
+    """history_predictions 行 -> 五项回放卡（读接口和回填共用）。"""
+    prob = {"home": _f(row.get("prob_home")), "draw": _f(row.get("prob_draw")),
+            "away": _f(row.get("prob_away"))}
+    if all(v is None for v in prob.values()):
+        return None
+    analysis = {
+        "prob": prob,
+        "lambda": {"home": _f(row.get("lam_home")),
+                   "away": _f(row.get("lam_away"))},
+        "over25": _f(row.get("over25")),
+        "handicap": row.get("handicap"),
+    }
+    return replay_plays(
+        analysis, row.get("model_kind") or "market_poisson",
+        row.get("model_group"), goal_line=goal_line,
+        score=row.get("score"), half_score=half_score,
+        actual_result=row.get("actual_result"))
 
 
 # ── XGB 回放（只读本地 fixture/特征，不调 API/LLM）──────────────────────
@@ -403,12 +514,14 @@ _JC_UPSERT = """INSERT INTO history_predictions
  (source, source_match_id, issue, match_no, match_date, fixture_id, league, home, away,
   model_kind, model_group, prob_home, prob_draw, prob_away, lam_home, lam_away,
   over25, top3_json, handicap, pick_side, pick_prob, tier, is_pick,
-  actual_result, score, pick_correct, over25_correct)
+  actual_result, score, pick_correct, over25_correct,
+  plays_version, play_had, play_hhad, play_ttg, play_crs, play_hafu, plays_covered)
  VALUES
  (:source, :source_match_id, :issue, :match_no, :match_date, :fixture_id, :league, :home, :away,
   :model_kind, :model_group, :prob_home, :prob_draw, :prob_away, :lam_home, :lam_away,
   :over25, :top3_json, :handicap, :pick_side, :pick_prob, :tier, :is_pick,
-  :actual_result, :score, :pick_correct, :over25_correct)
+  :actual_result, :score, :pick_correct, :over25_correct,
+  :plays_version, :play_had, :play_hhad, :play_ttg, :play_crs, :play_hafu, :plays_covered)
  ON DUPLICATE KEY UPDATE
   issue=VALUES(issue), match_no=VALUES(match_no), match_date=VALUES(match_date),
   fixture_id=VALUES(fixture_id), league=VALUES(league), home=VALUES(home), away=VALUES(away),
@@ -418,7 +531,11 @@ _JC_UPSERT = """INSERT INTO history_predictions
   top3_json=VALUES(top3_json), handicap=VALUES(handicap),
   pick_side=VALUES(pick_side), pick_prob=VALUES(pick_prob), tier=VALUES(tier),
   is_pick=VALUES(is_pick), actual_result=VALUES(actual_result), score=VALUES(score),
-  pick_correct=VALUES(pick_correct), over25_correct=VALUES(over25_correct)"""
+  pick_correct=VALUES(pick_correct), over25_correct=VALUES(over25_correct),
+  plays_version=VALUES(plays_version),
+  play_had=VALUES(play_had), play_hhad=VALUES(play_hhad),
+  play_ttg=VALUES(play_ttg), play_crs=VALUES(play_crs),
+  play_hafu=VALUES(play_hafu), plays_covered=VALUES(plays_covered)"""
 
 
 def _jc_fixture_map(db, start=None, end=None) -> dict:
@@ -470,7 +587,8 @@ def build_jc(start=None, end=None, limit=None, rebuild=False,
         where = " WHERE " + " AND ".join(cond)
         sql = f"""
             SELECT j.match_id, j.match_date, j.league, j.home, j.away,
-                   j.odds_home, j.odds_draw, j.odds_away, j.result, j.score
+                   j.odds_home, j.odds_draw, j.odds_away, j.result, j.score,
+                   j.goal_line, j.half_score
             FROM jc_history_matches j{where}
             ORDER BY j.match_date, j.match_id
         """
@@ -497,9 +615,15 @@ def build_jc(start=None, end=None, limit=None, rebuild=False,
                 odds_min = min(float(x) for x in odds)
             except (TypeError, ValueError):
                 odds_min = None
-            buf.append(_row_common(
+            row = _row_common(
                 "jc", mid, r["match_date"], r["league"], r["home"], r["away"],
-                fid, analysis, kind, group, r["result"], r["score"], odds_min))
+                fid, analysis, kind, group, r["result"], r["score"], odds_min)
+            plays = replay_plays(
+                analysis, kind, group, goal_line=r["goal_line"],
+                score=r["score"], half_score=r["half_score"],
+                actual_result=r["result"])
+            row.update(play_eval_columns((plays or {}).get("eval")))
+            buf.append(row)
             written += 1
             if kind == "replay_xgb":
                 n_replay += 1
@@ -518,6 +642,123 @@ def build_jc(start=None, end=None, limit=None, rebuild=False,
                 "replay": n_replay, "market": n_market}
     finally:
         db.close()
+
+
+_PLAY_UPDATE = """UPDATE history_predictions SET
+  plays_version=:plays_version, play_had=:play_had, play_hhad=:play_hhad,
+  play_ttg=:play_ttg, play_crs=:play_crs, play_hafu=:play_hafu,
+  plays_covered=:plays_covered
+ WHERE source='jc' AND source_match_id=:source_match_id"""
+
+
+def backfill_plays(limit=None, force=False, progress=None) -> dict:
+    """给已有竞彩回放补五项核对列（只读本地库，不调 DeepSeek / API）。
+
+    2026-12 之前写入的 8 万行没有这组列；历史页要按「五项覆盖」统计，
+    不能每次请求现算 8 万场。这里一次性写成紧凑列，之后 build_jc 新增行自带。
+    """
+    from app.db.session import SessionLocal
+    db = SessionLocal()
+    updated = skipped = failed = 0
+    try:
+        ensure_table(db)
+        cond = "hp.source='jc' AND hp.actual_result IS NOT NULL"
+        params: dict = {"ver": PLAY_EVAL_VERSION}
+        if not force:
+            cond += " AND (hp.plays_version IS NULL OR hp.plays_version < :ver)"
+        sql = f"""
+            SELECT hp.*, j.goal_line AS jc_goal_line, j.half_score AS jc_half_score
+            FROM history_predictions hp
+            LEFT JOIN jc_history_matches j
+              ON j.match_id = hp.source_match_id
+            WHERE {cond}
+            ORDER BY hp.id
+        """
+        if limit:
+            sql += " LIMIT :lim"
+            params["lim"] = int(limit)
+        rows = db.execute(text(sql), params).mappings().all()
+        total = len(rows)
+        buf = []
+        for i, r in enumerate(rows, 1):
+            try:
+                plays = plays_from_row(
+                    dict(r), goal_line=r["jc_goal_line"],
+                    half_score=r["jc_half_score"])
+                if plays is None:
+                    skipped += 1
+                    continue
+                payload = play_eval_columns(plays.get("eval"))
+                payload["source_match_id"] = int(r["source_match_id"])
+                buf.append(payload)
+                updated += 1
+            except Exception as e:
+                failed += 1
+                logger.warning(f"五项回填失败 match={r.get('source_match_id')}: "
+                               f"{type(e).__name__}: {e}")
+            if len(buf) >= 500:
+                db.execute(text(_PLAY_UPDATE), buf)
+                db.commit()
+                buf = []
+                if progress:
+                    progress(i, total, updated, failed)
+        if buf:
+            db.execute(text(_PLAY_UPDATE), buf)
+            db.commit()
+        return {"examined": total, "updated": updated,
+                "skipped": skipped, "failed": failed}
+    finally:
+        db.close()
+
+
+def plays_stats(db, source: str = "jc") -> dict:
+    """五项覆盖统计：只用紧凑列，不解析 8 万行 JSON。
+
+    这是「收盘回放」口径：旧历史没有赛前 T-30 快照，只能拿收盘 1X2/λ 重算。
+    与 jc_play_snapshots 的定版统计分开返回，绝不合并成一个命中率。
+    """
+    ensure_table(db)
+    if source != "jc":
+        return {"basis": "closing_replay", "n": 0, "plays": [], "covered": {},
+                "note": "胜负彩没有竞彩五项玩法。"}
+    r = db.execute(text("""
+        SELECT COUNT(*) AS n,
+               COUNT(play_had) AS n_had, SUM(play_had) AS h_had,
+               COUNT(play_hhad) AS n_hhad, SUM(play_hhad) AS h_hhad,
+               COUNT(play_ttg) AS n_ttg, SUM(play_ttg) AS h_ttg,
+               COUNT(play_crs) AS n_crs, SUM(play_crs) AS h_crs,
+               COUNT(play_hafu) AS n_hafu, SUM(play_hafu) AS h_hafu,
+               SUM(plays_covered = 5) AS c5,
+               SUM(plays_covered = 4) AS c4,
+               SUM(plays_covered = 3) AS c3,
+               SUM(plays_covered = 2) AS c2,
+               SUM(plays_covered = 1) AS c1,
+               SUM(plays_covered = 0) AS c0
+        FROM history_predictions
+        WHERE source='jc' AND plays_version = :ver
+          AND actual_result IS NOT NULL
+    """), {"ver": PLAY_EVAL_VERSION}).mappings().first() or {}
+    keys = (("had", "胜平负"), ("hhad", "让球胜平负"), ("ttg", "总进球"),
+            ("crs", "波胆"), ("hafu", "半全场"))
+    plays = []
+    for key, label in keys:
+        n = int(r.get(f"n_{key}") or 0)
+        hits = int(r.get(f"h_{key}") or 0)
+        lo, hi = _wilson(hits, n)
+        plays.append({"key": key, "label": label, "n": n, "hits": hits,
+                      "rate": round(hits / n, 4) if n else None,
+                      "ci_low": round(lo, 4) if lo is not None else None,
+                      "ci_high": round(hi, 4) if hi is not None else None})
+    n = int(r.get("n") or 0)
+    return {
+        "basis": "closing_replay",
+        "version": PLAY_EVAL_VERSION,
+        "n": n,
+        "plays": plays,
+        "covered": {str(k): int(r.get(f"c{k}") or 0) for k in range(6)},
+        "note": ("按收盘 1X2 赔率重算的五项覆盖统计；旧历史没有赛前 T-30 快照，"
+                 "不是当时的定版画面。打勾=实际结果落在卡片给出的复式覆盖内。"),
+    }
 
 
 def _sfc_actual(r) -> tuple[str | None, str | None]:
@@ -650,8 +891,13 @@ def _f(v):
         return None
 
 
-def to_record(row: dict, source_label: str | None = None) -> dict | None:
-    """history_predictions 行 -> 与 /api/predictions 同形的 basic/xgb/llm/result。"""
+def to_record(row: dict, source_label: str | None = None,
+              goal_line=None, half_score=None) -> dict | None:
+    """history_predictions 行 -> 与 /api/predictions 同形的 basic/xgb/llm/result。
+
+    goal_line / half_score 来自 jc_history_matches（不是 history_predictions 的列）；
+    有它们才能算让球/波胆/半全场的实际选项。缺失就对应玩法留空，不补 0。
+    """
     if not row:
         return None
     prob = {"home": _f(row.get("prob_home")), "draw": _f(row.get("prob_draw")),
@@ -683,7 +929,12 @@ def to_record(row: dict, source_label: str | None = None) -> dict | None:
         "over25_correct": row.get("over25_correct"),
         "engine": engine,
         "engine_label": engine,
+        "plays_version": row.get("plays_version"),
+        "plays_basis": "closing_replay",
+        "plays_covered": row.get("plays_covered"),
     }
+    plays = (plays_from_row(row, goal_line=goal_line, half_score=half_score)
+             if row.get("source") == "jc" else None)
     return {
         "basic": {
             "fixture_id": row.get("fixture_id"),
@@ -723,6 +974,7 @@ def to_record(row: dict, source_label: str | None = None) -> dict | None:
         },
         "history": hist,
         "engine_label": engine,
+        "plays": plays,
         "result": {
             "score": (str(row.get("score")).replace(":", "-") if row.get("score") else None),
             "win_correct": row.get("pick_correct"),
@@ -738,13 +990,19 @@ def records_for(db, source: str, ids: list[int]) -> dict:
         return {}
     ensure_table(db)
     rows = db.execute(
-        text("""SELECT * FROM history_predictions
-                WHERE source=:s AND source_match_id IN :ids""")
+        text("""SELECT hp.*,
+                       j.goal_line AS jc_goal_line,
+                       j.half_score AS jc_half_score
+                FROM history_predictions hp
+                LEFT JOIN jc_history_matches j
+                  ON hp.source = 'jc' AND j.match_id = hp.source_match_id
+                WHERE hp.source=:s AND hp.source_match_id IN :ids""")
         .bindparams(bindparam("ids", expanding=True)),
         {"s": source, "ids": list(ids)}).mappings().all()
     out = {}
     for r in rows:
-        rec = to_record(dict(r))
+        rec = to_record(dict(r), goal_line=r.get("jc_goal_line"),
+                        half_score=r.get("jc_half_score"))
         if rec:
             out[int(r["source_match_id"])] = rec
     return out
