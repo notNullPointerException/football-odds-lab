@@ -8,7 +8,10 @@
 口径：
   · cutoff = 赛事 poolCloseDate/Time（通常为空）→ 回落到开球时间；
   · freeze_at = cutoff - 30 分钟；只在 [freeze_at, cutoff) 窗口内冻结；
-  · 只插不改：同一个 (business_date, match_num) 永远保留第一次定版；
+  · 只插不改：同一个 (竞彩业务日, match_num) 永远保留第一次定版；
+    🔴 落键用竞彩业务日，与线上已有快照一致：统计「昨日」按业务日，
+       一个业务日就是彩民说的「周三的球」（含次日凌晨开球）。
+       但历史赛果 jc_history_matches.match_date 是开球日，join 必须用 kickoff 回推；
   · 来源 source：
       model  = 该场已有 predictions 行（优先用它已存/重算的五项卡）
       market = 没人跑过预测，用当时竞彩 1X2 去水盘反推泊松 λ 的兜底卡
@@ -96,9 +99,10 @@ def _due(match: dict, business_date, now: datetime.datetime) -> dict | None:
     freeze_at = cutoff - datetime.timedelta(minutes=FREEZE_LEAD_MINUTES)
     if not (freeze_at <= now < cutoff):
         return None
-    match_date = _dt(business_date)
-    if match_date is None:
-        match_date = kickoff or cutoff
+    # 快照按竞彩业务日落键：一个业务日 = 彩民说的「周三的球」，
+    # 既含周三晚场，也含周四凌晨开球。历史赛果表用的是开球日，
+    # 所以统计/历史卡都靠 kickoff 回推，不能拿 match_date 直接 join。
+    match_date = _dt(business_date) or kickoff or cutoff
     return {
         "match_date": match_date.date(),
         "match_num": str(match.get("match_num") or "").strip(),
@@ -344,31 +348,63 @@ def _eval_snapshot(plays: dict, score, half_score,
                           actual_result=actual_result)
 
 
-def plays_stats(db) -> dict:
-    """T-30 定版五项统计。只统计已有赛果的定版场次；未开赛的单独给 pending。"""
+def stats_day(now: datetime.datetime | None = None) -> datetime.date:
+    """统计日 = 昨天的竞彩业务日（服务器本地时区，香港/本机都是北京时间）。"""
+    now = now or datetime.datetime.now()
+    return now.date() - datetime.timedelta(days=1)
+
+
+def plays_stats(db, day: datetime.date | None = None) -> dict:
+    """昨日 T-30 定版五项统计（按竞彩业务日）。
+
+    🔴 只用比赛截止前 30 分钟落库的定版快照，不用收盘回放补数；
+    没有定版的场次不计入分母。打勾 = 实际结果落在定版卡的复式覆盖内。
+    快照落键是业务日，赛果表是开球日，join 用 kickoff 回推；跨午夜场次才不会
+    被当成「待结算」。
+    """
+    day = day or stats_day()
+    empty = {
+        "basis": "t30_frozen",
+        "version": PLAY_EVAL_VERSION,
+        "date": day.isoformat(),
+        "n": 0, "pending": 0, "with_snapshot": 0,
+        "plays": [], "covered": {}, "full": {"n": 0, "hits": 0, "rate": None},
+        "source": {"model": 0, "market": 0},
+    }
     try:
         ensure_table(db)
         rows = db.execute(text("""
-            SELECT s.plays_json, s.match_date, s.match_num, s.source,
+            SELECT s.id, s.plays_json, s.match_num, s.source,
+                   COALESCE(DATE(s.kickoff), s.match_date) AS hist_date,
                    j.score AS actual_score, j.half_score AS actual_half,
                    j.result AS actual_result
             FROM jc_play_snapshots s
             LEFT JOIN jc_history_matches j
-              ON j.match_date = s.match_date AND j.match_num = s.match_num
-            ORDER BY s.id DESC
-        """)).mappings().all()
+              -- 快照 match_date=业务日（周三001 可能是周四凌晨开球），
+              -- 赛果表 match_date=开球日；必须用 kickoff 回推才能对上。
+              ON j.match_date = COALESCE(DATE(s.kickoff), s.match_date)
+             AND j.match_num = s.match_num
+            WHERE s.match_date = :day
+            ORDER BY s.id
+        """), {"day": day}).mappings().all()
     except Exception as e:
-        logger.warning(f"定版统计查询失败: {type(e).__name__}: {e}")
-        return {"basis": "t30_frozen", "n": 0, "pending": 0,
-                "plays": [], "covered": {}, "note": "定版统计暂不可用。"}
+        logger.warning(f"定版统计查询失败 day={day}: {type(e).__name__}: {e}")
+        empty["note"] = "定版统计暂不可用。"
+        return empty
     keys = (("had", "胜平负"), ("hhad", "让球胜平负"), ("ttg", "总进球"),
             ("crs", "波胆"), ("hafu", "半全场"))
     hits = {k: 0 for k, _ in keys}
     ns = {k: 0 for k, _ in keys}
     covered = {str(i): 0 for i in range(6)}
-    n = pending = 0
+    n = pending = full_n = full_hits = 0
     source_count = {"model": 0, "market": 0}
+    seen = set()
     for r in rows:
+        # 同一场可能有一条旧业务日行 + 一条新开球日行；统计只取第一张定版。
+        num = (r["match_num"] or "").strip()
+        if not num or num in seen:
+            continue
+        seen.add(num)
         try:
             plays = json.loads(r["plays_json"])
         except (TypeError, ValueError):
@@ -390,6 +426,11 @@ def plays_stats(db) -> dict:
             if v is not None:
                 ns[k] += 1
                 hits[k] += int(v)
+        # 「五项全中」只在五项都能核的场次里算分母；缺项显示「无」，不算输。
+        if ev.get("evaluated") == len(keys):
+            full_n += 1
+            if ev.get("covered") == len(keys):
+                full_hits += 1
     out = []
     for k, label in keys:
         cnt, hit = ns[k], hits[k]
@@ -410,12 +451,17 @@ def plays_stats(db) -> dict:
     return {
         "basis": "t30_frozen",
         "version": PLAY_EVAL_VERSION,
+        "date": day.isoformat(),
         "n": n,
         "pending": pending,
+        "with_snapshot": len(seen),
         "plays": out,
         "covered": covered,
+        "full": {"n": full_n, "hits": full_hits,
+                 "rate": round(full_hits / full_n, 4) if full_n else None},
         "source": source_count,
-        "note": ("赛前停售前 30 分钟定版的真实画面；与收盘回放统计分开。"
+        "note": ("只统计比赛截止前 30 分钟落库的赛前定版卡；"
+                 "昨天没有定版的场次不计入，不用收盘回放补数。"
                  "打勾=实际结果落在定版卡给出的复式覆盖内。"),
     }
 

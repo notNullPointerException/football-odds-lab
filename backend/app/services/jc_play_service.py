@@ -5,7 +5,9 @@
 伤停/首发原文。没有固定模板，每场重新算。
 
 口径：
-  · 胜平负 = 竞彩去水概率（有盘口时）；没有盘口才回退 XGB 三路归一化。
+  · 胜平负 = 竞彩去水概率（有盘口时）；实盘预测上游没返回胜平负赔率时，
+    这一项显示「无」（available=False），不拿模型概率顶替；只有历史 XGB 回放
+    通过 allow_model_had=True 显式放开模型 1X2。
     92 场本地回测：纯模型 Brier 0.5931，竞彩去水 0.4938，模型 prob 头压平局。
   · 让球胜平负 / 总进球 / 波胆 / 半全场 = Poisson(λ) 比分矩阵。
     GLOBAL 场次先用 XGB 的 over25 头校准 λ 总量（191 场：TTG Brier
@@ -324,6 +326,7 @@ def evaluate_plays(plays: dict, score=None, half_score=None,
     top_hits = 只看向概率最高的那一个选项，方便区分「首选错、复式兜住」
     实际比分/半场比分缺失时，对应玩法记 None，不拿 0-0 之类的默认值顶上。
     """
+    plays = plays or {}
     full = _parse_score(score)
     half = _parse_score(half_score)
     if full is None:
@@ -333,7 +336,7 @@ def evaluate_plays(plays: dict, score=None, half_score=None,
         "score": f"{full[0]}:{full[1]}" if full else None,
         "half_score": f"{half[0]}:{half[1]}" if half else None,
         "actual": {}, "top": {}, "hits": {}, "top_hits": {},
-        "covered": None,
+        "available": 0, "evaluated": 0, "covered": None,
     }
     if full is None:
         # 只有胜平负赛果也能核 HAD；进球数/波胆/半全场必须要有比分。
@@ -353,36 +356,50 @@ def evaluate_plays(plays: dict, score=None, half_score=None,
             covered = list(combo.get("keys") or [])
             top = (max(opts, key=lambda o: (_f(o.get("prob")), -opts.index(o)))
                    if opts else None)
-            if top and not covered:
-                covered = [top.get("key")]
-            out["top"]["had"] = top.get("key") if top else None
-            out["hits"]["had"] = int(out["actual"]["had"] in covered)
-            out["top_hits"]["had"] = (
-                None if top is None else int(out["actual"]["had"] == top.get("key")))
+            if top is not None:
+                if not covered:
+                    covered = [top.get("key")]
+                out["top"]["had"] = top.get("key")
+                out["hits"]["had"] = int(out["actual"]["had"] in covered)
+                out["top_hits"]["had"] = int(out["actual"]["had"] == top.get("key"))
+        _fill_play_counts(out, plays, PLAY_KEYS)
         return out
 
     for play in PLAY_KEYS:
         block = plays.get(play) or {}
         opts = block.get("options") or []
+        actual = _actual_key(play, plays, full, half)
+        out["actual"][play] = actual
+        # 上游没返回这一项（options 为空）= 无数据，不核、也不算输。
+        if not opts:
+            out["top"][play] = None
+            out["hits"][play] = None
+            out["top_hits"][play] = None
+            continue
         # 复式存在就用复式的 keys；没有复式就是首选。波胆固定 2 选。
         combo = block.get("combo") or {}
         covered = list(combo.get("keys") or [])
-        top = None
-        if opts:
-            top = max(opts, key=lambda o: (_f(o.get("prob")), -opts.index(o)))
-            if not covered:
-                covered = [top.get("key")]
-        actual = _actual_key(play, plays, full, half)
-        out["actual"][play] = actual
-        out["top"][play] = top.get("key") if top else None
+        top = max(opts, key=lambda o: (_f(o.get("prob")), -opts.index(o)))
+        if not covered:
+            covered = [top.get("key")]
+        out["top"][play] = top.get("key")
         out["hits"][play] = (
             None if actual is None else int(actual in covered))
         out["top_hits"][play] = (
-            None if actual is None or top is None else int(actual == top.get("key")))
+            None if actual is None else int(actual == top.get("key")))
 
     vals = [v for v in out["hits"].values() if v is not None]
     out["covered"] = sum(vals) if vals else None
+    _fill_play_counts(out, plays, PLAY_KEYS)
     return out
+
+
+def _fill_play_counts(out: dict, plays: dict, keys) -> None:
+    """补充「有几项有数据 / 有几项能核」；缺项不占分母。"""
+    out["available"] = sum(
+        1 for k in keys if ((plays.get(k) or {}).get("options") or []))
+    out["evaluated"] = sum(
+        1 for v in (out.get("hits") or {}).values() if v is not None)
 
 
 def play_eval_columns(ev: dict | None) -> dict:
@@ -592,8 +609,14 @@ def build_plays(xgb: dict, jc: dict | None = None,
                 away_stats: str | None = None,
                 home_standings: str | None = None,
                 away_standings: str | None = None,
-                model_group: str | None = None) -> dict:
-    """生成五项玩法概率。失败不抛异常，调用方仍能返回预测。"""
+                model_group: str | None = None,
+                allow_model_had: bool = False) -> dict:
+    """生成五项玩法概率。失败不抛异常，调用方仍能返回预测。
+
+    allow_model_had: 只有历史回放（replay_xgb）才允许拿模型 HAD 顶替上游
+    缺失的竞彩胜平负。实盘预测必须保持「上游没返回就显示无」，不能把模型
+    概率冒充竞彩盘口。
+    """
     lh = _f(xgb.get("lambda_home"), 1.35)
     la = _f(xgb.get("lambda_away"), 1.15)
     if lh <= 0:
@@ -614,8 +637,10 @@ def build_plays(xgb: dict, jc: dict | None = None,
     # 竞彩场：胜平负以竞彩去水盘为锚，模型只保留 λ 决定比分形状。
     # 92 场本地回测：纯模型 Brier 0.5931，竞彩去水 0.4938；模型 prob 头
     # 平均平局 11.1%，实际 18.5%，直接展示会系统性压低平局。
-    # 没有竞彩盘口时才回退纯模型。
+    # 实盘没有竞彩盘口时，胜平负必须显示「无」，不能回退模型冒充盘口；
+    # 只有历史回放 replay_xgb 通过 allow_model_had=True 显式允许模型 HAD。
     market = _market_had(jc)
+    had_available = market is not None or allow_model_had
     target = market if market else model_target
     matrix = _align_matrix(base, target)
 
@@ -638,7 +663,9 @@ def build_plays(xgb: dict, jc: dict | None = None,
                 for i, (k, l) in enumerate((("home", "主胜"),
                                             ("draw", "平局"),
                                             ("away", "客胜")))]
-    had_combo = _combo(had_opts, "胜平复式") if use_combo else None
+    if not had_available:
+        had_opts = []
+    had_combo = _combo(had_opts, "胜平复式") if (use_combo and had_available) else None
     if had_combo:
         had_combo["label"] = _had_label(had_combo)
 
@@ -668,13 +695,18 @@ def build_plays(xgb: dict, jc: dict | None = None,
     hafu_opts = _hafu(lh, la, target)
     hafu_combo = _combo(hafu_opts, "半全场 2 选") if use_combo else None
 
+    had_block = {
+        "label": "胜平负",
+        "options": had_opts,
+        "combo": had_combo,
+        "available": had_available,
+    }
+    if not had_available:
+        had_block["reason"] = "upstream_had_missing"
+
     return {
         "difficulty": diff,
-        "had": {
-            "label": "胜平负",
-            "options": had_opts,
-            "combo": had_combo,
-        },
+        "had": had_block,
         "hhad": {
             "label": "让球胜平负",
             "line": line,
@@ -703,7 +735,10 @@ def build_plays(xgb: dict, jc: dict | None = None,
             "胜平负以竞彩去水盘为锚，比分分布由模型生成；"
             "只给分布和复式覆盖，不判断投注方向。"
             if market else
-            "竞彩盘口不可用，胜平负由本场模型计算；"
-            "只给分布和复式覆盖，不判断投注方向。"
+            ("竞彩盘口不可用，胜平负由本场模型计算；"
+             "只给分布和复式覆盖，不判断投注方向。"
+             if allow_model_had else
+             "上游未返回胜平负赔率，本项显示无；"
+             "其余四项由本场模型计算，只给分布和复式覆盖，不判断投注方向。")
         ),
     }

@@ -295,7 +295,9 @@ def _valid_date(name: str, v: str | None) -> str | None:
 
 def _history_stats(db, source: str) -> dict:
     """全库命中/高置信分桶（10 分钟缓存；和历史页一起失效）。"""
-    parts = {"source": source, "kind": "forecast_stats"}
+    # 「昨日」= 昨天的竞彩业务日（含次日凌晨开球）；进缓存键，跨零点立即换日。
+    day = datetime.date.today() - datetime.timedelta(days=1)
+    parts = {"source": source, "kind": "forecast_stats", "day": day.isoformat()}
     cached = history_cache_service.get_json("stats", parts)
     if cached is not None:
         return cached
@@ -303,15 +305,15 @@ def _history_stats(db, source: str) -> dict:
         "forecast": history_prediction_service.forecast_stats(db, source),
         "tiers": history_prediction_service.tier_stats(db, source),
         "coverage": history_prediction_service.coverage(db, source),
-        # 五项玩法：收盘回放统计（旧历史）与 T-30 定版统计（新比赛）分开返回，
-        # 页面也必须分开展示，不能合并成一个命中率。
+        # 收盘回放统计仍保留在响应里兼容旧前端，但历史页不再展示；
+        # 页面只展示昨日 T-30 定版统计（official_plays）。
         "plays": history_prediction_service.plays_stats(db, source),
         "official_plays": None,
     }
     if source == "jc":
         try:
             from app.services import jc_play_snapshot_service
-            out["official_plays"] = jc_play_snapshot_service.plays_stats(db)
+            out["official_plays"] = jc_play_snapshot_service.plays_stats(db, day)
         except Exception as e:
             logger.warning(f"定版五项统计失败(不影响历史列表): {type(e).__name__}: {e}")
     history_cache_service.set_json("stats", parts, out, ttl=600)
@@ -350,7 +352,9 @@ async def jc_history(request: Request, response: Response,
 
     filters = {"page": page, "page_size": page_size,
                "start": start, "end": end, "league": league, "q": q,
-               "settled": bool(settled), "model_only": bool(model_only)}
+               "settled": bool(settled), "model_only": bool(model_only),
+               # 排序口径变化时改这个版本号，让旧缓存立即失效
+               "sort": "league_v1"}
     # 关键词搜索基数高、复用低，不写缓存，避免把正常的翻页缓存挤掉。
     cached = None if q else history_cache_service.get_json("jc:page", filters)
     if cached is not None:

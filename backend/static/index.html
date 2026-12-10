@@ -1481,11 +1481,18 @@ function lineupBlockHtml(l) {
    只给分布和难度对应的复式覆盖，不给方向/信心/主推。
    波胆固定 2 选；其他玩法要难度=高、且没有一边倒（热门<62%）才组 2 选复式。 */
 function renderPlays(p, l, ev) {
-  if (!p || !p.had) return "";
+  if (!p) return "";
   const diff = p.difficulty || {};
   const lvlCls = diff.label === "高" ? "bad" : diff.label === "中" ? "warn" : "ok";
   const had = p.had || {}, hhad = p.hhad || {}, ttg = p.ttg || {},
         crs = p.crs || {}, hafu = p.hafu || {};
+  const hasOpts = (pl) => !!(pl && Array.isArray(pl.options) && pl.options.length);
+  // 上游没返回的玩法明确写「无」，不拿模型/其他盘口顶替，也不整张卡藏掉。
+  const noData = (hint) => `<div class="row"><span class="k">数据</span>` +
+    `<span class="v">无</span></div>` +
+    (hint ? `<div class="hint" style="margin-top:6px">${hint}</div>` : "");
+  const hadOk = hasOpts(had), hhadOk = hasOpts(hhad), ttgOk = hasOpts(ttg),
+        crsOk = hasOpts(crs), hafuOk = hasOpts(hafu);
   ev = ev || p.eval || null;
   const actual = (ev && ev.actual) || {};
   const hits = (ev && ev.hits) || {};
@@ -1511,7 +1518,7 @@ function renderPlays(p, l, ev) {
     `<span class="five-chip crs${isHit("crs", o.key) ? " hit" : ""}">` +
     `<span>${esc(o.label)}${mark("crs", o.key)}</span>` +
     `<b class="num">${pct(o.prob, 0)}</b></span>`).join("");
-  const crsMiss = ev && actual.crs &&
+  const crsMiss = crsOk && ev && actual.crs &&
       !(crs.options || []).some(o => o.key === actual.crs)
     ? `<div class="hint five-miss">实际比分 ${esc(actual.crs)} 不在固定 2 选内，本项未覆盖。</div>`
     : "";
@@ -1554,8 +1561,10 @@ function renderPlays(p, l, ev) {
     if (v === null || v === undefined) return "";
     return `<span class="five-eval-tag ${v ? "ok" : "bad"}">${label}${v ? " ✓" : " ✗"}</span>`;
   }).join("") : "";
-  const evalSummary = ev && ev.covered !== null && ev.covered !== undefined
-    ? `<div class="five-eval"><b>五项覆盖 ${ev.covered}/5</b>${evalTags}
+  // 缺项不占分母：上游没返回的玩法显示「无」，不按「未覆盖」算。
+  const evalN = Object.values(hits).filter(v => v !== null && v !== undefined).length;
+  const evalSummary = ev && ev.covered !== null && ev.covered !== undefined && evalN
+    ? `<div class="five-eval"><b>${evalN === 5 ? "五项覆盖" : "覆盖"} ${ev.covered}/${evalN}</b>${evalTags}
          <span class="hint">打勾=实际结果落在复式覆盖内；不是回头改概率。</span></div>`
     : "";
 
@@ -1568,11 +1577,16 @@ function renderPlays(p, l, ev) {
     ? `<div class="hint five-basis">赛前定版：停售前 30 分钟落库${p.freeze_at ? `（${esc(p.freeze_at)} 定版）` : ""}；
          后续盘口/伤停变化不改这张卡。${p.source === "market"
            ? "本场当时没有预测记录，五项由竞彩盘口兜底生成。" : ""}</div>`
+    : p.origin === "real"
+    ? `<div class="hint five-basis">真实预测：按当时预测返回的五项展示；
+         上游没返回的玩法显示「无」，不用收盘赔率或模型另算一套补上。</div>`
     : "";
   const basisBadge = p.origin === "replay"
     ? `<span class="tag warn">收盘回放</span>`
     : p.origin === "frozen"
     ? `<span class="tag ok">T-30 定版</span>`
+    : p.origin === "real"
+    ? `<span class="tag ok">真实预测</span>`
     : "";
   const comboNote = diff.combo ? "" :
     `<div class="hint" style="margin-top:6px">` +
@@ -1590,12 +1604,20 @@ function renderPlays(p, l, ev) {
       <span class="hint" style="margin-left:auto">只给概率分布，不判断投注方向</span>
     </div>
     <div class="five-plays">
-      <div class="blk"><h3>胜平负</h3><div class="probs">${probCards(had.options, "had")}</div></div>
-      <div class="blk"><h3>让球胜平负<small>${esc(hhad.line_text || "")}</small></h3>
-        <div class="probs">${probCards(hhad.options, "hhad")}</div></div>
-      <div class="blk"><h3>总进球</h3><div class="five-chips">${ttgChips}</div></div>
-      <div class="blk"><h3>波胆<small>固定 2 选</small></h3><div class="five-chips">${crsChips}</div>${crsMiss}</div>
-      <div class="blk" style="grid-column:1/-1"><h3>半全场</h3>${hafuGrid}</div>
+      <div class="blk"><h3>胜平负</h3>${hadOk
+        ? `<div class="probs">${probCards(had.options, "had")}</div>`
+        : noData("上游没有返回胜平负赔率，本项显示无；不用模型概率顶替。")}</div>
+      <div class="blk"><h3>让球胜平负<small>${esc(hhad.line_text || "")}</small></h3>${hhadOk
+        ? `<div class="probs">${probCards(hhad.options, "hhad")}</div>`
+        : noData("本场没有返回让球胜平负数据。")}</div>
+      <div class="blk"><h3>总进球</h3>${ttgOk
+        ? `<div class="five-chips">${ttgChips}</div>`
+        : noData("本场没有返回总进球数据。")}</div>
+      <div class="blk"><h3>波胆<small>固定 2 选</small></h3>${crsOk
+        ? `<div class="five-chips">${crsChips}</div>${crsMiss}`
+        : noData("本场没有返回波胆数据。")}</div>
+      <div class="blk" style="grid-column:1/-1"><h3>半全场</h3>${hafuOk
+        ? hafuGrid : noData("本场没有返回半全场数据。")}</div>
     </div>
     ${lineup}
     ${injury}
@@ -1603,7 +1625,11 @@ function renderPlays(p, l, ev) {
       <div class="five-combos">${comboRows}</div>${comboNote}</div>
     ${evalSummary}
     ${basisNote}
-    <div class="hint">${p.anchor === "jc"
+    <div class="hint">${!hadOk
+      ? "上游未返回胜平负赔率，胜平负显示无；其余玩法由本场模型计算"
+      : p.origin === "real"
+      ? "按当时预测返回展示"
+      : p.anchor === "jc"
       ? "胜平负概率以竞彩去水盘为锚，比分分布由模型生成"
       : "竞彩盘口不可用，胜平负概率由本场模型计算"}；盘口、伤停、近况等用于难度与复式覆盖。仅为概率分布参考，不构成实际投注。</div>
   </div>`;
@@ -1650,7 +1676,7 @@ function renderRecord(d, opts = {}) {
   // 🔴 单场模式即使 plays 缺失也不退回首卡（那会露出方向/信心），只提示重试。
   const fiveBody = opts.showPlays
     ? (renderPlays(d.plays, l, d.plays && d.plays.eval) ||
-       `<div class="hint">五项玩法概率暂不可用，请稍后重试。</div>`)
+       `<div class="hint">五项玩法概率：无（本场预测没有返回五项数据）。</div>`)
     : "";
   // 五项卡替代旧的方向/信心主体；历史卡仍要把下面的竞彩市场/真实记录挂回来。
   // 🔴 不把 l.brief（LLM 方向结论）带回五项卡：那正是「只给概率、不给方向」
@@ -3419,6 +3445,14 @@ function jcModelHtml(md, cov) {
 
 function renderJcHistoryCard(r, cov) {
   const m = r.market, md = r.model, p = r.prediction;
+  // 用户口径 2026-12-10：历史预测按比赛截止前 30 分钟的 T-30 定版展示；
+  // 没有定版才用真实预测原文，最后才退回收盘五项回放。
+  // 缺项由 renderPlays 显示「无」，不另算一套补上。
+  const frozenPlays = r.frozen || null;
+  const realPlays = md && md.plays ? md.plays : null;
+  const shownPlays = frozenPlays || realPlays || (p && p.plays) || null;
+  const isFrozen = !!frozenPlays
+    || !!(shownPlays && shownPlays.origin === "frozen");
   const attrs = `data-date="${esc(r.date)}" data-result="${esc(r.result || "")}" data-model="${md ? 1 : 0}"`;
   const score = r.score
     ? `<span class="num" style="font-size:14px;font-weight:600;color:var(--fg)">${esc(r.score)}</span>`
@@ -3426,9 +3460,9 @@ function renderJcHistoryCard(r, cov) {
   // 比分贴在对阵后面；彩种/日期等 meta 之后才是赛果与模型标签，
   // 保证「第一个 .tag.acc」仍是联赛（关键词筛选测试和用户扫读都靠这个）。
   const extra = [score].join("");
-  const playsTag = p && p.plays
-    ? `<span class="tag ${p.plays.origin === "frozen" ? "ok" : ""}">${
-        p.plays.origin === "frozen" ? "五项定版" : "五项回放"}</span>`
+  const playsTag = shownPlays
+    ? `<span class="tag ${isFrozen || realPlays ? "ok" : ""}">${
+        isFrozen ? "五项定版" : realPlays ? "五项按预测" : "五项回放"}</span>`
     : "";
   const tail = [
     jcResultTag(r.result),
@@ -3441,12 +3475,14 @@ function renderJcHistoryCard(r, cov) {
   // 与「全部」历史、单场预测同一套 renderRecord 卡片。
   // 真实预测记录还在时，作为额外一块保留（只有极少数 2026 场次有）。
   if (p) {
+    const recPlays = frozenPlays || realPlays;
+    const rec = recPlays ? { ...p, plays: recPlays } : p;
     const extras = `${jcMarketHtml(m, r.line, r.result)}${md ? jcModelHtml(md, cov) : ""}`;
-    return renderRecord(p, {
+    return renderRecord(rec, {
       collapsible: true, attrs, headerExtra: extra, headerTail: tail,
       extraBlocks: extras, hideInjury: true, hideDate: true,
-      // 有五项回放就换成五项卡；老记录没有 plays 时保持原卡，别把页面打空。
-      showPlays: !!p.plays,
+      // 有定版/真实预测/五项回放就换成五项卡；老记录没有 plays 时保持原卡，别把页面打空。
+      showPlays: !!rec.plays,
     });
   }
 
@@ -3460,16 +3496,26 @@ function renderJcHistoryCard(r, cov) {
       ${r.num ? `<span class="tag">${esc(r.num)}</span>` : ""}
       ${jcResultTag(r.result)}
       ${m ? `<span class="tag">市场热门 ${esc(m.fav_label)}</span>${jcHitTag(m.hit)}` : ""}
-      ${md ? `<span class="tag acc">真实预测记录</span>` : `<span class="tag">缺收盘赔率</span>`}
+      ${isFrozen ? `<span class="tag acc">五项定版</span>`
+        : realPlays ? `<span class="tag acc">五项按预测</span>`
+        : md ? `<span class="tag acc">真实预测记录</span>`
+        : (m ? `<span class="tag">无五项回放</span>`
+             : `<span class="tag">无胜平负赔率</span>`)}
     </summary>`;
   return `<details class="card" ${attrs}>${head}
-    <div class="bd"><div class="grid">
+    <div class="bd">
+      ${(frozenPlays || realPlays) ? renderPlays(frozenPlays || realPlays, { engine: "history" }) : ""}
+      <div class="grid">
       ${jcMarketHtml(m, r.line, r.result)}
       ${md ? jcModelHtml(md, cov) : `<div class="blk"><h3>历史回放</h3>
-        <div class="row"><span class="k">模型数据</span><span class="v">缺收盘 1X2 赔率</span></div>
-        <div class="hint" style="margin-top:8px">这场没有完整收盘赔率，无法反推泊松 λ；
-          不补数、不按赛果反推。</div></div>`}
-    </div></div>
+        ${m ? `<div class="row"><span class="k">五项回放</span><span class="v">无</span></div>
+          <div class="hint" style="margin-top:8px">这场有收盘赔率，但还没有五项回放记录。</div>`
+           : `<div class="row"><span class="k">胜平负赔率</span><span class="v">无</span></div>
+          <div class="hint" style="margin-top:8px">体彩这场没有开售胜平负，无法回放五项；
+            不是抓取遗漏。</div>`}
+      </div>`}
+      </div>
+    </div>
   </details>`;
 }
 
@@ -3502,39 +3548,48 @@ function renderJcHistoryGroups(rows, cov) {
   return html;
 }
 
-/* 五项玩法统计：收盘回放（全部旧历史）与 T-30 定版（2026-12-09 起）分开展示。
-   🔴 绝不能把两套样本合并成一个命中率 —— 前者不是当时的定版画面。 */
+/* 昨日五项玩法统计：只用比赛截止前 30 分钟落库的 T-30 定版卡。
+   🔴 用户口径 2026-12-10：历史预测就按定版来，没有定版的场次不计入，
+   不拿收盘回放补数，也不合并两套样本。 */
 function jcPlaysStatsHtml(st) {
-  const replay = st && st.plays, official = st && st.official_plays;
-  if (!replay && !official) return "";
-  const playsTags = block => (block.plays || []).filter(p => p.n).map(p =>
+  const block = st && st.official_plays;
+  if (!block) return "";
+  const dayText = (() => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(block.date || ""));
+    if (!m) return block.date || "";
+    const dt = new Date(+m[1], +m[2] - 1, +m[3]);
+    return `${m[2]}-${m[3]} ${JC_WEEK[dt.getDay()] || ""}`.trim();
+  })();
+  const tags = (block.plays || []).filter(p => p.n).map(p =>
     `<span class="five-stat">${esc(p.label)} ${pct(p.rate)}<i>n=${p.n}</i></span>`).join("");
-  const fullRate = block => {
-    if (!block || !block.n) return "–";
-    return pct(((block.covered || {})["5"] || 0) / block.n);
-  };
-  const row = (label, block, badge) => {
-    if (!block) return "";
-    const tags = playsTags(block);
-    if (!block.n) {
-      return `<div class="five-stats-row"><b>${esc(label)}</b>
-        <span class="tag">${esc(badge)}</span>
-        <span class="hint">还没有已结算样本${block.pending ? `（待结算 ${block.pending} 场）` : ""}；
-          统计从 2026-12-09 起累积。</span></div>`;
-    }
-    return `<div class="five-stats-row"><b>${esc(label)}</b>
-      <span class="tag">${esc(badge)}</span>${tags}
-      <span class="five-stat">五项全中 ${fullRate(block)}<i>n=${block.n}</i></span>
-      ${block.pending ? `<span class="hint">待结算 ${block.pending} 场</span>` : ""}</div>`;
-  };
+  // 五项全中只在五项都能核的场次里算；缺项显示「无」，不算输。
+  const hasFull = block.full && typeof block.full.n === "number";
+  const fullN = hasFull ? block.full.n : (block.n || 0);
+  const fullHits = hasFull ? (block.full.hits || 0)
+    : ((block.covered || {})["5"] || 0);
+  const fullRate = fullN ? pct(fullHits / fullN) : "–";
+  const coverage = block.with_snapshot
+    ? `昨日 ${block.with_snapshot} 场有赛前定版` : "";
+  if (!block.n) {
+    const snaps = block.with_snapshot || 0;
+    return `<section class="five-stats card">
+      <div class="five-stats-head"><b>昨日五项玩法历史统计</b>
+        <span class="hint">${esc(dayText)}${block.pending ? ` · 待结算 ${block.pending} 场` : ""}</span></div>
+      <div class="five-stats-row"><span class="hint">${snaps
+        ? `昨日 ${snaps} 场有赛前定版，但还没有已结算的赛果（待结算 ${block.pending || 0} 场）。`
+        : "昨日没有可统计的赛前定版记录（只统计比赛截止前 30 分钟的定版卡，不用收盘回放补数）。"}</span></div>
+    </section>`;
+  }
   return `<section class="five-stats card">
-    <div class="five-stats-head"><b>五项玩法历史统计</b>
-      <span class="hint">按「复式覆盖是否包含实际结果」打勾</span></div>
-    ${row("收盘回放", replay, "旧历史 · 非定版")}
-    ${row("T-30 定版", official, "新比赛 · 赛前定版")}
-    <div class="five-stats-note">两套口径分开统计，不合并：收盘回放是按收盘 1X2 赔率重算的旧历史，
-      没有当时的 T-30 画面；T-30 定版是停售前 30 分钟落库的真实卡。命中率不代表未来，
-      仅为历史复盘，不构成实际投注建议。</div>
+    <div class="five-stats-head"><b>昨日五项玩法历史统计</b>
+      <span class="hint">${esc(dayText)} · 按「复式覆盖是否包含实际结果」打勾</span></div>
+    <div class="five-stats-row">${tags}
+      <span class="five-stat">五项全中 ${fullRate}<i>n=${fullN}</i></span>
+      ${block.pending ? `<span class="hint">待结算 ${block.pending} 场</span>` : ""}
+      ${coverage ? `<span class="hint">${esc(coverage)}</span>` : ""}</div>
+    <div class="five-stats-note">只统计比赛截止前 30 分钟落库的赛前定版卡（真实预测或竞彩盘口兜底）；
+      昨日没有定版的场次不计入，不用收盘回放补数。命中率不代表未来，仅为历史复盘，
+      不构成实际投注建议。</div>
   </section>`;
 }
 

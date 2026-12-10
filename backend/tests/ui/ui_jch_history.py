@@ -123,17 +123,19 @@ def desktop_test():
     try:
         check("竞彩历史卡片加载", open_jc_history(pg))
 
-        # 五项玩法统计：旧历史收盘回放与 T-30 定版必须分成两行，不能合并
+        # 五项统计：只展示昨日 T-30 定版，不用收盘回放补数
         stats = pg.js("document.querySelector('#history-out .five-stats')?.textContent || ''")
-        check("五项玩法统计卡存在", "五项玩法历史统计" in stats, stats[:160])
-        check("五项统计两套口径分开展示",
-              all(k in stats for k in
-                  ("收盘回放", "T-30 定版", "旧历史 · 非定版",
-                   "新比赛 · 赛前定版", "两套口径分开统计")), stats[:260])
-        check("收盘回放统计有样本", "n=" in stats and "胜平负" in stats, stats[:220])
+        check("昨日五项玩法统计卡存在", "昨日五项玩法历史统计" in stats, stats[:160])
+        check("五项统计只用昨日定版",
+              "旧历史 · 非定版" not in stats and "T-30 定版" not in stats
+              and "不用收盘回放补数" in stats, stats[:260])
+        check("五项统计有样本或明确写无",
+              ("n=" in stats and "胜平负" in stats)
+              or "昨日没有可统计的赛前定版记录" in stats, stats[:220])
         five = pg.js("document.querySelector('#history-out details.card .five-wrap')?.textContent || ''")
         check("历史卡显示五项回放与打勾口径",
-              "五项玩法概率" in five and "收盘回放" in five
+              "五项玩法概率" in five
+              and ("收盘回放" in five or "赛前定版" in five)
               and "五项覆盖" in five, five[-220:])
 
         # 命名口径：菜单=竞彩/胜负14场，分类下拉=竞彩/胜负14场（默认竞彩）
@@ -209,6 +211,40 @@ def desktop_test():
                 .some(b => b.textContent.includes('属于赔率已定价的冷门'))""")))
         pg.shot("/tmp/jch-date-filter.png")
 
+        # 2026-12-09 有两场体彩没开售胜平负（拜仁/比利亚雷亚尔）：
+        # 卡片必须标「无胜平负赔率」，不能笼统写「缺收盘赔率」。
+        pg.set_value("#h-date", "2026-12-09")
+        no_had = pg.wait("""(() => {
+          const cs = [...document.querySelectorAll('#history-out details.card')];
+          if (cs.length !== 10 || !cs.every(c => c.dataset.date === '2026-12-09')) return false;
+          const bad = cs.filter(c => {
+            const t = c.querySelector('summary').textContent;
+            return (t.includes('拜仁') && t.includes('斯拉维亚'))
+                || (t.includes('比利亚雷亚尔') && t.includes('萨巴赫'));
+          });
+          return bad.length === 2 && bad.every(c => {
+            const t = c.querySelector('summary').textContent;
+            return t.includes('无胜平负赔率') && !t.includes('缺收盘赔率');
+          });
+        })()""", 20)
+        check("未开售胜平负的场次标注无", bool(no_had),
+              pg.js("document.querySelector('#h-total').textContent"))
+        pg.js("""(() => {
+          const c = [...document.querySelectorAll('#history-out details.card')]
+            .find(x => x.querySelector('summary').textContent.includes('拜仁'));
+          if (c) c.open = true;
+          return 1;
+        })()""")
+        no_had_body = pg.js("""(() => {
+          const c = [...document.querySelectorAll('#history-out details.card')]
+            .find(x => x.querySelector('summary').textContent.includes('拜仁'));
+          return c ? c.querySelector('.bd').textContent : '';
+        })()""")
+        check("无胜平负赔率卡片说明原因",
+              "胜平负赔率" in no_had_body and "无" in no_had_body
+              and "没有开售胜平负" in no_had_body and "不是抓取遗漏" in no_had_body,
+              no_had_body[:240])
+
         # 清掉日期筛选，回到默认列表，继续后面的卡片/分页检查
         pg.set_value("#h-date", "")
         pg.wait("document.querySelectorAll('#history-out details.card').length === 20", 20)
@@ -225,9 +261,9 @@ def desktop_test():
               bool(first) and len(first["date"]) == 10
               and first["result"] in ("3", "1", "0")
               and "赛果" in first["txt"] and "市场热门" in first["txt"], first)
-        check("首卡带模型状态（市场回放/真实记录/缺赔率）",
+        check("首卡带模型状态（市场回放/真实记录/无赔率）",
               bool(first) and any(k in first["txt"] for k in
-                                  ("市场模型", "真实预测记录", "缺收盘赔率")), first)
+                                  ("市场模型", "真实预测记录", "无胜平负赔率")), first)
 
         pg.js("document.querySelector('#history-out details.card').open = true; 1")
         body = pg.js("document.querySelector('#history-out details.card .bd').textContent")
@@ -488,7 +524,7 @@ def mobile_test():
         check("手机端不再显示最近比赛日卡",
               not pg.js("!!document.querySelector('#history-out .daysum')"))
         check("手机端五项统计可见",
-              "五项玩法历史统计" in
+              "昨日五项玩法历史统计" in
               (pg.js("document.querySelector('#history-out .five-stats')?.textContent") or ""))
         check("手机端日期分组是大字",
               pg.js("""(() => {

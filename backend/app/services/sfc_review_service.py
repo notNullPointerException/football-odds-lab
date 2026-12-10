@@ -1948,17 +1948,27 @@ def start_review_async(issue: str | None = None) -> dict:
     return {"status": "started", "issue": issue}
 
 
-def sfc_review_job():
-    """每天 10:45：只补最近已开奖且还没有复盘的一期。"""
+def sfc_review_job(db=None):
+    """每天 10:45：只补最近已开奖且还没有复盘的一期。
+
+    scheduler 的 run_task_with_log 固定以 sync_fn(db) 调用；保留 db=None
+    兜底，CLI/测试直接调用时自己开 session。
+    """
     try:
         issue = latest_drawn_issue()
         if not issue:
             return
-        with SessionLocal() as db:
+        own = db is None
+        if own:
+            db = SessionLocal()
+        try:
             # 只把 ready 当完成；missing 允许隔天再试一次（赔率可能后来才补齐）
             has = db.execute(text(
                 "SELECT id FROM sfc_tickets WHERE issue=:i AND kind='review' "
                 "AND status='ready' LIMIT 1"), {"i": issue}).first()
+        finally:
+            if own:
+                db.close()
         if has:
             return
         logger.info(f"SFC 复盘定时任务开始 issue={issue}")

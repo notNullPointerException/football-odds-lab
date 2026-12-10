@@ -14,6 +14,7 @@ import asyncio
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from loguru import logger
@@ -387,26 +388,43 @@ def _live_issue_meta(val: dict, primary: str | None = None) -> list[dict]:
 
     `sfclist` 只给期号；除本期外的期号要再拉一次才能拿到自己的 sale_end 和场数。
     附加期号拉失败只记日志并降级成「只有期号、没有停售时间」，绝不影响本期页面。
+
+    🔴 2026-12-10：`sfclist` 实测已有 4 期，串行拉 3 个附加期约 4.2 秒，把首屏
+    拖到 8 秒。这里改并发拉取（上游是 I/O 等待，并发不会改变返回内容），
+    总耗时从「3 期相加」降到「最慢的一期」。
     """
     s = val.get("sfcMatch") or {}
     primary = str(primary or s.get("lotteryDrawNum") or "").strip()
     nums = [str(x).strip() for x in (val.get("sfclist") or []) if str(x).strip()]
     if not nums and primary:
         nums = [primary]
+
+    current = str(s.get("lotteryDrawNum") or "").strip()
+    # 本期就在 s 里，不用再打上游；其余期号一次性并发拉。
+    extras = [i for i in dict.fromkeys(nums) if i != current]
+    fetched: dict[str, dict | None] = {}
+    if extras:
+        with ThreadPoolExecutor(max_workers=min(4, len(extras))) as pool:
+            futures = {pool.submit(_sfc_value, issue): issue for issue in extras}
+            for fut in as_completed(futures):
+                issue = futures[fut]
+                try:
+                    fetched[issue] = fut.result().get("sfcMatch") or {}
+                except Exception as e:
+                    logger.warning(
+                        f"多场预测附加期号 {issue} 拉取失败(不影响本期): "
+                        f"{type(e).__name__}: {e}")
+                    fetched[issue] = None
+
     out, seen = [], set()
     for issue in nums:
         if issue in seen:
             continue
         seen.add(issue)
-        meta = s if str(s.get("lotteryDrawNum") or "").strip() == issue else None
-        if meta is None:
-            try:
-                meta = _sfc_value(issue).get("sfcMatch") or {}
-            except Exception as e:
-                logger.warning(
-                    f"多场预测附加期号 {issue} 拉取失败(不影响本期): "
-                    f"{type(e).__name__}: {e}")
-                meta = {}
+        if issue == current:
+            meta = s
+        else:
+            meta = fetched.get(issue)
         if meta and str(meta.get("lotteryDrawNum") or "").strip() == issue:
             out.append(_sfc_issue_meta(issue, meta, primary))
         else:

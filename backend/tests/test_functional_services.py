@@ -149,6 +149,15 @@ class HistoryServiceTest(unittest.TestCase):
             self.assertTrue(x["date"].startswith("2025-"))
             self.assertIsNotNone(x["result"])
 
+    def test_major_leagues_order_within_day(self):
+        rank = {"西甲": 0, "英超": 1, "德甲": 2, "法甲": 3, "意甲": 4}
+        r = h.list_matches(page=1, page_size=100,
+                           start="2026-12-06", end="2026-12-06")
+        ranks = [rank.get(x["league"], 5) for x in r["data"]]
+        # 2026-12-06 这一天五大联赛都有，按指定顺序排，其他联赛在其后。
+        self.assertGreaterEqual(len({x["league"] for x in r["data"]} & set(rank)), 4)
+        self.assertEqual(ranks, sorted(ranks))
+
     def test_league_filter(self):
         r = h.list_matches(page=1, page_size=20, league="英超", settled=True)
         self.assertGreater(r["total"], 100)

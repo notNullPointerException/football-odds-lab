@@ -370,7 +370,11 @@ def replay_plays(analysis: dict, model_kind: str, model_group: str | None,
         except (TypeError, ValueError):
             pass
     try:
-        plays = build_plays(xgb, jc or None, model_group=model_group or "MARKET")
+        plays = build_plays(
+            xgb, jc or None, model_group=model_group or "MARKET",
+            # replay_xgb 本来就没有竞彩盘口，HAD 是模型回放，不是冒充上游；
+            # market_poisson 的 HAD 已经由收盘 1X2 去水概率显式提供。
+            allow_model_had=(model_kind == "replay_xgb"))
     except Exception as e:
         logger.debug(f"历史五项回放失败 kind={model_kind}: {type(e).__name__}: {e}")
         return None

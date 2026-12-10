@@ -26,6 +26,8 @@ from datetime import date, datetime
 
 from sqlalchemy import bindparam, text
 
+from app.services.jc_play_service import evaluate_plays
+
 # 比分形如 "2:1"；体彩对取消/延期场次会给空或非数字，一律当 NULL，不猜。
 _SCORE_RE = re.compile(r"^\s*(\d+)\s*:\s*(\d+)\s*$")
 
@@ -182,9 +184,22 @@ def _model_block(d: dict, result) -> dict:
             top3 = []
     over = d.get("over25_prob")
     lam_h, lam_a = d.get("lambda_home"), d.get("lambda_away")
+    # 五项玩法：有真实预测就按当时的 plays_json 返回，缺项由前端显示「无」。
+    # 不能在历史页用收盘赔率另算一套冒充当时的预测。
+    plays = d.get("plays_json")
+    if isinstance(plays, str):
+        try:
+            plays = json.loads(plays)
+        except Exception:
+            plays = None
+    if isinstance(plays, dict):
+        plays = {"origin": "real", "source_label": "真实预测", **plays}
+    else:
+        plays = None
     return {
         "fixture_id": d.get("fixture_id"),
         "model_group": d.get("model_group"),
+        "plays": plays,
         "prob": probs,
         "prob_pick": prob_pick,
         "prob_correct": prob_correct,
@@ -327,7 +342,7 @@ def _page_models(db, match_ids, results: dict | None = None) -> tuple[dict, bool
                        p.llm_handicap_pct, p.llm_over_under, p.llm_ou_line,
                        p.llm_ou_type, p.llm_ou_pct,
                        p.win_correct, p.over25_correct, p.handicap_correct,
-                       p.score_in_top3,
+                       p.score_in_top3, p.plays_json,
                        f.status_short, f.category
                 FROM predictions p
                 LEFT JOIN fixtures f ON f.id = p.fixture_id
@@ -356,6 +371,67 @@ def _page_models(db, match_ids, results: dict | None = None) -> tuple[dict, bool
             "match_source": "match_num" if v["prio"] == 0 else "team_name",
         }
     return out, False
+
+
+def _page_frozen(db, rows) -> dict[int, dict]:
+    """按页读取 T-30 定版五项卡，键 = (开球日, 场次号)。
+
+    用户口径：历史预测就按比赛截止前 30 分钟落库的那一版；
+    查不到就当作没有，不在读接口里拿收盘赔率现算补数。
+    """
+    if not rows:
+        return {}
+
+    def key(d, n):
+        return (str(d or ""), str(n or "").strip())
+
+    pairs, params = [], {}
+    for i, r in enumerate(rows):
+        pairs.append(f"(:d{i}, :n{i})")
+        params[f"d{i}"] = r["match_date"]
+        params[f"n{i}"] = r["match_num"]
+    try:
+        snaps = db.execute(text(f"""
+            SELECT COALESCE(DATE(kickoff), match_date) AS hist_date,
+                   match_num, plays_json, source
+            FROM jc_play_snapshots
+            WHERE (COALESCE(DATE(kickoff), match_date), match_num)
+                  IN ({", ".join(pairs)})
+            ORDER BY id
+        """), params).mappings().all()
+    except Exception as e:
+        logger.warning(f"读取定版五项失败: {type(e).__name__}: {e}")
+        return {}
+
+    by_key = {}
+    for s in snaps:
+        k = key(s["hist_date"], s["match_num"])
+        if k in by_key:      # 旧业务日行 + 新开球日行并存时只认第一张定版
+            continue
+        try:
+            plays = json.loads(s["plays_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(plays, dict) or not plays.get("had"):
+            continue
+        plays["origin"] = "frozen"
+        plays["basis"] = "t30"
+        plays.setdefault("source", s["source"])
+        plays.setdefault("source_label",
+                         "赛前定版" if s["source"] == "model" else "盘口定版")
+        by_key[k] = plays
+
+    out = {}
+    for r in rows:
+        plays = by_key.get(key(r["match_date"], r["match_num"]))
+        if not plays:
+            continue
+        plays = dict(plays)
+        plays["eval"] = evaluate_plays(
+            plays, score=r["score"], half_score=r["half_score"],
+            actual_result=r["result"])
+        out[int(r["match_id"])] = plays
+    return out
 
 
 def result_of(score) -> str | None:
@@ -605,12 +681,13 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
     """分页读历史比赛，附当前筛选条件下的汇总统计。
 
     两个查询都走 idx_jc_hist_date / idx_jc_hist_league_date：
-    COUNT(*) 与统计只在筛选范围内聚合；列表 `ORDER BY match_date DESC, match_id DESC`
-    与索引方向一致，翻到很后面的页也只是一次索引范围扫描 + LIMIT。
+    COUNT(*) 与统计只在筛选范围内聚合；列表默认 `match_date DESC`，同一天内
+    五大联赛按 西甲→英超→德甲→法甲→意甲 排前，其余联赛保持 match_id 倒序。
 
     每行额外带：
       · market = 真实收盘赔率去水后的【市场】概率/热门/命中（不是模型）
       · model  = 库里真实存在的 predictions 记录，匹配不上为 null（不补数）
+      · frozen = 比赛截止前 30 分钟落库的 T-30 定版五项，没有为 null
     """
     from app.db.session import SessionLocal
 
@@ -657,12 +734,24 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
         """), params).mappings().first() or {}
 
         offset = (page - 1) * page_size
+        # 同一天内五大联赛按固定顺序排在前面（用户 2026-12-10 指定）：
+        # 西甲、英超、德甲、法甲、意甲；其余联赛保持原来的 match_id 倒序。
+        # 先按日期再按联赛，保证跨页时同一天不会被拆成两种顺序。
         rows = db.execute(text(f"""
             SELECT match_id, match_date, match_num, league, home, away,
                    odds_home, odds_draw, odds_away, goal_line,
                    score, half_score, result
             FROM jc_history_matches{where}
-            ORDER BY match_date DESC, match_id DESC
+            ORDER BY match_date DESC,
+                     CASE league
+                       WHEN '西甲' THEN 0
+                       WHEN '英超' THEN 1
+                       WHEN '德甲' THEN 2
+                       WHEN '法甲' THEN 3
+                       WHEN '意甲' THEN 4
+                       ELSE 5
+                     END,
+                     match_id DESC
             LIMIT :limit OFFSET :offset
         """), {**params, "limit": page_size, "offset": offset}).mappings().all()
 
@@ -690,6 +779,7 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
 
         results = {int(r["match_id"]): r["result"] for r in rows}
         models, model_error = _page_models(db, list(results.keys()), results)
+        frozen = _page_frozen(db, rows)
 
         data = []
         for r in rows:
@@ -710,6 +800,8 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                 "market": market_block(r["odds_home"], r["odds_draw"], r["odds_away"],
                                        r["result"]),
                 "model": models.get(int(r["match_id"])),
+                # 赛前 T-30 定版五项；有就优先于真实预测/收盘回放展示。
+                "frozen": frozen.get(int(r["match_id"])),
             })
         return {"page": page, "page_size": page_size, "total": total,
                 "summary": summary, "data": data,

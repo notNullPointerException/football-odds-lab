@@ -57,6 +57,26 @@ class SfcLiveIssuesUnitTest(unittest.TestCase):
         self.assertEqual(rows[1]["total_count"], 14)
         m.assert_called_once_with("26181")
 
+    def test_extra_issues_are_fetched_in_parallel(self):
+        """4 期在售时，3 个附加期必须并发拉；串行会在这里被 Barrier 卡到超时。"""
+        import threading
+
+        barrier = threading.Barrier(3, timeout=2)
+
+        def fake(issue):
+            barrier.wait()
+            return {"sfcMatch": _sfc_match(issue, "2026-12-13 22:00:00")}
+
+        val = {"sfcMatch": _sfc_match("26181", "2026-12-10 22:00:00"),
+               "sfclist": ["26181", "26182", "26183", "26184"]}
+        with patch.object(sfc, "_sfc_value", side_effect=fake):
+            rows = sfc._live_issue_meta(val, "26181")
+
+        self.assertEqual([x["issue"] for x in rows],
+                         ["26181", "26182", "26183", "26184"])
+        self.assertFalse(any(x.get("meta_error") for x in rows))
+        self.assertEqual(rows[3]["sale_end"], "2026-12-13 22:00:00")
+
     def test_secondary_failure_degrades_to_issue_only(self):
         with patch.object(sfc, "_sfc_value", side_effect=RuntimeError("boom")):
             rows = sfc._live_issue_meta(_base_value(), "26180")

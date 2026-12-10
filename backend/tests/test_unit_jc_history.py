@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """jc_history_service 纯函数单测（不碰 DB）。"""
+import json
 import unittest
 from unittest.mock import patch
 
@@ -156,6 +157,24 @@ class ModelBlockTest(unittest.TestCase):
                             "top3_scores": "not-json"}, None)
         self.assertEqual(m["top3"], [])
         self.assertIsNone(m["prob_correct"])
+
+    def test_real_prediction_plays_json_is_returned_as_is(self):
+        raw = {"had": {"options": [], "available": False,
+                       "reason": "upstream_had_missing"},
+               "ttg": {"options": [{"key": "2", "prob": 0.3}]},
+               "anchor": "model"}
+        m = h._model_block({"plays_json": json.dumps(raw, ensure_ascii=False)}, None)
+        self.assertEqual(m["plays"]["origin"], "real")
+        self.assertEqual(m["plays"]["source_label"], "真实预测")
+        self.assertEqual(m["plays"]["had"]["options"], [])
+        self.assertFalse(m["plays"]["had"]["available"])
+        self.assertEqual(m["plays"]["ttg"]["options"][0]["key"], "2")
+
+    def test_missing_plays_json_is_none(self):
+        m = h._model_block({"plays_json": None}, None)
+        self.assertIsNone(m["plays"])
+        m = h._model_block({"plays_json": "not-json"}, None)
+        self.assertIsNone(m["plays"])
 
 
 class EnsureOnceTest(unittest.TestCase):

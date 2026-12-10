@@ -38,9 +38,23 @@ class DistributionTest(unittest.TestCase):
         self.assertAlmostEqual(probs["draw"], 0.28, places=4)
         self.assertAlmostEqual(probs["away"], 0.33, places=4)
 
-    def test_had_falls_back_to_model_without_jc(self):
+    def test_had_is_unavailable_without_upstream_odds(self):
+        # 实盘上游没返回胜平负 = 显示无，不能拿模型概率顶替。
         p = j.build_plays(HARD)
+        self.assertEqual(p["anchor"], "model")
+        self.assertEqual(p["had"]["options"], [])
+        self.assertFalse(p["had"]["available"])
+        self.assertEqual(p["had"]["reason"], "upstream_had_missing")
+        self.assertIsNone(p["had"]["combo"])
+        self.assertIn("上游未返回胜平负赔率", p["note"])
+        # 其余四项仍有数据，不能因为胜平负缺失把整张卡丢掉。
+        for key in ("hhad", "ttg", "crs", "hafu"):
+            self.assertTrue(p[key]["options"], key)
+
+    def test_allow_model_had_is_explicit_for_history_replay(self):
+        p = j.build_plays(HARD, allow_model_had=True)
         probs = _by_key(p["had"]["options"])
+        self.assertTrue(p["had"]["available"])
         self.assertEqual(p["anchor"], "model")
         self.assertAlmostEqual(probs["home"], 0.40, places=4)
         self.assertAlmostEqual(probs["draw"], 0.28, places=4)
@@ -294,7 +308,8 @@ class DegradeTest(unittest.TestCase):
 
     def test_zero_lambdas_fall_back(self):
         p = j.build_plays({"win_home": 0, "win_draw": 0, "win_away": 0,
-                           "lambda_home": 0, "lambda_away": 0})
+                           "lambda_home": 0, "lambda_away": 0},
+                          allow_model_had=True)
         self.assertAlmostEqual(_sum(p["had"]["options"]), 1.0, places=6)
 
 

@@ -164,9 +164,16 @@ def run(port, profile, width, mobile):
         check(f"{width}px 说明胜平负以竞彩去水盘为锚",
               "胜平负概率以竞彩去水盘为锚" in easy["text"], easy["text"][-160:])
         model_only = render(pg, MODEL_ONLY_PLAYS)
-        check(f"{width}px 无竞彩盘口时说明回退模型",
-              "竞彩盘口不可用" in model_only["text"]
-              and "不构成实际投注" in model_only["text"], model_only["text"][-160:])
+        check(f"{width}px 上游没返回胜平负时显示「无」",
+              "上游没有返回胜平负赔率" in model_only["text"]
+              and "上游未返回胜平负赔率" in model_only["text"]
+              and "竞彩盘口不可用，胜平负概率由本场模型计算" not in model_only["text"],
+              model_only["text"][-200:])
+        check(f"{width}px 缺胜平负不丢其他四项",
+              all(k in model_only["text"] for k in
+                  ("胜平负", "让球胜平负", "总进球", "波胆", "半全场"))
+              and "不构成实际投注" in model_only["text"],
+              model_only["text"][:160])
         check(f"{width}px 五项概率已渲染百分比",
               easy["text"].count("%") >= 17, easy["text"].count("%"))
         check(f"{width}px 波胆只有两个比分", len(EASY_PLAYS["crs"]["options"]) == 2)
@@ -253,10 +260,61 @@ def run(port, profile, width, mobile):
           host.innerHTML = renderRecord(rec, {showPlays:true});
           return host.textContent.replace(/\\s+/g,' ').trim();
         })()""")
-        check(f"{width}px plays 缺失时不露出方向/信心",
-              "五项玩法概率暂不可用" in missing
+        check(f"{width}px plays 缺失时明确显示「无」且不露出方向/信心",
+              "五项玩法概率：无" in missing
               and all(w not in missing for w in ("方向 / 信心", "旧卡片")),
               missing[:120])
+
+        # 历史页：有真实预测的 plays_json 就按预测显示；缺胜平负显示无，
+        # 不能因为缺收盘回放就把整场丢掉。
+        real_hist = pg.js(f"""(() => {{
+          const realPlays = Object.assign({{}},
+            {json.dumps(MODEL_ONLY_PLAYS, ensure_ascii=False)},
+            {{origin:'real', source_label:'真实预测'}});
+          const md = {{fixture_id:1, model_group:'L_1', match_source:'match_num',
+            prob:{{home:0.5, draw:0.3, away:0.2}}, prob_pick:'home', prob_correct:true,
+            top3:[], lambda:null, over25:null, handicap:null,
+            llm:{{win:'主胜', win_pct:'50%'}}, plays:realPlays}};
+          const r = {{date:'2026-12-09', home:'拜仁', away:'斯拉维亚', league:'欧冠',
+            result:'3', score:'4:2', line:null, market:null, model:md, prediction:null}};
+          const host = document.createElement('div');
+          host.innerHTML = renderJcHistoryCard(r, {{}});
+          return host.textContent.replace(/\\s+/g,' ').trim();
+        }})()""")
+        check(f"{width}px 历史无回放但有真实预测时展示五项",
+              "五项按预测" in real_hist and "真实预测" in real_hist
+              and "上游没有返回胜平负赔率" in real_hist
+              and "无胜平负赔率" not in real_hist
+              and all(k in real_hist for k in
+                      ("胜平负", "让球胜平负", "总进球", "波胆", "半全场")),
+              real_hist[:200])
+
+        # 有 T-30 定版时优先定版；定版优先于真实预测原文。
+        frozen_hist = pg.js(f"""(() => {{
+          const frozenPlays = Object.assign({{}},
+            {json.dumps(HARD_PLAYS, ensure_ascii=False)},
+            {{origin:'frozen', basis:'t30', source:'model',
+              source_label:'赛前定版', freeze_at:'2026-12-09 17:30'}});
+          const realPlays = Object.assign({{}},
+            {json.dumps(MODEL_ONLY_PLAYS, ensure_ascii=False)},
+            {{origin:'real', source_label:'真实预测'}});
+          const md = {{fixture_id:1, model_group:'L_1', match_source:'match_num',
+            prob:{{home:0.5, draw:0.3, away:0.2}}, prob_pick:'home', prob_correct:true,
+            top3:[], lambda:null, over25:null, handicap:null,
+            llm:{{win:'主胜', win_pct:'50%'}}, plays:realPlays}};
+          const r = {{date:'2026-12-09', home:'拜仁', away:'斯拉维亚', league:'欧冠',
+            result:'3', score:'4:2', line:null, market:null, model:md,
+            prediction:null, frozen:frozenPlays}};
+          const host = document.createElement('div');
+          host.innerHTML = renderJcHistoryCard(r, {{}});
+          return host.textContent.replace(/\\s+/g,' ').trim();
+        }})()""")
+        check(f"{width}px 历史有 T-30 定版时优先定版",
+              "五项定版" in frozen_hist and "T-30 定版" in frozen_hist
+              and "停售前 30 分钟" in frozen_hist
+              and "五项按预测" not in frozen_hist
+              and "上游没有返回胜平负赔率" not in frozen_hist,
+              frozen_hist[:200])
 
         # 赛后打勾：实际结果落在哪一项就标哪一项；覆盖统计单独给。
         evd = render(pg, HARD_PLAYS, ev=EVAL)
@@ -289,20 +347,62 @@ def run(port, profile, width, mobile):
         stats_txt = pg.js("""(() => {
           const host = document.createElement('div');
           host.innerHTML = jcPlaysStatsHtml({
+            // 收盘回放即使有数据也不能出现在「昨日」卡里：历史预测按 T-30 定版来。
             plays: {basis: 'closing_replay', n: 100,
-                    plays: [{label: '胜平负', rate: 0.75, n: 100},
-                            {label: '总进球', rate: 0.41, n: 100}],
+                    plays: [{label: '胜平负', rate: 0.75, n: 100}],
                     covered: {'5': 10}, pending: 0},
-            official_plays: {basis: 't30_frozen', n: 0,
-                             plays: [], covered: {}, pending: 3}
+            official_plays: {basis: 't30_frozen', date: '2026-12-09',
+                             n: 8, pending: 1, with_snapshot: 9,
+                             plays: [{label: '胜平负', rate: 0.5, n: 8},
+                                     {label: '让球胜平负', rate: 0.625, n: 8},
+                                     {label: '总进球', rate: 0.375, n: 8},
+                                     {label: '波胆', rate: 0.125, n: 8},
+                                     {label: '半全场', rate: 0.25, n: 8}],
+                             covered: {'5': 0},
+                             // 8 场有定版里只有 6 场五项都能核；缺项不算输。
+                             full: {n: 6, hits: 0, rate: 0}}
           });
           return host.textContent.replace(/\\s+/g,' ').trim();
         })()""")
-        check(f"{width}px 两套五项统计分开展示",
+        check(f"{width}px 昨日五项统计只展示定版",
               all(k in stats_txt for k in
-                  ("收盘回放", "T-30 定版", "旧历史 · 非定版", "新比赛 · 赛前定版",
-                   "75.0%", "41.0%", "待结算 3 场", "两套口径分开统计")) and "80,858" not in stats_txt,
-              stats_txt[:260])
+                  ("昨日五项玩法历史统计", "12-09",
+                   "胜平负 50.0%", "让球胜平负 62.5%", "总进球 37.5%",
+                   "波胆 12.5%", "半全场 25.0%", "五项全中 0.0%n=6",
+                   "待结算 1 场", "昨日 9 场有赛前定版",
+                   "不用收盘回放补数"))
+              and "75.0%" not in stats_txt and "旧历史 · 非定版" not in stats_txt,
+              stats_txt[:300])
+
+        stats_empty = pg.js("""(() => {
+          const host = document.createElement('div');
+          host.innerHTML = jcPlaysStatsHtml({
+            official_plays: {basis: 't30_frozen', date: '2026-12-09',
+                             n: 0, pending: 2, plays: [], covered: {}}
+          });
+          return host.textContent.replace(/\\s+/g,' ').trim();
+        })()""")
+        check(f"{width}px 昨日没有定版时明确写无",
+              "昨日五项玩法历史统计" in stats_empty
+              and "昨日没有可统计的赛前定版记录" in stats_empty
+              and "待结算 2 场" in stats_empty
+              and "旧历史 · 非定版" not in stats_empty,
+              stats_empty[:200])
+
+        stats_pending = pg.js("""(() => {
+          const host = document.createElement('div');
+          host.innerHTML = jcPlaysStatsHtml({
+            official_plays: {basis: 't30_frozen', date: '2026-12-09',
+                             n: 0, pending: 3, with_snapshot: 3,
+                             plays: [], covered: {}}
+          });
+          return host.textContent.replace(/\\s+/g,' ').trim();
+        })()""")
+        check(f"{width}px 有定版但未结算时说明待结算",
+              "昨日 3 场有赛前定版" in stats_pending
+              and "还没有已结算的赛果" in stats_pending
+              and "待结算 3 场" in stats_pending,
+              stats_pending[:220])
 
         pg.shot(f"/tmp/jc-plays-{width}.png")
     finally:
