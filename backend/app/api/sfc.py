@@ -130,6 +130,32 @@ def _jc_link_map(sfc_matches: list) -> list:
                for _ in sfc_matches]
     db = None
 
+    def _fill_kickoffs():
+        """竞彩关联拿不到开球时间时，用 fixture 的精确 date 逐场补齐。
+
+        🔴 胜负彩 14 场可能跨天，而且上游 startTime 只有日期、没有时分；
+        日期窗兜底虽然能给出 fixture_id，但以前只补 id 不补 kickoff，
+        预测任务（sfc_predict_service）看到 kickoff=None 就把整场跳过。
+        2026-12-10 的 26181 因此只预测了 8/14，公共结果没生成。
+        这里按每个 fixture 自己的 date 补，跨天也不会贴错。
+        """
+        missing = [e["fixture_id"] for e in entries
+                   if e.get("fixture_id") and not e.get("kickoff")]
+        if not missing:
+            return
+        try:
+            kicks = sfc_archive_service.kickoff_map(db, missing)
+        except Exception as ex:
+            # 附加信息，查不到就保持 None；预测任务仍会保守跳过，不能把页面拖挂。
+            logger.warning(f"多场预测补开球时间失败(保持原样): {type(ex).__name__}: {ex}")
+            return
+        for e in entries:
+            if e.get("kickoff") or not e.get("fixture_id"):
+                continue
+            dt = kicks.get(e["fixture_id"])
+            if dt is not None:
+                e["kickoff"] = dt.strftime("%Y-%m-%d %H:%M:%S")
+
     try:
         db = SessionLocal()
 
@@ -211,7 +237,9 @@ def _jc_link_map(sfc_matches: list) -> list:
     except Exception as e:
         logger.warning(f"多场预测解析 fixture_id 失败(降级为无 id): {type(e).__name__}: {e}")
     finally:
+        # 即使前面某一场解析抛错，已经拿到 fixture_id 的场次也要尽量补开球时间。
         if db is not None:
+            _fill_kickoffs()
             db.close()
 
     return entries
@@ -1125,6 +1153,21 @@ async def sfc_review(request: Request, response: Response,
     except Exception as e:
         logger.warning(f"读取胜负14复盘失败: {type(e).__name__}: {e}")
         raise HTTPException(status_code=503, detail="复盘数据暂时不可用，请稍后重试")
+    # 未开奖期的原票属于会员票面，不能因为“历史页只要登录”就泄露给非会员。
+    allow_pending = bool(
+        is_local_request(request)
+        or (_user and (_user.role == "admin" or is_member(_user)))
+    )
+    if allow_pending:
+        try:
+            d["undrawn"] = await asyncio.to_thread(
+                sfc_review_service.list_undrawn_publications)
+        except Exception as e:
+            logger.warning(f"读取未开奖推荐失败(不影响上一期复盘): "
+                           f"{type(e).__name__}: {e}")
+            d["undrawn"] = []
+    else:
+        d["undrawn"] = []
     return d
 
 

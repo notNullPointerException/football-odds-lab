@@ -6,6 +6,7 @@
 这里只验证拼装/降级逻辑，真实上游由 HTTP 冒烟测。
 """
 import unittest
+from datetime import datetime
 from unittest.mock import patch
 
 from app.api import sfc
@@ -108,6 +109,39 @@ class SfcLiveIssuesUnitTest(unittest.TestCase):
         self.assertEqual(p["total_count"], 14)
         # 指定期号的 payload 不附带 live_issues（那是当前期路由的事）
         self.assertNotIn("live_issues", p)
+
+    def test_day_fallback_fills_kickoff_per_fixture_across_days(self):
+        """竞彩没开售的场次：日期窗兜底给出 fixture_id 后，必须补回精确开球时间。
+
+        2026-12-10 的 26181 就是因为这一步没做，6 场 kickoff=None 被预测任务
+        整场跳过，最后只有 8/14，公共结果没生成。14 场可能跨天，所以必须
+        逐场按自己的 fixture.date 补，不能拿同一个日期套全部。
+        """
+        raw = [
+            {"matchNum": 2, "masterTeamName": "主2", "guestTeamName": "客2",
+             "startTime": "2026-12-11", "infohubMatchId": None},
+            {"matchNum": 6, "masterTeamName": "主6", "guestTeamName": "客6",
+             "startTime": "2026-12-12", "infohubMatchId": None},
+        ]
+        kicks = {
+            101: datetime(2026, 12, 11, 4, 0),
+            102: datetime(2026, 12, 12, 1, 45),
+        }
+        with patch.object(sfc, "_fetch_raw_cached",
+                          return_value={"value": {"matchInfoList": []}}), \
+             patch.object(sfc, "SessionLocal"), \
+             patch.object(sfc.jc_match_service, "load_overrides", return_value={}), \
+             patch.object(sfc.jc_match_service, "preload_day_candidates",
+                          return_value={}), \
+             patch.object(sfc.jc_match_service, "resolve_by_day",
+                          side_effect=[{"fixture_id": 101, "how": "当日"},
+                                       {"fixture_id": 102, "how": "当日"}]), \
+             patch.object(sfc.sfc_archive_service, "kickoff_map",
+                          return_value=kicks):
+            entries = sfc._jc_link_map(raw)
+
+        self.assertEqual(entries[0]["kickoff"], "2026-12-11 04:00:00")
+        self.assertEqual(entries[1]["kickoff"], "2026-12-12 01:45:00")
 
     def test_build_payload_current_attaches_live_issues(self):
         def fake_http(url):

@@ -2210,6 +2210,15 @@ function sfcLiveIssue() {
   return (sfc.payload && sfc.payload.issue) || null;
 }
 
+/* 2026-12-11 用户口径：已经停售的期（含停售等开奖的）不在胜负14场里显示，
+   全部只进历史页。已开奖当然算停售；sale_end 解析不出来时不武断判停售。 */
+function sfcSaleClosed(meta, now) {
+  if (!meta) return true;
+  if (meta.drawn) return true;
+  const t = meta.sale_end ? parseLocal(meta.sale_end) : null;
+  return !!(t && t.getTime() <= (now || Date.now()));
+}
+
 /* 官网当前在售的所有期号（通常 1~2 期）。后端 /sfc/matches 附带的 live_issues：
    第一期就是 sfc.payload 本身；第二期是同日另一批，切过去时再按需拉详情。 */
 function sfcLiveMetas() {
@@ -2301,8 +2310,10 @@ function renderSfcIssueDays() {
     if (!o || !o.issue || rows.some(r => r.issue === o.issue)) continue;
     rows.push(o);
   }
-  // 口径（2026-12-08）：已经开奖的期不在胜负14场里显示；停售等开奖的期保留。
-  const shown = rows.filter(r => !r.drawn);
+  // 口径（2026-12-11）：已停售（含停售等开奖）的期一律只进历史页；
+  // 胜负14场只保留还在售的期。之前的「停售等开奖的期保留」已作废。
+  const now = Date.now();
+  const shown = rows.filter(r => !sfcSaleClosed(r, now));
   if (!shown.length) {
     box.style.display = "none";
     box.innerHTML = "";
@@ -2313,7 +2324,8 @@ function renderSfcIssueDays() {
   box.innerHTML = shown.map(r => {
     const on = r.issue === selected;
     const isCurrent = !!(r.current || (live && r.issue === live.issue));
-    const status = isCurrent ? "本期" : (r.live ? "在售" : (r.drawn ? "已开奖" : "已停售"));
+    // 能进到这里的都是未停售期（已停售上面已过滤），非当前期一律标「在售」。
+    const status = isCurrent ? "本期" : "在售";
     return `<button type="button" data-issue="${esc(r.issue)}" class="${on ? "on" : ""}">
       第 <b class="num">${esc(r.issue)}</b> 期
       <span class="hint">${status}</span></button>`;
@@ -3309,11 +3321,19 @@ async function loadSfcHistory(seq) {
 
     $("#h-total").textContent =
       `共 ${total} 期 · 第 ${state.page}/${pages} 页` + (state.date ? ` · 停售日 ${state.date}` : "");
-    // 只在第 1 页、未按停售日筛选时放“上一期复盘 + 本期复式”独立卡；
-    // 它不参与 .hist-day / details.sfc-issue 的计数，历史列表原有断言不受影响。
+    // 只在第 1 页、未按停售日筛选时放“上一期复盘”独立卡。
+    // 🔴 2026-12-11 用户口径：整页按期号倒序。锚点插在【第一个已开奖期】卡片
+    //    前面，而不是列表最顶部——否则比复盘期新的未开奖期（26181/26180）
+    //    会被挤到复盘后面，变成“复盘在前、未开奖在后”。
     const showLatest = state.cat === "sfc14" && state.page === 1 && !state.date;
-    out.innerHTML = (showLatest ? `<div id="sfc-latest"></div>` : "") +
-                    renderSfcHistoryGroups(data);
+    out.innerHTML = renderSfcHistoryGroups(data);
+    if (showLatest) {
+      const box = document.createElement("div");
+      box.id = "sfc-latest";
+      const firstDrawn = $('details.sfc-issue[data-drawn="1"]', out);
+      if (firstDrawn) firstDrawn.before(box);
+      else out.appendChild(box);   // 本页没有已开奖期：复盘是更老的一期，排最后
+    }
     $$("a.jump", out).forEach(a => a.onclick = ev => {
       ev.preventDefault();
       loadIntoPredict(parseInt(a.dataset.fid, 10));
@@ -3817,6 +3837,80 @@ function startSfcCountdown(d) {
   if (left >= 0) sfcCdTimer = setInterval(paint, 1000);
 }
 
+/* 未开奖推荐：历史页展示已停售但还没开奖的原始公布票。
+   数据只读 sfc_publications（停售前已定版），不按当前预测/赛果重算。 */
+function renderSfcUndrawn(list) {
+  if (!Array.isArray(list) || !list.length) return "";
+  return list.map(d => {
+    const t = d.ticket || {};
+    const byNo = {};
+    (d.matches || []).forEach(m => { byNo[m.match_no] = m; });
+    const who = d.source === "auto" ? "系统自动发布" : "管理员发布";
+    const pub = d.published_at ? `公布于 ${esc(fmtDate(d.published_at))}` : "";
+    const upd = d.updated_at && d.updated_at !== d.published_at
+      ? `更新于 ${esc(fmtDate(d.updated_at))}` : "";
+    const meta = [who, `版本 v${esc(d.version || 0)}`, pub, upd]
+      .filter(Boolean).join(" · ");
+    const rows = (t.per_match || []).map(pm => {
+      const m = byNo[pm.match_no] || {};
+      const sel = (pm.selection || []).map(s => SFC_RES[s] || s).join(" / ");
+      return `<tr><td>${esc(pm.match_no)}</td>
+        <td>${esc(m.home || "–")} vs ${esc(m.away || "–")}</td>
+        <td>${esc(sel)}</td></tr>`;
+    }).join("");
+    return `<section class="card rev sfc-latest sfc-undrawn" data-issue="${esc(d.issue)}">
+      <div class="rh">
+        <span class="iss">未开奖推荐 · 第 ${esc(d.issue)} 期</span>
+        <span class="tag warn">赛前定版</span>
+        ${d.late ? `<span class="tag">停售后更新</span>` : ""}
+        <span class="off">停售 ${esc(fmtDate(d.sale_end))}</span>
+        <span class="off">开奖 ${esc(fmtDate(d.draw_time))}</span>
+      </div>
+      ${sfcTicketLine(t, null)}
+      ${sfcTicketChips(t, d.matches)}
+      <div class="sfc-note">${meta}</div>
+      <details class="sfc-undrawn-detail">
+        <summary>14 场推荐明细</summary>
+        <div class="tscroll"><table class="rtable">
+          <thead><tr><th>场次</th><th>对阵</th><th>推荐</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+      </details>
+      <div class="sfc-note">这是停售前公布的原票，已定版；开奖后进入复盘对结果，不会按赛果修改。</div>
+    </section>`;
+  }).join("");
+}
+
+/* 未开奖原票卡也按【期号】插入历史列表：放在同一期存档卡前面。
+   升序处理，连续插到最前面时新期号才会落在上面，保持整页期号倒序。 */
+function mountSfcUndrawn(list) {
+  const out = $("#history-out");
+  if (!out) return;
+  // 复盘 running 时会定时重拉；先清掉上一轮插入的原票卡，避免重复堆叠。
+  $$("section.sfc-undrawn", out).forEach(el => el.remove());
+  if (!Array.isArray(list) || !list.length) return;
+  const sorted = [...list].sort((a, b) => Number(a.issue) - Number(b.issue));
+  for (const d of sorted) {
+    const issue = String(d.issue || "");
+    if (!issue) continue;
+    const cards = $$("details.sfc-issue[data-issue]", out);
+    const html = renderSfcUndrawn([d]);
+    const target = cards.find(el => el.dataset.issue === issue);
+    if (target) {
+      target.insertAdjacentHTML("beforebegin", html);
+      continue;
+    }
+    // 这一期不在本页（理论上第 1 页不会）：放到第一条更老期号前面；没有就放顶部。
+    const older = cards.find(el => Number(el.dataset.issue) < Number(issue));
+    if (older) {
+      older.insertAdjacentHTML("beforebegin", html);
+    } else {
+      const firstDay = $(".hist-day-cards", out);
+      (firstDay || out).insertAdjacentHTML("afterbegin", html);
+    }
+  }
+}
+
 function renderSfcCurrent(d) {
   const issue = d.issue;
   const isAdmin = !!window.__isAdmin;
@@ -4005,6 +4099,31 @@ async function loadSfcCurrent() {
   }
 }
 
+/* 当时公布给会员的原票 + 赛果结算。开奖后无论复盘生成没生成都要能看到，
+   这样“开奖后对结果”对的是停售前已定版的原票，而不是事后重算的票。 */
+function sfcOfficialHtml(off, matches) {
+  if (!off || !off.ticket) {
+    return `<h4>当时公布给会员的票</h4>
+      <div class="hint">该期没有公共结果存档（公共结果功能上线前的期次）。</div>`;
+  }
+  const ot = off.ticket || {};
+  const os = off.settle || {};
+  const who = off.source === "auto" ? "系统自动发布" : "管理员发布";
+  const at = off.published_at ? `公布于 ${esc(fmtDate(off.published_at))}` : "";
+  const amount = os.prize_amount === null || os.prize_amount === undefined
+    ? "" : ` ≈ ${esc(yuan(os.prize_amount))}`;
+  const settleLine = os.settled
+    ? `<div class="sfc-note">对赛果：实际中 <b>${esc(os.actual_hits)}</b> 场 · 中奖 <b>${esc(os.prize_level || "–")}</b>${amount}</div>`
+    : `<div class="sfc-note">对赛果：${esc(os.reason || "赛果未齐，暂不能结算")}</div>`;
+  return `<h4>当时公布给会员的票</h4>
+    <div class="sfc-official">
+      ${sfcTicketLine(ot, os.actual_hits)}
+      ${sfcTicketChips(ot, matches)}
+      <div class="sfc-note">${esc(who)} · 版本 v${esc(off.version)}${at ? ` · ${at}` : ""}${off.late ? " · 停售后更新" : ""}</div>
+      ${settleLine}
+    </div>`;
+}
+
 function renderSfcLatest(d) {
   const latest = d.latest || {};
   if (latest.status !== "ready" || !latest.ticket) {
@@ -4015,6 +4134,7 @@ function renderSfcLatest(d) {
         : `复盘还没有生成${latest.error ? `：${esc(latest.error)}` : ""}。`}
         ${window.__isAdmin ? `<button class="ghost" data-sfc-review-refresh
           style="margin-left:8px">生成复盘</button>` : ""}</div>
+      ${sfcOfficialHtml(latest.official, latest.matches)}
       ${sfcStatsHtml(latest.stats)}
     </section>`;
   }
@@ -4046,23 +4166,7 @@ function renderSfcLatest(d) {
     </div>
     ${t.review_note ? `<div class="sfc-note">${esc(t.review_note)}</div>` : ""}
     <div class="sfc-note">按赛前收盘赔率回算，不是当时实票；复式长期期望为负，本卡不是购彩建议。${esc(covTxt)}</div>
-    ${(() => {
-      const off = latest.official;
-      if (!off || !off.ticket) {
-        return `<h4>当时公布给会员的票</h4>
-          <div class="hint">该期没有公共结果存档（公共结果功能上线前的期次）。</div>`;
-      }
-      const ot = off.ticket || {};
-      const os = off.settle || {};
-      const who = off.source === "auto" ? "系统自动发布" : "管理员发布";
-      const at = off.published_at ? `生成于 ${esc(fmtDate(off.published_at))}` : "";
-      return `<h4>当时公布给会员的票</h4>
-        <div class="sfc-official">
-          ${sfcTicketLine(ot, os.actual_hits)}
-          ${sfcTicketChips(ot, latest.matches)}
-          <div class="sfc-note">${esc(who)} · 版本 v${esc(off.version)}${at ? ` · ${at}` : ""}${off.late ? " · 停售后更新" : ""}</div>
-        </div>`;
-    })()}
+    ${sfcOfficialHtml(latest.official, latest.matches)}
     <h4>错在哪（${reviews.length} 场）${okCount ? ` · 其余 ${okCount} 场最热单挑命中` : ""}</h4>
     <div class="sfc-review-list">
       ${reviews.length ? reviews.map(sfcReviewItem).join("")
@@ -4084,6 +4188,7 @@ async function loadSfcLatestReview(seq) {
     if (seq !== historySeq || my !== sfcLatestSeq) return;
     const d = res.body || {};
     box.innerHTML = renderSfcLatest(d);
+    mountSfcUndrawn(d.undrawn);   // 原票卡按期号插进历史列表，不堆在复盘上面
     // 管理员可见“生成”按钮（后端 require_admin，普通用户没有）
     const btn = box.querySelector("[data-sfc-review-refresh]");
     if (btn) btn.onclick = async () => {
@@ -4187,12 +4292,20 @@ function renderSfcIssue(d) {
       : `<span class="tag off">${esc(h.name)} 无数据</span>`;
   }).join("");
 
-  return `<details class="card rev sfc-issue" data-issue="${esc(d.issue)}">
+  // 2026-12-11：已停售但还没开奖的期也进历史；drawn=false 时不能把 0/14
+  // 写成「已出赛果」，否则用户会以为数据丢了。
+  const drawn = d.drawn !== false;
+  const stage = drawn
+    ? `<span><b>${d.scored_count}/${d.total_count}</b> 场已出赛果</span>`
+    : `<span class="tag warn">未开奖</span>
+       <span><b>${d.total_count}</b> 场已存档</span>`;
+  return `<details class="card rev sfc-issue" data-issue="${esc(d.issue)}"
+    data-drawn="${drawn ? 1 : 0}">
     <summary>
       <span class="caret">▸</span>
       <span class="iss">第 ${esc(d.issue)} 期</span>
       <span class="sfc-sum-extra">胜负14</span>
-      <span><b>${d.scored_count}/${d.total_count}</b> 场已出赛果</span>
+      ${stage}
       <span class="sfc-sum-extra">停售 ${fmtDate(d.sale_end)}</span>
       <span class="sfc-sum-extra">开奖 ${fmtDate(d.draw_time)}</span>
       <span class="sfc-hheads">${headTags}</span>

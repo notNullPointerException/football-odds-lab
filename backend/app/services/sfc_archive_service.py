@@ -348,7 +348,7 @@ _MATCH_UPSERT = """INSERT INTO sfc_issue_matches
         cz_score=COALESCE(VALUES(cz_score), cz_score)"""
 
 
-def _kickoff_map(db, fids: list) -> dict:
+def kickoff_map(db, fids: list) -> dict:
     """fixture_id -> fixtures.date（本地 UTC+8 的裸 datetime）。
 
     🔴 fixtures.date 存的是本地时间（UNIX_TIMESTAMP('2026-09-24 00:00:00') == timestamp），
@@ -396,7 +396,7 @@ def archive_payload(payload: dict) -> dict:
     fids = [m.get("fixture_id") for m in matches]
     db = SessionLocal()
     try:
-        kicks = _kickoff_map(db, fids)
+        kicks = kickoff_map(db, fids)
         preds = _predict_map(db, fids)
 
         rows = []
@@ -710,6 +710,7 @@ def _issue_out(meta, rows) -> dict:
     scored = [r for r in rows if r["_picks"]["_dir"] is not None]
     return {
         "issue": meta["issue"],
+        "drawn": bool(str(meta.get("lottery_draw_result") or "").strip()),
         "lottery_name": meta["lottery_name"],
         "sale_end": meta["sale_end"].strftime("%Y-%m-%d %H:%M:%S") if meta["sale_end"] else None,
         "draw_time": meta["draw_time"].strftime("%Y-%m-%d %H:%M:%S") if meta["draw_time"] else None,
@@ -734,8 +735,9 @@ def _load(db, issues: list) -> dict:
     rows = db.execute(text(_ROWS_SQL % ph),
                       {f"i{i}": v for i, v in enumerate(issues)}).mappings().all()
     metas = db.execute(text(
-        f"""SELECT issue, lottery_name, sale_end, draw_time, archived_at, total_count,
-                   total_sale_amount, rj_sale_amount, lottery_prize_json
+        f"""SELECT issue, lottery_draw_result, lottery_name, sale_end, draw_time,
+                   archived_at, total_count, total_sale_amount, rj_sale_amount,
+                   lottery_prize_json
             FROM sfc_issues WHERE issue IN ({ph})"""),
         {f"i{i}": v for i, v in enumerate(issues)}).mappings().all()
     meta_by_issue = {m["issue"]: m for m in metas}
@@ -756,17 +758,25 @@ def _load(db, issues: list) -> dict:
 
 
 def list_issues(page: int = 1, size: int = 20, date: str | None = None) -> dict:
-    """已开奖的期号列表（倒序，按停售时间排），带分页信封，与 /api/predictions 同形。
+    """历史页的期号列表（按【期号】倒序，未开奖也按期号排），带分页信封。
 
-    🔴 只返回 `lottery_draw_result` 非空的期号：历史复盘要看的是开奖后的对错，
-    当前未开奖的期号在「胜负14场」实时页看，不在历史分类里占一行。
+    🔴 2026-12-11 用户口径：排序只看期号，不看停售/开奖时间；未开奖的期
+    也要按自己的期号排在新一期后面，不能因为 sale_end 异常掉到后面。
+
+    🔴 2026-12-11 用户口径：已停售的期全部算历史，包括【停售等开奖】的期。
+    所以返回条件 = 已开奖 OR（已过 sale_end 且有场次存档）。
+    仍在售的当前期不在这里，它在「胜负14场」实时页。未开奖卡片的 drawn=false，
+    前端据此显示「未开奖」，不能把 0/14 写成「已出赛果」。
     """
     _ensure_once()
+    now = datetime.now()
     db = SessionLocal()
     try:
-        conditions = ["lottery_draw_result IS NOT NULL",
-                      "TRIM(lottery_draw_result) <> ''"]
-        params = {}
+        conditions = ["(TRIM(COALESCE(lottery_draw_result, '')) <> ''"
+                      " OR (sale_end IS NOT NULL AND sale_end <= :now"
+                      "     AND EXISTS (SELECT 1 FROM sfc_issue_matches m"
+                      "                 WHERE m.issue = sfc_issues.issue)))"]
+        params = {"now": now}
         if date:
             # 按【停售日】筛：一期就是"这天停售的那一期"，比按开奖日好理解
             conditions.append("DATE(sale_end) = :d")
@@ -777,7 +787,7 @@ def list_issues(page: int = 1, size: int = 20, date: str | None = None) -> dict:
         size = max(1, min(int(size), 100))
         issues = [r[0] for r in db.execute(text(
             f"""SELECT issue FROM sfc_issues {where}
-                ORDER BY COALESCE(sale_end, created_at) DESC, issue DESC
+                ORDER BY CAST(issue AS UNSIGNED) DESC, issue DESC
                 LIMIT :lim OFFSET :off"""),
             {**params, "lim": size, "off": (page - 1) * size}).fetchall()]
         data = _load(db, issues)

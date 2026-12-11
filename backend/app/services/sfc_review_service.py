@@ -1848,8 +1848,30 @@ def get_latest_review(issue: str | None = None, _skip_running: bool = False) -> 
         ticket = _ticket_from_db(db, issue, "review")
         if not ticket:
             running = _RUNNING.get("issue") == issue
+            # 开奖后复盘还没生成/生成失败时，也要让历史页看到当时公布的原票并结算赛果：
+            # 否则“未开奖推荐”卡随开奖消失、复盘卡又还没好，票面会出现空窗。
+            rows = _match_rows(db, issue)
+            try:
+                official = official_ticket(issue, rows=rows)
+            except Exception as e:
+                logger.warning(f"读取已开奖期公共结果失败 issue={issue}: "
+                               f"{type(e).__name__}: {e}")
+                official = None
+            actual = _actual_results(rows)
+            matches = [{
+                "match_no": int(r["no"]),
+                "home": r.get("home"),
+                "away": r.get("away"),
+                "actual_result": actual[i] if i < len(actual) else None,
+                "actual_score": r.get("cz_score"),
+            } for i, r in enumerate(rows)]
             return {"issue": issue, "status": "running" if running else "missing",
                     "sale_end": _iso((meta or {}).get("sale_end")),
+                    "draw_time": _iso((meta or {}).get("draw_time")),
+                    "ticket": None,
+                    "official": official,
+                    "matches": matches,
+                    "stats": {},
                     "error": None if running else "复盘尚未生成"}
         rows = db.execute(text("""
             SELECT match_no, fixture_id, home, away, actual_result, actual_score,
@@ -1917,6 +1939,76 @@ def get_latest_review(issue: str | None = None, _skip_running: bool = False) -> 
 def get_review_bundle() -> dict:
     """历史页只看“最近已开奖那一期”的收盘赔率复盘；本期复式走 /api/sfc/current。"""
     return {"latest": get_latest_review()}
+
+
+def list_undrawn_publications(limit: int = 3, now: datetime | None = None) -> list[dict]:
+    """未开奖期的“当时公布原票”，给历史页在开奖前回看。
+
+    为什么必须读 sfc_publications 的 payload，而不是重新算：
+      · 用户要在开奖前看到我们当时公布的 14 场票，证明不是开奖后照着彩果补的。
+      · 只取 publish_at 已到的 ready 行；admin 预览、未公布、已开奖都不算。
+      · 只排除【仍在售】的当前期（它由 /api/sfc/current 展示，避免重复）；
+        当前期一旦停售，按用户 2026-12-11 口径就要移入历史，必须在这里出现。
+    """
+    _ensure_once()
+    now = now or datetime.now()
+    limit = max(1, min(int(limit or 3), 5))
+    with SessionLocal() as db:
+        current = db.execute(text("""
+            SELECT issue FROM sfc_issues
+            WHERE COALESCE(lottery_draw_result, '') = ''
+              AND sale_end IS NOT NULL
+              AND sale_end > :now
+            ORDER BY sale_end DESC, issue DESC
+            LIMIT 1
+        """), {"now": now}).scalar()
+        rows = db.execute(text("""
+            SELECT i.issue, i.sale_end, i.draw_time,
+                   p.publish_at, p.published_at, p.updated_at,
+                   p.version, p.source, p.payload_json
+            FROM sfc_issues i
+            JOIN sfc_publications p ON p.issue = i.issue
+            WHERE COALESCE(i.lottery_draw_result, '') = ''
+              AND i.sale_end IS NOT NULL
+              AND p.status = 'ready'
+              AND p.publish_at IS NOT NULL
+              AND p.publish_at <= :now
+              AND (:current IS NULL OR i.issue <> :current)
+            ORDER BY CAST(i.issue AS UNSIGNED) DESC, i.issue DESC
+            LIMIT :lim
+        """), {"now": now, "current": current, "lim": limit}).mappings().all()
+
+        out = []
+        for r in rows:
+            try:
+                payload = json.loads(r["payload_json"] or "{}")
+            except Exception:
+                payload = {}
+            ticket = payload.get("ticket")
+            if not isinstance(ticket, dict) or not ticket.get("per_match"):
+                continue
+            matches = [{
+                "match_no": int(m["no"]),
+                "league": m.get("league"),
+                "home": m.get("home"),
+                "away": m.get("away"),
+            } for m in _match_rows(db, r["issue"])]
+            out.append({
+                "issue": r["issue"],
+                "status": "ready",
+                "sale_end": _iso(r["sale_end"]),
+                "draw_time": _iso(r["draw_time"]),
+                "publish_at": _iso(r["publish_at"]),
+                "published_at": _iso(r["published_at"]),
+                "updated_at": _iso(r["updated_at"]),
+                "version": int(r["version"] or 0),
+                "source": r["source"],
+                "late": bool(payload.get("late")),
+                "ticket": _jsonable(ticket),
+                "matches": matches,
+                "note": "停售前公布的原票，已定版；开奖后进入复盘，不会按赛果修改。",
+            })
+        return out
 
 
 # ── 后台生成/定时任务 ───────────────────────────────────────────────────

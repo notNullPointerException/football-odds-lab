@@ -482,6 +482,14 @@ class ApiSmokeTest(unittest.TestCase):
         d = r.json()
         # 历史页只返回最近已开奖期的收盘赔率复盘；本期复式走 /api/sfc/current
         self.assertNotIn("current", d)
+        # 未开奖且已让位给下一期的原票：开奖前也要能看到（本机=受信视角）
+        self.assertIn("undrawn", d)
+        self.assertIsInstance(d["undrawn"], list)
+        for u in d["undrawn"]:
+            self.assertEqual(u["status"], "ready")
+            self.assertEqual(len(u["ticket"]["per_match"]), 14)
+            self.assertEqual(len(u["matches"]), 14)
+            self.assertIn("不会按赛果修改", u["note"])
         latest = d.get("latest") or {}
         self.assertIn(latest.get("status"), ("ready", "missing", "running", "error"))
         if latest.get("status") == "ready":

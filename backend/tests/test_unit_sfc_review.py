@@ -1,7 +1,12 @@
 # -*- coding: utf-8 -*-
 """胜负14复盘/票面纯函数单测：价格区间 DP、中奖注数、LLM 校验、错因标签、赔率口径。"""
+import json
 import unittest
+from datetime import datetime
 from unittest import mock
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
 
 from app.services import sfc_review_service as svc
 
@@ -409,6 +414,211 @@ class CurrentTicketTest(unittest.TestCase):
         self.assertLessEqual(out["ticket"]["cost"], svc.BUDGET_MAX)
         self.assertGreater(out["ticket"]["p_all"], 0)
         self.assertLessEqual(out["ticket"]["p_all"], 1)
+
+
+class LatestReviewOfficialTest(unittest.TestCase):
+    """开奖后复盘还没生成/失败时，也要把当时公布的原票和赛果结算带回来。"""
+
+    def _run(self, running=False):
+        rows = [{"no": i, "home": f"主队{i}", "away": f"客队{i}",
+                 "cz_result": "3", "cz_score": "1:0"} for i in range(1, 15)]
+        official = {
+            "version": 3, "source": "auto",
+            "ticket": {"notes": 64,
+                       "per_match": [{"match_no": i, "selection": ["3"]}
+                                     for i in range(1, 15)]},
+            "settle": {"actual_hits": 14, "prize_level": "一等奖 1 注",
+                       "prize_amount": 1000.0, "settled": True},
+        }
+        meta = {"sale_end": "2026-12-10 22:00:00",
+                "draw_time": "2026-12-11 20:00:00"}
+        with mock.patch.object(svc, "_ensure_once"), \
+                mock.patch.object(svc, "_RUNNING",
+                                  {"issue": "26181" if running else None}), \
+                mock.patch.object(svc, "latest_drawn_issue", return_value="26181"), \
+                mock.patch.object(svc, "SessionLocal", return_value=_FakeDB([])), \
+                mock.patch.object(svc, "_issue_meta", return_value=meta), \
+                mock.patch.object(svc, "_ticket_from_db", return_value=None), \
+                mock.patch.object(svc, "_match_rows", return_value=rows), \
+                mock.patch.object(svc, "official_ticket", return_value=official):
+            return svc.get_latest_review()
+
+    def test_missing_review_returns_official_ticket_and_results(self):
+        d = self._run()
+        self.assertEqual(d["status"], "missing")
+        self.assertIsNone(d["ticket"])
+        self.assertEqual(d["official"]["settle"]["actual_hits"], 14)
+        self.assertEqual(len(d["matches"]), 14)
+        self.assertEqual(d["matches"][0]["actual_result"], "3")
+        self.assertEqual(d["draw_time"], "2026-12-11 20:00:00")
+
+    def test_running_review_also_returns_official_ticket(self):
+        d = self._run(running=True)
+        self.assertEqual(d["status"], "running")
+        self.assertEqual(len(d["official"]["ticket"]["per_match"]), 14)
+
+
+class UndrawnPublicationsTest(unittest.TestCase):
+    """历史页的“未开奖推荐”只能读当时公布的原票，不能重算、不能泄露当前期。"""
+
+    def setUp(self):
+        self.engine = create_engine("sqlite://")
+        self.Session = sessionmaker(bind=self.engine)
+        with self.engine.begin() as c:
+            c.execute(text("""
+                CREATE TABLE sfc_issues (
+                    issue VARCHAR(16) PRIMARY KEY,
+                    lottery_draw_result VARCHAR(16),
+                    sale_end DATETIME,
+                    draw_time DATETIME
+                )
+            """))
+            c.execute(text("""
+                CREATE TABLE sfc_publications (
+                    issue VARCHAR(16) PRIMARY KEY,
+                    status VARCHAR(16) NOT NULL DEFAULT 'ready',
+                    source VARCHAR(16),
+                    version INT NOT NULL DEFAULT 0,
+                    publish_at DATETIME,
+                    published_at DATETIME,
+                    updated_at DATETIME,
+                    payload_json TEXT
+                )
+            """))
+            c.execute(text("""
+                CREATE TABLE sfc_issue_matches (
+                    issue VARCHAR(16) NOT NULL,
+                    no INT NOT NULL,
+                    fixture_id INT,
+                    league VARCHAR(64),
+                    home VARCHAR(64),
+                    away VARCHAR(64),
+                    match_date VARCHAR(32),
+                    kickoff_at DATETIME,
+                    had_h FLOAT, had_d FLOAT, had_a FLOAT,
+                    mkt_h FLOAT, mkt_d FLOAT, mkt_a FLOAT,
+                    prob_home FLOAT, prob_draw FLOAT, prob_away FLOAT,
+                    cz_result VARCHAR(8), cz_score VARCHAR(16),
+                    cz_half_score VARCHAR(16)
+                )
+            """))
+        self.now = datetime(2026, 12, 11, 12, 0)
+
+    def _seed_issue(self, issue, sale_end, drawn=False):
+        with self.engine.begin() as c:
+            c.execute(text("""
+                INSERT INTO sfc_issues (issue, lottery_draw_result, sale_end, draw_time)
+                VALUES (:i, :r, :se, :dt)
+            """), {"i": issue, "r": "1" if drawn else "",
+                   "se": sale_end, "dt": sale_end})
+            for no in range(1, 15):
+                c.execute(text("""
+                    INSERT INTO sfc_issue_matches
+                        (issue, no, league, home, away)
+                    VALUES (:i, :n, '测试联赛', :h, :a)
+                """), {"i": issue, "n": no,
+                       "h": f"主队{no}", "a": f"客队{no}"})
+
+    def _seed_pub(self, issue, publish_at, payload, status="ready", version=1):
+        with self.engine.begin() as c:
+            c.execute(text("""
+                INSERT INTO sfc_publications
+                    (issue, status, source, version, publish_at,
+                     published_at, updated_at, payload_json)
+                VALUES (:i, :s, 'auto', :v, :pa, :pa, :pa, :p)
+            """), {"i": issue, "s": status, "v": version, "pa": publish_at,
+                   "p": json.dumps(payload, ensure_ascii=False)})
+
+    def _ticket(self, late=False):
+        # 真实 sfc_publications.payload_json 的形状：late 在顶层，票面在 ticket 下。
+        return {
+            "late": late,
+            "ticket": {
+                "per_match": [
+                    {"match_no": n, "selection": ["3", "1"]} for n in range(1, 15)
+                ],
+            },
+        }
+
+    def _run(self, limit=3):
+        with mock.patch.object(svc, "_ensure_once"), \
+                mock.patch.object(svc, "SessionLocal", self.Session):
+            return svc.list_undrawn_publications(limit=limit, now=self.now)
+
+    def test_returns_frozen_ticket_for_undrawn_non_current_issue(self):
+        self._seed_issue("26182", datetime(2026, 12, 12, 22, 0))
+        self._seed_pub("26182", datetime(2026, 12, 11, 21, 0), self._ticket())
+        self._seed_issue("26181", datetime(2026, 12, 10, 22, 0))
+        self._seed_pub("26181", datetime(2026, 12, 10, 21, 0),
+                       self._ticket(late=False), version=3)
+
+        out = self._run()
+        self.assertEqual([x["issue"] for x in out], ["26181"])
+        d = out[0]
+        self.assertEqual(d["status"], "ready")
+        self.assertEqual(d["version"], 3)
+        self.assertEqual(d["source"], "auto")
+        self.assertEqual(len(d["ticket"]["per_match"]), 14)
+        self.assertEqual(len(d["matches"]), 14)
+        self.assertEqual(d["matches"][0]["home"], "主队1")
+        self.assertIn("不会按赛果修改", d["note"])
+
+    def test_excludes_drawn_issue_and_open_current_issue(self):
+        self._seed_issue("26182", datetime(2026, 12, 12, 22, 0))
+        self._seed_pub("26182", datetime(2026, 12, 11, 11, 0), self._ticket())
+        self._seed_issue("26181", datetime(2026, 12, 10, 22, 0), drawn=True)
+        self._seed_pub("26181", datetime(2026, 12, 10, 21, 0), self._ticket())
+        self.assertEqual(self._run(), [])
+
+    def test_includes_closed_current_issue(self):
+        # 2026-12-11 用户口径：当前期一旦停售也移入历史。
+        # now=12-11 12:00，26182 在 10:00 已停售但还没开奖 → 历史要能回看原票。
+        self._seed_issue("26182", datetime(2026, 12, 11, 10, 0))
+        self._seed_pub("26182", datetime(2026, 12, 11, 9, 0), self._ticket(), version=2)
+        out = self._run()
+        self.assertEqual([x["issue"] for x in out], ["26182"])
+        self.assertEqual(out[0]["version"], 2)
+        self.assertEqual(len(out[0]["ticket"]["per_match"]), 14)
+
+    def test_orders_by_issue_not_sale_end(self):
+        # 2026-12-11 用户口径：排序按期号倒序，哪怕未开奖。
+        # 故意让新期号的 sale_end 更早，确认不会被停售时间带乱。
+        self._seed_issue("26182", datetime(2026, 12, 9, 22, 0))
+        self._seed_pub("26182", datetime(2026, 12, 9, 21, 0), self._ticket())
+        self._seed_issue("26181", datetime(2026, 12, 10, 22, 0))
+        self._seed_pub("26181", datetime(2026, 12, 10, 21, 0), self._ticket())
+        out = self._run()
+        self.assertEqual([x["issue"] for x in out], ["26182", "26181"])
+        self.assertEqual(len(out[0]["ticket"]["per_match"]), 14)
+
+    def test_excludes_unpublished_and_future_publish(self):
+        self._seed_issue("26182", datetime(2026, 12, 12, 22, 0))
+        self._seed_pub("26182", datetime(2026, 12, 11, 11, 0), self._ticket())
+        # 未来公布时间：admin 预览，不能提前给会员看。
+        self._seed_issue("26184", datetime(2026, 12, 11, 22, 0))
+        self._seed_pub("26184", datetime(2026, 12, 11, 21, 0), self._ticket())
+        # 已过期但 status=error：不是可公布内容。
+        self._seed_issue("26183", datetime(2026, 12, 11, 20, 0))
+        self._seed_pub("26183", datetime(2026, 12, 11, 10, 0),
+                       self._ticket(), status="error")
+        self.assertEqual(self._run(), [])
+
+    def test_skips_payload_without_ticket(self):
+        self._seed_issue("26182", datetime(2026, 12, 12, 22, 0))
+        self._seed_pub("26182", datetime(2026, 12, 11, 11, 0), self._ticket())
+        self._seed_issue("26178", datetime(2026, 12, 9, 22, 0))
+        self._seed_pub("26178", datetime(2026, 12, 9, 21, 0), {"late": True})
+        self.assertEqual(self._run(), [])
+
+    def test_limit_is_clamped(self):
+        self._seed_issue("26182", datetime(2026, 12, 12, 22, 0))
+        self._seed_pub("26182", datetime(2026, 12, 11, 11, 0), self._ticket())
+        for i, issue in enumerate(("26181", "26180", "26179")):
+            self._seed_issue(issue, datetime(2026, 12, 10 - i, 22, 0))
+            self._seed_pub(issue, datetime(2026, 12, 10 - i, 21, 0), self._ticket())
+        self.assertEqual(len(self._run(limit=99)), 3)
+        self.assertEqual(len(self._run(limit=1)), 1)
+        self.assertEqual(len(self._run(limit=0)), 3)  # 0 走默认值 3，不返回空
 
 
 if __name__ == "__main__":

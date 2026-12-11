@@ -370,13 +370,32 @@ def desktop_test():
         except Exception as e:
             check("胜负14场复盘接口可访问", False, e)
         rev_loaded = pg.wait("""(() => {
-            const b = document.querySelector('#history-out #sfc-latest .sfc-latest');
+            const b = document.querySelector('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn)');
             return !!b && !b.querySelector('.spin');
         })()""", 30)
         check("上一期复盘卡独立显示在列表上方", bool(rev_loaded),
               pg.js("document.querySelector('#history-out #sfc-latest')?.textContent?.slice(0,80) || ''"))
         check("上一期复盘卡不放进可折叠期卡",
               pg.js("document.querySelectorAll('#history-out details.sfc-issue .sfc-latest').length") == 0)
+        # 2026-12-11 用户口径：整页按期号倒序。复盘卡属于最近已开奖期，
+        # 必须排在比它新的未开奖期后面，不能置顶。
+        if sfc_data:
+            check("历史首卡=接口第一张（最新期号）",
+                  pg.js("document.querySelector('#history-out details.sfc-issue')?.dataset.issue || ''")
+                  == str(sfc_data[0].get("issue") or ""),
+                  pg.js("document.querySelector('#history-out details.sfc-issue')?.dataset.issue || ''"))
+        newer_undrawn = [d for d in sfc_data
+                         if not d.get("drawn")
+                         and str(d.get("issue") or "") > str(latest.get("issue") or "")]
+        if newer_undrawn:
+            check("复盘卡排在更新的未开奖期之后",
+                  pg.js("""(() => {
+                    const box = document.querySelector('#history-out #sfc-latest');
+                    const first = document.querySelector('#history-out details.sfc-issue');
+                    if (!box || !first) return false;
+                    return !!(first.compareDocumentPosition(box)
+                              & Node.DOCUMENT_POSITION_FOLLOWING);
+                  })()"""))
         check("桌面端复盘卡无横向溢出",
               pg.js("document.documentElement.scrollWidth <= window.innerWidth + 1"),
               pg.js("[document.documentElement.scrollWidth, window.innerWidth]"))
@@ -384,7 +403,7 @@ def desktop_test():
             iss = str(latest.get("issue") or "")
             check("复盘卡显示期号与14场票面",
                   pg.js("""(() => {
-                    const b = document.querySelector('#history-out #sfc-latest .sfc-latest');
+                    const b = document.querySelector('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn)');
                     return !!b && b.textContent.includes('第 ' + %s + ' 期')
                       && b.querySelectorAll('.sfc-ticket-chip').length === 14;
                   })()""" % json.dumps(iss)), iss)
@@ -399,7 +418,7 @@ def desktop_test():
                   })()"""))
             check("复盘卡有错因统计",
                   pg.js("""(() => {
-                    const b = document.querySelector('#history-out #sfc-latest .sfc-latest');
+                    const b = document.querySelector('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn)');
                     return !!b && b.textContent.includes('错因统计')
                       && b.querySelectorAll('.sfc-tags .tag').length >= 1;
                   })()"""))
@@ -407,6 +426,125 @@ def desktop_test():
         check("历史页只留上一期复盘，不再展示本期复式",
               "本期复式" not in hist_latest_txt and "停售前 1 小时" not in hist_latest_txt,
               hist_latest_txt[:200])
+
+        # 未开奖推荐：开奖前从历史页能看到当时公布的原票（直接渲染假数据，不写库）
+        und_per = [{"match_no": i, "selection": ["3", "1"] if i <= 6 else ["3"]}
+                   for i in range(1, 15)]
+        und_matches = [{"match_no": i, "home": "主队%d" % i, "away": "客队%d" % i}
+                       for i in range(1, 15)]
+        und_fake = {"issue": "26181", "status": "ready", "source": "auto",
+                    "sale_end": "2026-12-10 22:00:00", "draw_time": "2026-12-11 20:00:00",
+                    "published_at": "2026-12-10 21:00:00",
+                    "updated_at": "2026-12-10 21:00:00", "version": 3, "late": False,
+                    "ticket": {"notes": 64, "cost": 128, "n_double": 6, "n_triple": 0,
+                               "n_single": 8, "expected_hits": 11.1,
+                               "per_match": und_per},
+                    "matches": und_matches,
+                    "note": "停售前公布的原票，已定版；开奖后进入复盘，不会按赛果修改。"}
+        pg.js("""(() => {
+            const w = document.createElement('div');
+            w.id = 'undrawn-test';
+            w.innerHTML = renderSfcUndrawn([%s]);
+            document.body.appendChild(w);
+            return 1;
+        })()""" % json.dumps(und_fake, ensure_ascii=False))
+        und_txt = pg.js("document.querySelector('#undrawn-test')?.textContent || ''")
+        check("未开奖推荐卡显示期号与14场票面",
+              "未开奖推荐" in und_txt and "第 26181 期" in und_txt
+              and pg.js("document.querySelectorAll('#undrawn-test .sfc-ticket-chip').length") == 14,
+              und_txt[:200])
+        check("未开奖推荐卡保留公布时间与版本",
+              "公布于" in und_txt and "版本 v3" in und_txt and "赛前定版" in und_txt,
+              und_txt[:240])
+        check("未开奖推荐卡有14场明细且声明不会按赛果修改",
+              pg.js("document.querySelectorAll('#undrawn-test .sfc-undrawn-detail tbody tr').length") == 14
+              and "不会按赛果修改" in und_txt, und_txt[-200:])
+        check("未开奖推荐空列表不渲染任何卡",
+              pg.js("renderSfcUndrawn([]) === '' && renderSfcUndrawn(null) === ''"))
+        pg.js("document.querySelector('#undrawn-test')?.remove(); 1")
+        # 原票卡要按期号插到对应期存档卡前面，而不是堆在列表顶部/复盘后面。
+        pg.js("""mountSfcUndrawn([%s]); 1"""
+              % json.dumps({**und_fake, "issue": "26180"}, ensure_ascii=False))
+        check("未开奖原票按期号插到对应存档卡前",
+              pg.js("""(() => {
+                const pub = document.querySelector(
+                  '#history-out section.sfc-undrawn[data-issue="26180"]');
+                const own = document.querySelector(
+                  '#history-out details.sfc-issue[data-issue="26180"]');
+                const newer = document.querySelector(
+                  '#history-out details.sfc-issue[data-issue="26181"]');
+                if (!pub || !own) return false;
+                const beforeOwn = !!(pub.compareDocumentPosition(own)
+                                     & Node.DOCUMENT_POSITION_FOLLOWING);
+                const afterNewer = !newer || !!(newer.compareDocumentPosition(pub)
+                                                & Node.DOCUMENT_POSITION_FOLLOWING);
+                return beforeOwn && afterNewer;
+              })()"""))
+        # 复盘 running 会定时重拉，同一期原票卡不能越插越多。
+        pg.js("""mountSfcUndrawn([%s]); 1"""
+              % json.dumps({**und_fake, "issue": "26180"}, ensure_ascii=False))
+        check("重复刷新不重复插入原票卡",
+              pg.js("""document.querySelectorAll(
+                '#history-out section.sfc-undrawn[data-issue="26180"]').length""") == 1)
+        pg.js("""document.querySelector(
+          '#history-out section.sfc-undrawn[data-issue="26180"]')?.remove(); 1""")
+
+        # 2026-12-11：已停售（含停售等开奖）的期只进历史，不再出现在胜负14场期号条
+        strip = pg.js("""(() => {
+          const oldP = sfc.payload, oldI = sfc.issues, oldS = sfc.selected;
+          sfc.payload = {issue: "90002", sale_end: "2099-01-02 22:00:00",
+                         live_issues: [
+                           {issue: "90001", sale_end: "2000-01-01 22:00:00",
+                            current: false, drawn: false},
+                           {issue: "90002", sale_end: "2099-01-02 22:00:00",
+                            current: true, drawn: false},
+                           {issue: "90003", sale_end: "2099-01-03 22:00:00",
+                            current: false, drawn: false}]};
+          sfc.issues = [
+            {issue: "90000", sale_end: "2000-01-01 22:00:00", drawn: true},
+            {issue: "90001", sale_end: "2000-01-01 22:00:00", drawn: false}];
+          sfc.selected = null;
+          const box = document.querySelector("#sfc-issue-days");
+          renderSfcIssueDays();
+          const out = {
+            issues: Array.from(box.querySelectorAll("button[data-issue]"))
+                          .map(b => b.dataset.issue),
+            text: box.textContent || ""};
+          sfc.payload = oldP; sfc.issues = oldI; sfc.selected = oldS;
+          renderSfcIssueDays();
+          return JSON.stringify(out);
+        })()""")
+        strip = json.loads(strip or "{}")
+        check("胜负14场期号条不显示已停售期",
+              strip.get("issues") == ["90002", "90003"]
+              and "已停售" not in (strip.get("text") or ""), strip)
+
+        # 开奖后复盘还没生成/生成失败：也要显示“当时公布的原票”并逐场对赛果
+        off_fake = {"version": 3, "source": "auto",
+                    "published_at": "2026-12-10 21:00:00", "late": False,
+                    "ticket": {"notes": 64, "cost": 128, "n_double": 6,
+                               "n_triple": 0, "n_single": 8,
+                               "expected_hits": 11.1, "per_match": und_per},
+                    "settle": {"actual_hits": 10, "prize_level": "未中奖",
+                               "prize_amount": None, "settled": True}}
+        miss_fake = {"latest": {"issue": "26181", "status": "missing",
+                                "error": "复盘尚未生成", "official": off_fake,
+                                "matches": [dict(m, actual_result="3") for m in und_matches]}}
+        pg.js("""(() => {
+            const w = document.createElement('div');
+            w.id = 'review-missing-test';
+            w.innerHTML = renderSfcLatest(%s);
+            document.body.appendChild(w);
+            return 1;
+        })()""" % json.dumps(miss_fake, ensure_ascii=False))
+        miss_txt = pg.js("document.querySelector('#review-missing-test')?.textContent || ''")
+        check("复盘未生成时仍显示当时公布的原票与赛果",
+              "复盘还没有生成" in miss_txt and "当时公布给会员的票" in miss_txt
+              and "实际中 10 场" in miss_txt and "未中奖" in miss_txt, miss_txt[:260])
+        check("复盘未生成时原票14场逐场打勾",
+              pg.js("document.querySelectorAll('#review-missing-test .sfc-official .sfc-ticket-chip').length") == 14
+              and pg.js("document.querySelectorAll('#review-missing-test .sfc-official .sfc-ticket-chip.hit').length") == 14)
+        pg.js("document.querySelector('#review-missing-test')?.remove(); 1")
 
         # 本期复式在胜负14 tab（不是历史页）：读按钮 predictions 组合票面，没有 9 点锁
         cur = {}
@@ -550,11 +688,17 @@ def mobile_test():
                 return !!b && parseFloat(getComputedStyle(b).fontSize) >= 20;
               })()"""))
         pg.wait("""(() => {
-            const b = document.querySelector('#history-out #sfc-latest .sfc-latest');
+            const b = document.querySelector('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn)');
             return !!b && !b.querySelector('.spin');
         })()""", 30)
-        check("手机端上一期复盘卡显示14场票面",
-              pg.js("document.querySelectorAll('#history-out #sfc-latest .sfc-ticket-chip').length") == 14)
+        mobile_chips = pg.js("document.querySelectorAll('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn) .sfc-ticket-chip').length")
+        if mobile_chips:
+            check("手机端上一期复盘卡显示14场票面", mobile_chips == 14, mobile_chips)
+        else:
+            # 刚开奖、复盘还没生成时不能空白：必须给明确提示（管理员还会有生成按钮）。
+            check("手机端最新开奖期复盘未生成时有明确提示",
+                  "复盘还没有生成" in pg.js(
+                      "document.querySelector('#history-out #sfc-latest')?.textContent || ''"))
         check("手机端历史页不展示本期复式",
               "本期复式" not in (pg.js("document.querySelector('#history-out #sfc-latest')?.textContent || ''")))
         check("手机端复盘卡无横向溢出",
