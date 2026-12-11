@@ -3719,6 +3719,46 @@ function sfcPrizeRow(d) {
   return pz.length ? `<div class="prow">${pz.join("")}</div>` : "";
 }
 
+/* 历史回测复式：用赛前收盘赔率事后复算的覆盖票，不是当时公布的原票。
+   🔴 只展示选号/覆盖场数，不把 history 奖金相乘成“收益”——复式一次中多注会
+   放大奖金且没扣自稀释，那个数不是 ROI。 */
+function sfcBacktestHtml(d) {
+  const b = d.backtest || {};
+  if (b.status === "official") return "";   // 官方原票优先，别在同一张卡里放第二张票
+  const head = `<h4>回测复式（非当时公布）</h4>`;
+  if (b.status !== "ready") {
+    return `<div class="sfc-backtest">${head}<div class="sfc-note">${esc(b.error || "回测票面尚未生成")}</div></div>`;
+  }
+  const ms = d.matches || [];
+  const chips = String(b.face || "").split("/").map((sel, i) => {
+    const m = ms[i] || {};
+    const hit = m.result ? sel.includes(m.result) : null;
+    const cls = (sel.length === 3 ? " triple" : sel.length === 2 ? " double" : "")
+      + (hit === true ? " hit" : hit === false ? " miss" : "");
+    const s = sel.split("").map(x => SFC_RES[x] || x).join(" ");
+    return `<span class="sfc-ticket-chip${cls}"
+      title="第 ${i + 1} 场 ${esc(m.home || "")} vs ${esc(m.away || "")}">
+      <span class="n">${i + 1}</span><span class="s">${s}</span>
+      ${hit === true ? '<span class="mark">✓</span>'
+        : hit === false ? '<span class="mark">✗</span>' : ''}
+    </span>`;
+  }).join("");
+  const hits = b.actual_hits;
+  let stat;
+  if (hits !== null && hits !== undefined) stat = `实际覆盖 <b>${hits}/14</b>`;
+  else if (d.drawn) stat = "赛果含取消/延期，未结算";
+  else stat = "未开奖，开奖后回填";
+  const prize = b.prize_level ? ` · ${esc(b.prize_level)}（不折算奖金）` : "";
+  return `<div class="sfc-backtest">${head}
+    <div class="sfc-ticket-line">按 <b>${esc(b.source_label || "赛前收盘赔率")}</b> 回算
+      · <b>${b.notes}</b> 注 / <b>¥${b.cost}</b>
+      · ${b.n_triple} 场三选 + ${b.n_double} 场双选 + ${b.n_single} 场单挑
+      · 期望覆盖 <b>${b.expected_hits ?? "–"}</b> 场</div>
+    <div class="sfc-ticket-chips">${chips}</div>
+    <div class="sfc-ticket-line">${stat}${prize}</div>
+    <div class="sfc-note">${esc(b.note || "")}</div></div>`;
+}
+
 /* 停售日：分组和左侧大字日期都用它（列表按 sale_end 倒序，同一天天然连续）。 */
 function sfcStopDay(d) {
   const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(d.sale_end || ""));
@@ -4312,6 +4352,7 @@ function renderSfcIssue(d) {
     </summary>
     <div class="bd">
       ${sfcPrizeRow(d)}
+      ${sfcBacktestHtml(d)}
       <h4>头级（错 / 已判）</h4>
       ${sfcHeadBar(d.heads || {})}
       <h4>复盘</h4>

@@ -77,24 +77,25 @@ class SettleTest(unittest.TestCase):
         return {"notes": notes, "cost": notes * 2, "face": "/".join(face),
                 "per_match": per_match}
 
-    def test_14_hits_one_first_plus_rest_second(self):
+    def test_14_hits_one_first_plus_one_per_extra_selection(self):
         t = self._ticket([2] * 6 + [1] * 8)
         actual = ["3"] * 14
         r = svc._settle(t, actual, 500000.0, 10000.0)
         self.assertEqual(r["actual_hits"], 14)
         self.assertEqual(r["first_notes"], 1)
-        self.assertEqual(r["second_notes"], t["notes"] - 1)
-        self.assertAlmostEqual(r["prize_amount"],
-                               500000.0 + (t["notes"] - 1) * 10000.0)
+        # 只错一场：只能把 6 场双选中的一场换成另一个选项，其余场必须全对。
+        self.assertEqual(r["second_notes"], 6)
+        self.assertAlmostEqual(r["prize_amount"], 500000.0 + 6 * 10000.0)
 
-    def test_13_hits_all_notes_second(self):
+    def test_13_hits_second_notes_equal_missed_match_choices(self):
         t = self._ticket([2] * 6 + [1] * 8)
         actual = ["3"] * 13 + ["0"]   # 第 14 场单挑主胜，实际客胜
         r = svc._settle(t, actual, 500000.0, 10000.0)
         self.assertEqual(r["actual_hits"], 13)
         self.assertEqual(r["first_notes"], 0)
-        self.assertEqual(r["second_notes"], t["notes"])
-        self.assertAlmostEqual(r["prize_amount"], t["notes"] * 10000.0)
+        # 漏掉的第 14 场是单挑 → 只有 1 注二等；其余 13 场必须全对。
+        self.assertEqual(r["second_notes"], 1)
+        self.assertAlmostEqual(r["prize_amount"], 1 * 10000.0)
 
     def test_13_hits_missing_prize_amount_stays_none(self):
         t = self._ticket([2, 1] + [1] * 12)

@@ -90,7 +90,7 @@ _DDL = [
     CREATE TABLE IF NOT EXISTS sfc_tickets (
         id BIGINT AUTO_INCREMENT PRIMARY KEY,
         issue VARCHAR(16) NOT NULL,
-        kind VARCHAR(16) NOT NULL COMMENT 'review=上一期复盘票, current=本期推荐票',
+        kind VARCHAR(16) NOT NULL COMMENT 'review=上一期复盘票, current=本期推荐票, backtest=历史回测票',
         budget_min INT NOT NULL DEFAULT 128,
         budget_max INT NOT NULL DEFAULT 512,
         notes INT NOT NULL DEFAULT 0 COMMENT '注数',
@@ -773,14 +773,18 @@ def _prize_amounts(db, issue: str) -> tuple[float | None, float | None]:
 
 def _settle(ticket: dict, actual: list[str | None],
             first_amount: float | None, second_amount: float | None) -> dict:
-    """复式中奖注数（精确组合数）。
+    """复式中奖注数（按展开后的单注精确计数）。
 
-    - 14 场全在票面内：一等奖 1 注；二等奖 = 总注数 - 1
-      （每个“只错一场”的组合都是一注二等）。
-    - 13 场在票面内：全部组合都只错那一场 → 二等奖 = 总注数。
+    - 14 场全在票面内：一等奖 1 注；二等奖 = Σ(k_i-1)。
+      因为要把“唯一全对”的那注变成“只错一场”，只能挑一场换成该场的
+      另一个选项；其余 13 场必须仍选实际结果，各只有 1 种。
+    - 13 场在票面内（有一场整场没兜住）：二等奖 = 该场的 k_j。
+      其余 13 场必须全选实际结果（各 1 种），漏掉那场有 k_j 种选法；
+      不是“总注数”—— 别的场选错就只剩 12 场对。
     - ≤12 场：无奖。
 
-    注意：不是 Σ(k_i-1) / k_j —— 那是“错一场有几种选法”，不是“有几注组合”。
+    🔴 旧实现写的是 14 中 notes-1、13 中 notes，把“注数”当成了“中奖注数”，
+       会把 243 注的二等夸大成 242/243 注；2026-12-11 按组合数修正。
     """
     if any(x is None for x in actual):
         return {"actual_hits": None, "first_notes": None, "second_notes": None,
@@ -797,9 +801,14 @@ def _settle(ticket: dict, actual: list[str | None],
 
     notes = int(ticket["notes"])
     if hits == 14:
-        first_notes, second_notes = 1, max(0, notes - 1)
+        # 全对：1 注一等；把任意一场换成另一个选项 → 只错一场的二等。
+        second_notes = sum(max(0, int(pm.get("k") or 0) - 1)
+                           for pm in ticket["per_match"])
+        first_notes = 1
     elif hits == 13:
-        first_notes, second_notes = 0, notes
+        # 漏掉的那场有 k_j 种选法；其余 13 场必须全对，各 1 种。
+        miss_pm = ticket["per_match"][miss_no - 1] if miss_no else {}
+        first_notes, second_notes = 0, int(miss_pm.get("k") or 0)
     else:
         first_notes, second_notes = 0, 0
 
@@ -853,10 +862,13 @@ def _coverage_note(ticket: dict, actual: list[str | None]) -> str:
 def _ticket_row(issue: str, kind: str, ticket: dict, odds: dict,
                 actual: list[str | None], first_amount, second_amount,
                 status: str = "ready", error: str | None = None) -> dict:
-    settle = _settle(ticket, actual, first_amount, second_amount) if kind == "review" else {
-        "actual_hits": None, "first_notes": None, "second_notes": None,
-        "prize_level": None, "prize_amount": None, "settled": False, "reason": "未开奖",
-    }
+    # review 与 backtest 都要对彩果结算；current 是本期未开奖票，不算。
+    settle = (_settle(ticket, actual, first_amount, second_amount)
+              if kind in ("review", "backtest") else {
+                  "actual_hits": None, "first_notes": None, "second_notes": None,
+                  "prize_level": None, "prize_amount": None,
+                  "settled": False, "reason": "未开奖",
+              })
     payload = {
         **_jsonable(ticket),
         "odds_src": odds.get("src"),
@@ -870,8 +882,11 @@ def _ticket_row(issue: str, kind: str, ticket: dict, odds: dict,
         "mixed_nos": odds.get("mixed_nos") or [],
         "settle": settle,
     }
-    if kind == "review":
+    if kind in ("review", "backtest"):
         payload["review_note"] = _coverage_note(ticket, actual)
+    if kind == "backtest":
+        payload["backtest"] = True
+        payload["label"] = "回测复算（非当时公布）"
     return {
         "issue": issue,
         "kind": kind,

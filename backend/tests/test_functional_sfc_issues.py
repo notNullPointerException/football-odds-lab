@@ -89,5 +89,76 @@ class SfcIssuesStoppedTest(unittest.TestCase):
         self.assertIn(issue, [x["issue"] for x in r["data"]])
 
 
+class SfcBacktestFieldTest(unittest.TestCase):
+    """历史列表必须带 backtest 摘要：ready/missing/official，且不返回奖金金额。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.db = SessionLocal()
+        try:
+            cls.r = s.list_issues(page=1, size=50)
+        except Exception as e:
+            cls.db.close()
+            raise unittest.SkipTest(f"本地库不可用，跳过回测字段检查: {e}")
+        cls.by_issue = {x["issue"]: x for x in cls.r.get("data") or []}
+        if not cls.by_issue:
+            cls.db.close()
+            raise unittest.SkipTest("本地历史列表为空")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.db.close()
+
+    def test_every_issue_has_backtest_summary(self):
+        for issue, x in self.by_issue.items():
+            self.assertIn("backtest", x, f"{issue} 缺 backtest 字段")
+            b = x["backtest"] or {}
+            self.assertIn(b.get("status"), ("ready", "missing", "official"),
+                          f"{issue} 回测状态异常: {b.get('status')}")
+            # 历史奖金乘注数会放大成假 ROI；接口只给覆盖场数，不给金额。
+            self.assertNotIn("prize_amount", b, f"{issue} 不应返回奖金金额")
+            if b.get("status") == "ready":
+                self.assertRegex(str(b.get("face") or ""), r"^[013/]+$",
+                                 f"{issue} 回测票面格式异常")
+                self.assertGreater(int(b.get("notes") or 0), 0)
+                self.assertGreater(int(b.get("cost") or 0), 0)
+                self.assertIn(b.get("source"), ("jc", "mkt", "pinnacle"))
+                self.assertIn("回测复算", b.get("label") or "")
+
+    def test_ready_ticket_matches_db(self):
+        row = self.db.execute(text(
+            "SELECT t.issue, t.notes, t.cost, t.face, t.odds_src "
+            "FROM sfc_tickets t "
+            "WHERE t.kind = 'backtest' AND t.status = 'ready' "
+            "  AND t.issue IN (SELECT issue FROM sfc_issues) "
+            "ORDER BY t.issue DESC LIMIT 1"
+        )).first()
+        if not row:
+            self.skipTest("本地没有回测票")
+        issue, notes, cost, face, odds_src = row
+        if issue not in self.by_issue:
+            self.skipTest(f"最近回测期 {issue} 不在第一页")
+        b = self.by_issue[issue]["backtest"]
+        self.assertEqual(b["status"], "ready", f"{issue} 回测票未生效")
+        self.assertEqual(b["notes"], int(notes), f"{issue} 注数不一致")
+        self.assertEqual(b["cost"], int(cost), f"{issue} 金额不一致")
+        self.assertEqual(b["face"], face, f"{issue} 票面不一致")
+        self.assertEqual(b["source"], odds_src, f"{issue} 赔率来源不一致")
+
+    def test_official_publication_hides_backtest(self):
+        row = self.db.execute(text(
+            "SELECT p.issue FROM sfc_publications p "
+            "WHERE p.status = 'ready' ORDER BY p.issue DESC LIMIT 1"
+        )).first()
+        if not row:
+            self.skipTest("本地没有已发布公共结果")
+        issue = row[0]
+        if issue not in self.by_issue:
+            self.skipTest(f"最近发布期 {issue} 不在第一页")
+        b = self.by_issue[issue]["backtest"]
+        self.assertEqual(b["status"], "official",
+                         f"{issue} 已有官方原票，不应再显示回测")
+
+
 if __name__ == "__main__":
     unittest.main()

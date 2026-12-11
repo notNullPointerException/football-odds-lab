@@ -427,6 +427,48 @@ def desktop_test():
               "本期复式" not in hist_latest_txt and "停售前 1 小时" not in hist_latest_txt,
               hist_latest_txt[:200])
 
+        # 历史回测复式：用赛前收盘赔率事后复算，必须标明“非当时公布”，只核对覆盖场数。
+        first_bt = (sfc_data[0].get("backtest") or {}) if sfc_data else {}
+        check("回测摘要不返回奖金金额", "prize_amount" not in first_bt)
+        if first_bt.get("status") == "ready":
+            check("首期历史卡有回测复式并标非当时公布",
+                  pg.js("""(() => {
+                    const b = document.querySelector(
+                      '#history-out details.sfc-issue .sfc-backtest');
+                    return !!b && b.textContent.includes('非当时公布')
+                      && b.querySelectorAll('.sfc-ticket-chip').length === 14;
+                  })()"""), first_bt.get("issue"))
+            check("回测复式标注赔率来源与票面金额",
+                  pg.js("""(() => {
+                    const b = document.querySelector(
+                      '#history-out details.sfc-issue .sfc-backtest');
+                    return !!b && b.textContent.includes(%s)
+                      && b.textContent.includes('注 / ¥');
+                  })()""" % json.dumps(str(first_bt.get("source_label") or ""))),
+                  first_bt.get("source_label"))
+            if first_bt.get("actual_hits") is not None:
+                check("回测复式显示实际覆盖场数",
+                      "实际覆盖 %s/14" % first_bt["actual_hits"]
+                      in (pg.js("document.querySelector("
+                                "'#history-out details.sfc-issue .sfc-backtest')"
+                                "?.textContent || ''") or ""),
+                      first_bt.get("actual_hits"))
+            if first_bt.get("prize_level"):
+                check("回测复式不折算奖金",
+                      pg.js("""(() => {
+                        const b = document.querySelector(
+                          '#history-out details.sfc-issue .sfc-backtest');
+                        return !!b && b.textContent.includes('不折算奖金')
+                          && !b.textContent.includes('奖金 ¥');
+                      })()"""))
+        elif first_bt.get("status") == "missing":
+            check("回测复式缺赔率时如实说明",
+                  pg.js("""(() => {
+                    const b = document.querySelector(
+                      '#history-out details.sfc-issue .sfc-backtest');
+                    return !!b && b.textContent.includes('赔率不全');
+                  })()"""), first_bt.get("error"))
+
         # 未开奖推荐：开奖前从历史页能看到当时公布的原票（直接渲染假数据，不写库）
         und_per = [{"match_no": i, "selection": ["3", "1"] if i <= 6 else ["3"]}
                    for i in range(1, 15)]

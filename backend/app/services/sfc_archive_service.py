@@ -34,6 +34,7 @@ from loguru import logger
 from sqlalchemy import text
 
 from app.db.session import SessionLocal
+from app.services import sfc_backtest_service
 
 # ── 彩果/比分口径 ────────────────────────────────────────────────────────
 # 胜负彩只猜【90 分钟含伤停补时】的胜平负，不看加时和点球。
@@ -705,7 +706,7 @@ def _prizes(meta) -> list:
     return out
 
 
-def _issue_out(meta, rows) -> dict:
+def _issue_out(meta, rows, backtest: dict | None = None) -> dict:
     heads = _tally(rows)
     scored = [r for r in rows if r["_picks"]["_dir"] is not None]
     return {
@@ -723,7 +724,53 @@ def _issue_out(meta, rows) -> dict:
         "heads": heads,
         "head_order": [k for k, _ in _HEAD_LABELS],
         "bullets": _bullets(rows, heads, meta),
+        # 回测复算票：只读已生成结果；没有就如实给“赔率不全/尚未生成”，
+        # 不在历史 GET 里现抓 14 场赔率。官方 publication 优先，回测自动隐藏。
+        "backtest": backtest or sfc_backtest_service.summary_for_issue(
+            str(meta["issue"]), rows, dict(meta)),
         "matches": [_match_out(r) for r in rows],
+    }
+
+
+def _backtest_map(db, issues: list, by_issue: dict, meta_by_issue: dict) -> dict:
+    """批量取回测票 + 官方 publication 状态，避免每期一次查询。
+
+    回测只读 sfc_tickets；官方原票 ready 的期次直接标 official，前端隐藏回测，
+    不让同一期出现两张“票”。
+    """
+    if not issues:
+        return {}
+    ph = ",".join(f":i{i}" for i in range(len(issues)))
+    params = {f"i{i}": v for i, v in enumerate(issues)}
+
+    tickets: dict[str, dict] = {}
+    try:
+        rows = db.execute(text(
+            f"""SELECT issue, status, notes, cost, face, n_double, n_triple,
+                       n_single, expected_hits, actual_hits, prize_level,
+                       odds_src, odds_coverage, error, payload_json, generated_at
+                FROM sfc_tickets
+                WHERE kind='backtest' AND issue IN ({ph})"""), params).mappings().all()
+        tickets = {str(r["issue"]): dict(r) for r in rows}
+    except Exception as e:
+        logger.warning(f"读取胜负14回测票失败: {type(e).__name__}: {e}")
+        db.rollback()
+
+    official: set[str] = set()
+    try:
+        rows = db.execute(text(
+            f"""SELECT issue FROM sfc_publications
+                WHERE status='ready' AND issue IN ({ph})"""), params).fetchall()
+        official = {str(r[0]) for r in rows}
+    except Exception as e:
+        logger.debug(f"读取胜负14 publication 状态跳过: {e}")
+        db.rollback()
+
+    return {
+        i: sfc_backtest_service.summary_for_issue(
+            i, by_issue.get(i) or [], dict(meta_by_issue.get(i) or {}),
+            tickets.get(i), i in official)
+        for i in issues
     }
 
 
@@ -748,12 +795,13 @@ def _load(db, issues: list) -> dict:
         r["_picks"] = _picks(r)
         by_issue.setdefault(r["issue"], []).append(r)
 
+    bt = _backtest_map(db, issues, by_issue, meta_by_issue)
     out = {}
     for i in issues:
         m = meta_by_issue.get(i)
         if m is None:
             continue
-        out[i] = _issue_out(m, by_issue.get(i) or [])
+        out[i] = _issue_out(m, by_issue.get(i) or [], bt.get(i))
     return out
 
 
