@@ -16,6 +16,7 @@ import asyncio
 import datetime
 import json
 import re
+import threading
 import time
 import urllib.request
 
@@ -80,6 +81,14 @@ _cache: dict = {"at": 0.0, "payload": None}
 # 原始响应缓存：胜负14场页要用同一份 subMatchList 把 infohubMatchId 关联到开球时间，
 # 它原先自己再打一次上游（~100ms/次）。两个页面共用这份，15s 内只打一次。
 _raw_cache: dict = {"at": 0.0, "data": None}
+
+# 后台刷新（stale-while-revalidate）：15s 到期后不再让当前请求等上游，
+# 而是立刻返回上一次 payload，同时只起一个后台线程重建。
+# 实测一次重建要打体彩中转 + 500 映射/欧赔，约 2~5s；页面首屏等不起。
+# 只有进程刚重启、内存和 Redis 都没有快照时才同步建一次。
+_stale_after = 60.0
+_bg: dict = {"running": False, "last_error": None}
+_bg_lock = threading.Lock()
 
 
 def _opener():
@@ -235,6 +244,11 @@ def _resolve_fixture_ids(days: list) -> None:
 
 
 def _build_payload(force: bool = False) -> dict:
+    # 500 的 match_num -> fid 映射页与体彩原始响应互不依赖：先起线程并行抓，
+    # 冷启动/手动刷新能省掉一段网络等待（实测约 1.7s）。attach() 需要时会
+    # 等这把锁，拿到的仍是同一次抓取结果，不会重复请求上游。
+    threading.Thread(target=eu_odds_service.warm_map, args=(force,),
+                     daemon=True, name="eu-map-warm").start()
     data = _fetch_raw_cached(force=force)
     val = data.get("value") or {}
     # ⚠️ 空 matchInfoList 是【合法状态】（当天全部停售，深夜必现），不是错误。
@@ -330,6 +344,37 @@ def _build_payload(force: bool = False) -> dict:
         "picks": picks,
         "pick_stats": pick_stats,
     }
+
+
+def _start_refresh() -> None:
+    """后台重建 payload；同一时刻只允许一个，失败不抛给请求方。"""
+    with _bg_lock:
+        if _bg["running"]:
+            return
+        _bg["running"] = True
+
+    def run():
+        try:
+            payload = _build_payload(False)
+            _cache.update(at=time.time(), payload=payload)
+            _bg["last_error"] = None
+            try:
+                live_cache_service.save("jc", payload)
+            except Exception as e:
+                logger.warning(f"赛事缓存写 Redis 失败(不影响本次响应): "
+                               f"{type(e).__name__}: {e}")
+        except Exception as e:
+            _bg["last_error"] = f"{type(e).__name__}: {e}"
+            logger.error(f"赛事后台刷新失败(继续用上一次结果): {type(e).__name__}: {e}")
+        finally:
+            with _bg_lock:
+                _bg["running"] = False
+
+    try:
+        threading.Thread(target=run, daemon=True, name="jc-refresh").start()
+    except Exception:
+        with _bg_lock:
+            _bg["running"] = False
 
 
 def _valid_date(name: str, v: str | None) -> str | None:
@@ -459,8 +504,35 @@ async def jc_matches(request: Request, refresh: bool = False):
     if refresh and not hit(f"jc:refresh:ip:{client_ip(request)}", 10, 60):
         raise HTTPException(status_code=429, detail="刷新过于频繁，请稍后再试")
     now = time.time()
-    if not refresh and _cache["payload"] is not None and now - _cache["at"] < _CACHE_TTL:
-        return {**_cache["payload"], "cached": True}
+    if not refresh:
+        payload = _cache["payload"]
+        if payload is not None:
+            age = now - _cache["at"]
+            if age < _CACHE_TTL:
+                return {**payload, "cached": True}
+            # 过期：立刻返回旧快照，只有一个后台线程去重建，别让首屏等上游。
+            _start_refresh()
+            resp = {**payload, "cached": True, "refreshing": True}
+            if _bg["last_error"] and age > _stale_after:
+                resp.update(stale=True, error="赛事数据暂时不可用")
+            return resp
+        # 进程刚重启、内存为空：先用 Redis 上一次成功的快照顶住，再后台重建。
+        last = await asyncio.to_thread(live_cache_service.load, "jc")
+        if last is not None:
+            _cache.update(at=0.0, payload=last["payload"])
+            _start_refresh()
+            resp = {**last["payload"], "cached": True, "refreshing": True,
+                    "last_good_at": last.get("saved_at")}
+            # 快照本身就很旧才提示「显示上次缓存」；刚重启时通常只有十几秒，
+            # 后台几秒内就补上新数据，没必要先吓用户一跳。
+            try:
+                saved = datetime.datetime.strptime(
+                    str(last.get("saved_at") or ""), "%Y-%m-%d %H:%M:%S")
+                if (datetime.datetime.now() - saved).total_seconds() > 120:
+                    resp["stale"] = True
+            except (TypeError, ValueError):
+                resp["stale"] = True
+            return resp
 
     try:
         payload = await asyncio.to_thread(_build_payload, refresh)
@@ -482,6 +554,6 @@ async def jc_matches(request: Request, refresh: bool = False):
             status_code=502,
             detail="赛事数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
 
-    _cache.update(at=now, payload=payload)
+    _cache.update(at=time.time(), payload=payload)
     await asyncio.to_thread(live_cache_service.save, "jc", payload)
     return {**payload, "cached": False}

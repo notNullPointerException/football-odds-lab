@@ -56,6 +56,8 @@ _RATE_LIMIT_STATUS = {403, 429, 567}
 # 5xx 多为瞬时故障，快速重试一次；限流类绝不原地重试（越重试越封）。
 _RETRY_STATUS = {500, 502, 504}
 _RETRY_DELAY = 0.5
+# 刚预热/刚抓过时 manual refresh 也不再重复打上游（预热与 attach 是同一次构建）。
+_FORCE_MIN_AGE = 1.0
 
 # 强制直连：本机系统代理曾指向死端口，urllib 默认会读环境变量。
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -188,8 +190,12 @@ def _load_map(force: bool = False) -> dict:
     now = time.time()
     with _lock:
         if _map_cache["at"]:
+            age = now - _map_cache["at"]
             ttl = _MAP_TTL if _map_cache["ok"] else _MAP_FAIL_TTL
-            if not force and now - _map_cache["at"] < ttl:
+            if not force and age < ttl:
+                return _map_cache["rows"]
+            # warm_map() 刚抓过，紧接着 attach(force=True) 直接用，别重复请求。
+            if force and age < _FORCE_MIN_AGE:
                 return _map_cache["rows"]
         try:
             raw = _get(_TRADE_URL, "https://www.500.com/", _MAP_TIMEOUT)
@@ -226,6 +232,14 @@ def _load_map(force: bool = False) -> dict:
             return {}
         _map_cache.update(at=now, rows=rows, ok=True)
         return rows
+
+
+def warm_map(force: bool = False) -> None:
+    """预热映射页（可在线程里跑）。失败已由 _load_map 降级，这里只兜底异常。"""
+    try:
+        _load_map(force=force)
+    except Exception as e:
+        logger.debug(f"500欧赔映射预热失败(忽略): {type(e).__name__}: {e}")
 
 
 def _fetch_one(fid: str):
