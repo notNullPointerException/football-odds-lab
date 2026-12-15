@@ -1885,6 +1885,36 @@ function jcLeagueColor(name) {
   return _jcLeagueColorMap.get(name) || JC_LEAGUE_COLORS[name] || "";
 }
 
+/* ---------------- 首屏本地缓存：先出上次结果，再后台刷新 ----------------
+   目标：不管网络多慢，打开页面/切 tab 先把上一次的盘口画出来，接口回来后再覆盖。
+   只缓存公开盘口；SFC 按 token 尾号分桶，避免换账号后看到上一个人的数据。 */
+const BOOT_CACHE_TTL = 6 * 3600 * 1000;   // 6 小时；过期就不拿出来，免得显示隔天的盘
+function bootKey(base) {
+  if (base === "sfc") {
+    const t = localStorage.getItem("token") || "";
+    return base + ":matches:v1:" + (t ? t.slice(-10) : "guest");
+  }
+  return base + ":matches:v1";
+}
+function readBoot(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (!o || !o.at || !o.data || Date.now() - o.at > BOOT_CACHE_TTL) return null;
+    return o.data;
+  } catch { return null; }
+}
+function saveBoot(key, data) {
+  try {
+    if (!data) { localStorage.removeItem(key); return; }
+    localStorage.setItem(key, JSON.stringify({at: Date.now(), data}));
+  } catch { /* 隐私模式/配额满：缓存失败不影响正常刷新 */ }
+}
+function dropBoot(key) {
+  try { localStorage.removeItem(key); } catch { /* ignore */ }
+}
+
 async function loadJc(force) {
   // 上游挂掉时 jc.loaded 一直是 false，来回切 tab 会每次都新起一个请求，
   // 各自占着一个 asyncio 线程池槽最长 20s。用在途锁挡住堆积。
@@ -1893,12 +1923,29 @@ async function loadJc(force) {
   const meta = $("#jc-meta");
   jc.inflight = true;
   $("#jc-refresh").disabled = true;
-  if (!jc.payload) out.innerHTML = `<div class="loading">正在拉取赛事数据 …</div>`;
+  if (!jc.payload) {
+    const cached = force ? null : readBoot(bootKey("jc"));
+    if (cached) {
+      // 先把上次盘口画出来，接口在后台刷新；失败也不清空（下面 catch 保留）。
+      jc.payload = cached;
+      jc.loaded = true;
+      renderJcDays();
+      renderJcPicks();
+      renderJcMatches();
+      meta.innerHTML =
+        `<span class="m-full">赛事列表 · 共 <b class="num">${cached.total_count || 0}</b> 场` +
+        ` · 显示上次缓存，正在刷新…</span>` +
+        `<span class="m-short">显示上次缓存 · 刷新中…</span>`;
+    } else {
+      out.innerHTML = `<div class="loading">正在拉取赛事数据 …</div>`;
+    }
+  }
 
   try {
     const res = await api(`/api/jc/matches${force ? "?refresh=true" : ""}`);
     const d = res.body || {};
     if (!d.days || !d.days.length) {
+      dropBoot(bootKey("jc"));
       out.innerHTML = `<div class="empty">当前没有可分析的赛事</div>`;
       $("#jc-days").innerHTML = "";      // 清掉上一次的销售日按钮，避免残留下可点
       // 截止条只剩「刷新」：清掉上一批的截止时间，不能连按钮一起 innerHTML 清掉
@@ -1911,6 +1958,8 @@ async function loadJc(force) {
     }
     jc.payload = d;
     jc.loaded = true;
+    // 服务端明确报错（stale）时不覆盖本地缓存，保留上一份成功数据。
+    if (!d.stale) saveBoot(bootKey("jc"), d);
 
     const stale = d.stale ? " · ⚠ 赛事接口异常，显示上次缓存" :
                   d.cached ? " · 缓存" : "";
@@ -1927,6 +1976,10 @@ async function loadJc(force) {
     renderJcPicks();
     renderJcMatches();
   } catch (e) {
+    if (jc.payload) {
+      meta.textContent = "刷新失败 · 显示上次缓存";
+      return;
+    }
     if (e.gateway) {
       // api() 已经盖了兜底页；别再往页面里塞整段 Cloudflare HTML
       meta.textContent = "连接中断";
@@ -2696,13 +2749,24 @@ async function loadSfc(force) {
   sfc.inflight = true;
   $("#sfc-refresh").disabled = true;
   if (!sfc.payload && !sfc.selected) {
-    out.innerHTML = `<div class="loading">正在拉取多场预测实时数据 …</div>`;
+    const cached = force ? null : readBoot(bootKey("sfc"));
+    if (cached) {
+      // 先把上次的 14 场画出来，接口在后台刷新；失败也不清空（下面 catch 保留）。
+      sfc.payload = cached;
+      sfc.loaded = true;
+      renderSfcIssueDays();
+      paintSfcMeta(cached, {cached: true});
+      renderSfc();
+    } else {
+      out.innerHTML = `<div class="loading">正在拉取多场预测实时数据 …</div>`;
+    }
   }
 
   try {
     const res = await api(`/api/sfc/matches${force ? "?refresh=true" : ""}`);
     const d = res.body || {};
     if (!d.matches || !d.matches.length) {
+      dropBoot(bootKey("sfc"));
       meta.textContent = "多场预测无数据";
       // 没场次 = 旧那期的停售倒计时已经不作数了，必须连数据一起清掉。
       // 🔴 只 hidden 是不够的：30s 的 startDlTick 会拿 sfc.payload 重画，
@@ -2723,6 +2787,8 @@ async function loadSfc(force) {
     }
     sfc.payload = d;
     sfc.loaded = true;
+    // 服务端明确报错（stale）时不覆盖本地缓存，保留上一份成功数据。
+    if (!d.stale) saveBoot(bootKey("sfc"), d);
     // 往期期号刚好变成当前期（极少见）：自动回到实时视图，别停在旧存档。
     if (sfc.selected === d.issue) {
       sfc.selected = null;
@@ -2741,6 +2807,10 @@ async function loadSfc(force) {
     }
     renderSfc();
   } catch (e) {
+    if (sfc.payload && !sfc.selected) {
+      meta.textContent = "刷新失败 · 显示上次缓存";
+      return;
+    }
     meta.textContent = "多场预测接口异常";
     if (sfc.selected) {                // 往期视图不因实时接口失败而清空
       paintSfcDeadline();
@@ -4653,6 +4723,9 @@ $("#h-q").onkeydown = ev => {
 /* ---------------- 启动：默认落在赛事页（每天的入口） ---------------- */
 // showNet removed
 loadJc(false);
+// 预取胜负14场：用户切 tab 时直接用已经拿到的数据，不再等首包。
+// 失败无副作用，loadSfc 自己会回退到本地缓存/错误提示。
+setTimeout(() => { if (!sfc.loaded) loadSfc(false); }, 250);
 // 默认落地页本身也是一次「浏览」：只看竞彩、从不切菜单的用户不能是空白。
 trackClick("浏览：" + tabLabel("jc"), "nav");
 

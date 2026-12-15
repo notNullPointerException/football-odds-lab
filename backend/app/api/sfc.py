@@ -11,8 +11,10 @@
 不是 bug，也不能靠队名猜（多场预测写「布里斯」而竞彩写「布城」，猜不准）。
 """
 import asyncio
+import datetime
 import json
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -43,6 +45,13 @@ _SFC_ISSUE_URL = _SFC_URL + "&lotteryDrawNum={issue}"
 # 15s 内存缓存，防手抖连点打爆赛事接口（与竞彩页同口径）
 _CACHE_TTL = 15.0
 _cache: dict = {"at": 0.0, "payload": None}
+
+# 后台刷新（SWR）：15s 到期后不再让当前请求等上游，而是立刻返回上一次 payload，
+# 同时只起一个后台线程重建。实测一次重建要打赛事上游 2~6s，切 tab 等不起。
+# 只有进程刚重启、内存和 Redis 都没有快照时才同步建一次。
+_stale_after = 60.0
+_bg: dict = {"running": False, "last_error": None}
+_bg_lock = threading.Lock()
 
 # 非当前期的在售期号（2026-12-08 起官网会同时卖两期）：只在用户切过去时按需拉，
 # 不进上面的主缓存，也不写存档 —— 主缓存/公共结果仍只认官网当前期，避免两期串台。
@@ -565,6 +574,39 @@ def _archive_best_effort(payload: dict, force: bool = False) -> dict | None:
         return None
 
 
+def _start_refresh() -> None:
+    """后台重建 SFC payload；同一时刻只允许一个，失败继续用上一次结果。"""
+    with _bg_lock:
+        if _bg["running"]:
+            return
+        _bg["running"] = True
+
+    def run():
+        try:
+            payload = _build_payload(live_issues=True)
+            _cache.update(at=time.time(), payload=payload)
+            _bg["last_error"] = None
+            _archive_best_effort(payload)
+            try:
+                live_cache_service.save("sfc", payload)
+            except Exception as e:
+                logger.warning(
+                    f"多场预测快照写入 Redis 失败(忽略): {type(e).__name__}: {e}")
+        except Exception as e:
+            _bg["last_error"] = f"{type(e).__name__}: {e}"
+            logger.error(
+                f"多场预测后台刷新失败(继续用上一次结果): {type(e).__name__}: {e}")
+        finally:
+            with _bg_lock:
+                _bg["running"] = False
+
+    try:
+        threading.Thread(target=run, daemon=True, name="sfc-refresh").start()
+    except Exception:
+        with _bg_lock:
+            _bg["running"] = False
+
+
 def _payload_from_archive() -> dict | None:
     """用最近一期存档拼出与 _build_payload 同形的实时页兜底。
 
@@ -673,9 +715,39 @@ async def sfc_matches(request: Request, refresh: bool = False,
     if refresh and not hit(f"sfc:refresh:ip:{client_ip(request)}", 10, 60):
         raise HTTPException(status_code=429, detail="刷新过于频繁，请稍后再试")
     now = time.time()
-    if not refresh and _cache["payload"] is not None and now - _cache["at"] < _CACHE_TTL:
-        payload, flags = _cache["payload"], {"cached": True}
-    else:
+    payload, flags = None, None
+    if not refresh:
+        cached = _cache["payload"]
+        if cached is not None:
+            age = now - _cache["at"]
+            if age < _CACHE_TTL:
+                payload, flags = cached, {"cached": True}
+            else:
+                # 过期：立刻返回旧快照，只让一个后台线程重建，首屏不等上游。
+                _start_refresh()
+                payload = cached
+                flags = {"cached": True, "refreshing": True}
+                if _bg["last_error"] and age > _stale_after:
+                    flags.update(stale=True, error="多场预测数据暂时不可用")
+        else:
+            # 进程刚重启、内存为空：先读 Redis 上次成功快照顶住，再后台重建。
+            last = await asyncio.to_thread(live_cache_service.load, "sfc")
+            if last is not None:
+                _cache.update(at=0.0, payload=last["payload"])
+                _start_refresh()
+                payload = last["payload"]
+                flags = {"cached": True, "refreshing": True,
+                         "last_good_at": last.get("saved_at")}
+                try:
+                    saved = datetime.datetime.strptime(
+                        str(last.get("saved_at") or ""), "%Y-%m-%d %H:%M:%S")
+                    if (datetime.datetime.now() - saved).total_seconds() > 120:
+                        flags["stale"] = True
+                except (TypeError, ValueError):
+                    flags["stale"] = True
+
+    if payload is None:
+        # refresh=true，或冷启动且 Redis 也没有快照：同步建一次。
         try:
             payload = await asyncio.to_thread(_build_payload, live_issues=True)
         except Exception as e:
@@ -703,7 +775,7 @@ async def sfc_matches(request: Request, refresh: bool = False,
                     flags = {"cached": True, "stale": True, "source": "archive",
                              "error": "赛事数据暂时不可用，显示最近一期存档"}
         else:
-            _cache.update(at=now, payload=payload)
+            _cache.update(at=time.time(), payload=payload)
             await asyncio.to_thread(live_cache_service.save, "sfc", payload)
             flags = {"cached": False}
 
