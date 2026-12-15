@@ -2920,9 +2920,11 @@ function toggleSfcFull(tr, m) {
 /* 非管理员看到的「逐场分析」锁。游客→注册，非会员→无权限，会员→看下方公共结果。
    锁本身带 data-lock，点击统一走 #sfc-out 的委托处理。 */
 function sfcLockedCell(kind) {
-  const t = kind === "guest" ? "注册后查看"
-          : kind === "nonmember" ? "会员专属"
-          : "管理员统一公布";
+  // 手机端不显示列标题，锁文字必须自带「分析」——否则紧挨着赔率，
+  // 会被误读成「赔率也要注册才能看」（2026-12-15 用户反馈）。
+  const t = kind === "guest" ? "分析 · 注册后查看"
+          : kind === "nonmember" ? "分析 · 会员专属"
+          : "分析 · 管理员公布";
   const why = kind === "guest"
     ? "本期胜负14场分析仅会员可见，点这里免费注册"
     : kind === "nonmember"

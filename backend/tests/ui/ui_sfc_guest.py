@@ -162,7 +162,9 @@ def run(mobile=False, port=9351, width=1440, height=1000):
     check(f"{tag} 游客能看胜平负赔率", d.get("hadOdds") == ["1.9", "3.1", "3.45"], d.get("hadOdds"))
     check(f"{tag} 游客能看欧赔对照、不被锁", not d.get("bookLocked")
           and d.get("bookOdds") == ["1.85", "3.2", "3.6"], d.get("bookOdds"))
-    check(f"{tag} 只锁模型分析列", d.get("pdLocked") and d.get("locks") == 1
+    check(f"{tag} 只锁模型分析列（锁文字写明“分析”）",
+          d.get("pdLocked") and d.get("locks") == 1
+          and "分析" in (d.get("pdText") or "")
           and "注册后查看" in (d.get("pdText") or ""), d.get("pdText"))
     check(f"{tag} 两个赔率列都没有 @", d.get("hadAt") == 0 and d.get("bookAt") == 0, d)
     check(f"{tag} 赔率 16px/600", d.get("hadFont") == "16px/600"
