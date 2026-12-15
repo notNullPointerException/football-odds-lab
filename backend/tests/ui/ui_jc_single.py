@@ -52,8 +52,8 @@ def single_info(pg):
         const pools=(m.single_pools||[]).map(x=>String(x).toLowerCase());
         expected += pools.length;
         const tdMap={
-          had:r.querySelector('td[data-label="胜平负概率"]'),
-          hhad:r.querySelector('td[data-label="让球胜平负概率"]')
+          had:r.querySelector('td[data-label="胜平负"]'),
+          hhad:r.querySelector('td[data-label="让球胜平负"]')
         };
         for (const k of ['had','hhad']) {
           const td=tdMap[k], should=pools.includes(k);
@@ -114,8 +114,8 @@ def hhad_only_check(pg):
       m.hhad.single=true;
       renderJcMatches();
       const r=[...document.querySelectorAll('#jc-out tbody tr')][i];
-      const had=r.querySelector('td[data-label="胜平负概率"]');
-      const hhad=r.querySelector('td[data-label="让球胜平负概率"]');
+      const had=r.querySelector('td[data-label="胜平负"]');
+      const hhad=r.querySelector('td[data-label="让球胜平负"]');
       const b=hhad.querySelector('.single-badge');
       const expAll=(d.matches||[]).reduce((n,x)=>n+(x.single_pools||[]).length,0);
       const expHhad=(d.matches||[]).reduce((n,x)=>
@@ -130,7 +130,7 @@ def hhad_only_check(pg):
         shadow:getComputedStyle(hhad).boxShadow,
         boxes:document.querySelectorAll('#jc-out td.jc-single-cell').length,
         hhadBoxes:document.querySelectorAll(
-          '#jc-out td.jc-single-cell[data-label="让球胜平负概率"]').length,
+          '#jc-out td.jc-single-cell[data-label="让球胜平负"]').length,
         expAll, expHhad
       };
     })()""")
