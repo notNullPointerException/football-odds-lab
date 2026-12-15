@@ -694,14 +694,17 @@ def _sfc_detail_lock(request: Request, user) -> str | None:
 
 
 def _strip_sfc_detail(payload: dict) -> dict:
-    """只剥逐场分析，不动比赛/赔率/赛果；缓存里的全量 payload 绝不被改。"""
+    """只剥逐场模型/LLM 分析，不动比赛/赔率/赛果；缓存里的全量 payload 绝不被改。
+
+    2026-12-15 用户要求：游客也要能看赔率。`book` 是市场欧赔（Pinnacle），
+    和 `had` 一样属于行情数据，不是模型结论，不能跟着 pred/llm 一起剥掉。
+    """
     out = dict(payload)
     ms = []
     for m in payload.get("matches") or []:
         d = dict(m)
         d["pred"] = None
         d["llm"] = None
-        d["book"] = None
         ms.append(d)
     out["matches"] = ms
     return out

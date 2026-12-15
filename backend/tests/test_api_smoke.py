@@ -556,14 +556,21 @@ class ApiSmokeTest(unittest.TestCase):
         d = r.json()
         self.assertTrue(d.get("detail_locked"))
         self.assertEqual(d.get("detail_lock"), "guest")
-        for m in d.get("matches") or []:
+        # 本机直连仍拿完整字段，供 tools/scheduler 复用
+        full = self.c.get("/api/sfc/matches")
+        self.assertEqual(full.status_code, 200)
+        full_d = full.json()
+        self.assertFalse(full_d.get("detail_locked"))
+        full_ms = full_d.get("matches") or []
+        for i, m in enumerate(d.get("matches") or []):
+            # 只锁模型/LLM 分析；赔率（had/book）对游客公开
             self.assertIsNone(m.get("pred"))
             self.assertIsNone(m.get("llm"))
-            self.assertIsNone(m.get("book"))
-        # 本机直连仍拿完整字段，供 tools/scheduler 复用
-        r = self.c.get("/api/sfc/matches")
-        self.assertEqual(r.status_code, 200)
-        self.assertFalse(r.json().get("detail_locked"))
+            f = full_ms[i]
+            self.assertEqual(m.get("had"), f.get("had"))
+            self.assertEqual(m.get("book"), f.get("book"))
+        # 至少验证一次赔率没有被剥空（本期有 3 场已开胜平负）
+        self.assertTrue(any((m.get("had") or m.get("book")) for m in full_ms))
 
     def test_sfc_review_stats(self):
         r = self.c.get("/api/sfc/review/stats", params={"limit": 5})

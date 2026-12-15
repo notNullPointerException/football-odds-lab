@@ -86,6 +86,28 @@ class SfcLiveIssuesUnitTest(unittest.TestCase):
         self.assertTrue(rows[1]["meta_error"])
         self.assertFalse(rows[1]["current"])
 
+    def test_strip_detail_keeps_odds_for_guests(self):
+        """游客只丢模型/LLM 分析，had/book 赔率必须原样保留（2026-12-15 用户要求）。"""
+        payload = {
+            "issue": "26185",
+            "matches": [{
+                "no": 12,
+                "had": {"h": 1.9, "d": 3.1, "a": 3.45},
+                "book": {"h": 1.85, "d": 3.2, "a": 3.6},
+                "pred": {"prob": [0.5, 0.3, 0.2]},
+                "llm": {"win": "主胜"},
+            }],
+        }
+        out = sfc._strip_sfc_detail(payload)
+        m = out["matches"][0]
+        self.assertIsNone(m["pred"])
+        self.assertIsNone(m["llm"])
+        self.assertEqual(m["had"], payload["matches"][0]["had"])
+        self.assertEqual(m["book"], payload["matches"][0]["book"])
+        # 不能改到缓存里的原对象
+        self.assertIsNotNone(payload["matches"][0]["pred"])
+        self.assertIsNotNone(payload["matches"][0]["book"])
+
     def test_build_payload_with_issue_uses_lottery_draw_num(self):
         calls = []
 

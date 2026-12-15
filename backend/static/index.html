@@ -232,6 +232,10 @@
   #tab-jc .rtable .odds-jc{display:grid;grid-template-columns:repeat(3,minmax(64px,1fr));
                            gap:0 14px}
   #tab-jc .rtable .odds-jc .odd{min-width:0}
+  /* 胜负14场只显示赔率（2026-12-15 与竞彩主表同口径），两列都是三列网格 */
+  #tab-sfc .rtable .odds-jc{display:grid;grid-template-columns:repeat(3,minmax(64px,1fr));
+                            gap:0 14px}
+  #tab-sfc .rtable .odds-jc .odd{min-width:0}
   #tab-jc .rtable .jc-eu .bk{margin-bottom:2px}
   #tab-jc .rtable .jc-eu .eu-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
                                  gap:0 9px;font-size:16px}
@@ -652,10 +656,10 @@
     #tab-sfc .rtable tbody tr[data-fid] .odds{flex-wrap:wrap;gap:6px 10px}
     #tab-sfc .rtable tbody tr[data-fid] .odd{display:flex;align-items:baseline;gap:3px;
                                             flex:1 1 92px;min-width:92px;white-space:nowrap}
-    #tab-sfc .rtable tbody tr[data-fid] .odd .o-p{font-size:14px}
-    #tab-sfc .rtable tbody tr[data-fid] .odd .o-raw{font-size:10px}
+    #tab-sfc .rtable tbody tr[data-fid] .odds-jc{grid-template-columns:repeat(3,minmax(0,1fr));
+                                                 gap:0 10px}
+    #tab-sfc .rtable tbody tr[data-fid] .odds-jc .odd{flex:none;min-width:0}
     #tab-sfc .rtable tbody tr[data-fid] .eu-row{font-size:10px;gap:5px}
-    #tab-sfc .rtable tbody tr[data-fid] .odds.book .odd .o-p{font-size:12px}
     #tab-sfc .rtable tbody tr[data-fid] .bk{margin-bottom:2px}
     #tab-sfc .rtable tbody tr[data-fid] .edge{margin-top:2px}
     #tab-sfc .rtable tbody tr[data-fid] td.pd-cell{margin-top:8px}
@@ -2089,7 +2093,7 @@ function bookCell(b) {
            > · ${esc(String(b.snapshot).slice(5))}</span>`
     : "");
   return `<div class="bk">${src}</div>` +
-    oddsCells(pool, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]], true);
+    jcOddsCells(pool, [["主胜","h"],["平","d"],["客胜","a"]]);
 }
 
 /* 竞彩页的「欧赔」格。
@@ -2392,7 +2396,7 @@ $("#jc-refresh").onclick = () => loadJc(true);
 /* ---------------- 多场预测（传统足彩 14 场） ----------------
    和竞彩是【两个彩种】：玩法只有胜平负、没有让球线，一期固定 14 场。
    口径同样是「赛事挂几场显示几场」，不筛选不推断。
-   数据结构已对齐，oddsCells() 直接复用。       */
+   数据结构已对齐，jcOddsCells() 直接复用。     */
 /* st: fixture_id -> "loading" | Error | {pred, llm}
    跑预测时「哪几场正在跑、跑出来什么」的现场，和 payload 分开存 ——
    重画表格不能把正在跑的场次打回「未跑」。 */
@@ -2990,7 +2994,9 @@ function renderSfcBody(payload, opts) {
       : (m.fixture_id
           ? predCell(m.pred, st) + fullLink
           : `<span class="off" title="这场还没对上赛事，跑不了预测">–</span>`);
-    const bookHtml = locked ? sfcLockedCell(locked) : bookCell(m.book);
+    // 赔率对游客公开（2026-12-15）：book 是市场行情，不是模型分析。
+    // 锁只保留在「模型分析」列和跳预测页入口上。
+    const bookHtml = bookCell(m.book);
 
     return `<tr data-fid="${esc(m.fixture_id || "")}">
       <td class="mnum" data-label="场次 / id">${numCell}</td>
@@ -3000,9 +3006,9 @@ function renderSfcBody(payload, opts) {
           <span style="color:var(--dim2)">vs</span> ${esc(m.away)}</div>
         <div class="hint">${when}</div>
       </td>
-      <td data-label="模型胜平负">${oddsCells(m.had, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]])}
+      <td data-label="胜平负">${jcOddsCells(m.had, [["主胜","h"],["平","d"],["客胜","a"]])}
           ${edgeLine(m.had, m.book)}</td>
-      <td data-label="欧赔对照"${!locked && !m.book ? ' class="bk-cell"' : ""}>${bookHtml}</td>
+      <td data-label="欧赔对照"${!m.book ? ' class="bk-cell"' : ""}>${bookHtml}</td>
       <td class="pd-cell${!locked && !m.fixture_id ? " pd-none" : ""}" data-label="模型分析"${canFull ? ` data-full-cell="1"` : ""}>${pdCell}</td>
     </tr>`;
   }).join("");
@@ -3019,7 +3025,7 @@ function renderSfcBody(payload, opts) {
       <table class="rtable">
         <thead><tr>
           <th>场次 / id</th><th>联赛</th><th>对阵 / 开球</th>
-          <th>模型胜平负</th><th>欧赔对照</th>
+          <th>胜平负</th><th>欧赔对照</th>
           <th>模型分析</th>
         </tr></thead>
         <tbody>${rows}</tbody>
