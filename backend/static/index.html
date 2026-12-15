@@ -2044,7 +2044,7 @@ function jcOddsCells(pool, labels) {
   return `<div class="odds odds-jc">` + labels.map(([label, rawKey]) =>
     `<div class="odd">
        <div class="o-k">${label}</div>
-       <div class="o-odds num">@${esc(pool[rawKey] ?? "–")}</div>
+       <div class="o-odds num">${esc(pool[rawKey] ?? "–")}</div>
      </div>`).join("") + `</div>`;
 }
 

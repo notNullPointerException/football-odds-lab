@@ -227,6 +227,13 @@ def desktop():
                   return td.textContent.indexOf('@') < 0;
                 });
               })()"""))
+        check("竞彩胜平负/让球赔率不再带@前缀",
+              pg.js("""(() => {
+                const els=[...document.querySelectorAll(
+                  '#jc-out td[data-label="胜平负"] .o-odds,' +
+                  '#jc-out td[data-label="让球胜平负"] .o-odds')];
+                return els.length > 0 && els.every(x => x.textContent.indexOf('@') < 0);
+              })()"""))
         # 精选是按历史同赔区间算出来的，某些时段可能一场都不满足。
         # 没有精选时用当前销售日一场真实比赛造一张卡，专门验证卡片渲染接线；
         # 有精选就按真实数据测，不写库、不改接口。
