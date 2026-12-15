@@ -225,17 +225,16 @@
   .eu-row b{color:var(--fg);font-weight:600}
   .eu-row .eu-sep{color:var(--dim2)}
   /* 竞彩胜平负/让球只显示赔率（2026-12-15 用户要求去掉百分比），赔率字号放大。
-     欧赔并入胜平负列：两行共用同一套三列网格，欧赔主胜/平/客胜分别对齐
-     竞彩主胜/平/客胜（2026-12-15 用户要求，别再放成独立一列或塞在下面）。 */
+     欧赔独立一格，但内部按三列排：手机端与竞彩胜平负共用同一套三列网格，
+     主胜/平/客胜分别对齐；顺序必须是 胜平负 → 让球 → 欧赔（2026-12-15 用户纠正）。 */
   .odds-jc .odd{min-width:64px}
   .odds-jc .odd .o-odds{font-size:16px;font-weight:600;line-height:1.35;color:var(--fg)}
-  #tab-jc .rtable .jc-had{display:flex;flex-direction:column;gap:4px}
   #tab-jc .rtable .odds-jc{display:grid;grid-template-columns:repeat(3,minmax(64px,1fr));
                            gap:0 14px}
   #tab-jc .rtable .odds-jc .odd{min-width:0}
   #tab-jc .rtable .jc-eu .bk{margin-bottom:2px}
-  #tab-jc .rtable .jc-eu .eu-row{display:grid;grid-template-columns:repeat(3,minmax(64px,1fr));
-                                 gap:0 14px;font-size:16px}
+  #tab-jc .rtable .jc-eu .eu-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+                                 gap:0 9px;font-size:16px}
   /* 概率差（仅内部参考）
      字号压到最小：它是参照，不是结论（两边拉取时刻不同，1~2pp 是噪声）。 */
   .edge{font-size:11px;color:var(--dim2);margin-top:4px;letter-spacing:.3px}
@@ -2109,10 +2108,13 @@ function euOddsCell(eu) {
   return `<div class="jc-eu">
     <div class="bk"><span class="eu-tag"
       title="${esc(`欧洲盘（${eu.bookmaker || "平均欧赔"}），与竞彩盘不同来源`)}${when}">欧</span>${src}</div>
-    <div class="eu-row num">
-      <b title="${esc(tip("主胜", eu.p_h))}">${fnum(eu.h)}</b>
-      <b title="${esc(tip("平", eu.p_d))}">${fnum(eu.d)}</b>
-      <b title="${esc(tip("客胜", eu.p_a))}">${fnum(eu.a)}</b>
+    <div class="eu-row odds-jc">
+      <div class="odd"><div class="o-k">主胜</div>
+        <div class="o-odds num" title="${esc(tip("主胜", eu.p_h))}">${fnum(eu.h)}</div></div>
+      <div class="odd"><div class="o-k">平</div>
+        <div class="o-odds num" title="${esc(tip("平", eu.p_d))}">${fnum(eu.d)}</div></div>
+      <div class="odd"><div class="o-k">客胜</div>
+        <div class="o-odds num" title="${esc(tip("客胜", eu.p_a))}">${fnum(eu.a)}</div></div>
     </div></div>`;
 }
 
@@ -2220,8 +2222,9 @@ function renderJcMatches() {
           <span style="color:var(--dim2)">vs</span> ${esc(m.away)}</div>
         <div class="hint">${fmtDate(m.kickoff)}${upd ? ` · 更新 ${esc(upd.slice(11) || upd)}` : ""}</div>
       </td>
-      <td data-label="胜平负"${hadSingle ? ` class="jc-single-cell"` : ""}>${hadSingle ? singleMark("胜平负") : ""}<div class="jc-had">${jcOddsCells(m.had, [["主胜","h"],["平","d"],["客胜","a"]])}${euOddsCell(m.eu)}</div></td>
+      <td data-label="胜平负"${hadSingle ? ` class="jc-single-cell"` : ""}>${hadSingle ? singleMark("胜平负") : ""}${jcOddsCells(m.had, [["主胜","h"],["平","d"],["客胜","a"]])}</td>
       <td data-label="让球胜平负"${hhadSingle ? ` class="jc-single-cell"` : ""}>${hhadSingle ? singleMark("让球") : ""}${line}${jcOddsCells(m.hhad, [["让胜","h"],["让平","d"],["让负","a"]])}</td>
+      <td data-label="欧赔">${euOddsCell(m.eu)}</td>
       <td class="cell-act">${m.fixture_id ? `<button class="act small jc-predict" data-fid="${esc(m.fixture_id)}">开始分析</button>` : "-"}</td>
     </tr>`;
   }).join("");
@@ -2235,7 +2238,8 @@ function renderJcMatches() {
       <table class="rtable">
         <thead><tr>
           <th>编号 / id</th><th>联赛</th><th>对阵 / 开球</th>
-          <th>胜平负</th><th>让球胜平负</th><th>分析</th>
+          <th>胜平负</th><th>让球胜平负</th>
+          <th><span class="eu-tag" title="欧洲盘（平均欧赔），与竞彩盘不同来源">欧</span>赔</th><th>分析</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>

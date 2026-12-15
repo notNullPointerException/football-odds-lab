@@ -138,46 +138,55 @@ def desktop():
               (theme["firstLogo"].startswith("/league-logos/")
                and theme["firstLogo"].endswith(".png")
                and theme["firstLogoLoaded"]), theme)
-        # 欧赔并入胜平负列（2026-12-15 用户要求）：不再有独立欧赔列，
-        # 主胜/平/客胜三注分别对齐竞彩三列；没抓到的场次写「欧 –」不冒充。
+        # 欧赔独立一格，但顺序必须在让球后面（让胜在上面），并标主胜/平/客胜；
+        # 字体与竞彩主胜/平/客胜一致，没抓到的场次写「欧 –」不冒充。
         eu = pg.js("""(() => {
           const ms=currentJcDay()?.matches||[];
           const rows=[...document.querySelectorAll('#jc-out tbody tr')];
           const ths=[...document.querySelectorAll('#jc-out thead th')].map(x=>x.textContent.trim());
-          let bad=0, noBox=0, shown=0, worst=0, n=0;
+          let bad=0, noCell=0, shown=0, orderBad=0, labelBad=0, fontBad=0;
           rows.forEach((r,i) => {
             const m=ms[i]||{};
-            const box=r.querySelector('td[data-label="胜平负"] .jc-eu');
-            if (!box) { noBox++; return; }
-            const tag=box.querySelector('.eu-tag');
+            const td=r.querySelector('td[data-label="欧赔"]');
+            if (!td) { noCell++; return; }
+            const hhadTd=r.querySelector('td[data-label="让球胜平负"]');
+            const cells=[...r.cells];
+            if (!hhadTd || cells.indexOf(hhadTd) > cells.indexOf(td)) orderBad++;
+            const tag=td.querySelector('.eu-tag');
             if (m.eu && m.eu.h != null) {
               shown++;
-              const vals=[...box.querySelectorAll('.eu-row b')].map(x=>x.textContent.trim());
+              const vals=[...td.querySelectorAll('.jc-eu .odd .o-odds')]
+                .map(x=>x.textContent.trim());
               const want=[m.eu.h,m.eu.d,m.eu.a].map(v=>Number(v).toFixed(2));
+              const labels=[...td.querySelectorAll('.jc-eu .odd .o-k')]
+                .map(x=>x.textContent.trim());
               if (!tag || vals.join('|') !== want.join('|')) bad++;
+              if (labels.join('|') !== '主胜|平|客胜') labelBad++;
+              const hadOdd=r.querySelector('td[data-label="胜平负"] .odd .o-odds');
+              const euOdd=td.querySelector('.jc-eu .odd .o-odds');
+              const hadLab=r.querySelector('td[data-label="胜平负"] .odd .o-k');
+              const euLab=td.querySelector('.jc-eu .odd .o-k');
+              if (hadOdd && euOdd && hadLab && euLab) {
+                const cs=x=>getComputedStyle(x);
+                if (cs(hadOdd).fontSize !== cs(euOdd).fontSize
+                    || cs(hadOdd).fontWeight !== cs(euOdd).fontWeight
+                    || cs(hadLab).fontSize !== cs(euLab).fontSize) fontBad++;
+              }
             } else {
-              if (!/欧\\s*–/.test(box.textContent) || tag) bad++;
-            }
-            const odds=[...r.querySelectorAll('td[data-label="胜平负"] .odds-jc .odd')];
-            const eus=[...box.querySelectorAll('.eu-row b')];
-            if (odds.length === 3 && eus.length === 3) {
-              odds.forEach((o,j) => {
-                worst = Math.max(worst,
-                  Math.abs(o.getBoundingClientRect().left - eus[j].getBoundingClientRect().left));
-                n++;
-              });
+              if (!/欧\\s*–/.test(td.textContent) || tag) bad++;
             }
           });
           return {n:ms.length, rows:rows.length, withEu:ms.filter(m=>m.eu).length,
-                  shown, bad, noBox, ths, worst:+worst.toFixed(2), alignN:n};
+                  shown, bad, noCell, orderBad, labelBad, fontBad, ths};
         })()""")
-        check("欧赔并入胜平负列、不再占用独立列",
-              eu["ths"].count("欧赔") == 0 and eu["noBox"] == 0, eu)
+        check("竞彩页有独立欧赔列且带「欧」标记",
+              eu["ths"].count("欧赔") == 1 and eu["noCell"] == 0, eu)
         check("欧赔逐场与接口一致、没数据写「欧 –」",
               eu["bad"] == 0 and eu["shown"] == eu["withEu"]
               and eu["rows"] == eu["n"], eu)
-        check("欧赔三项分别对齐竞彩主胜/平/客胜",
-              eu["alignN"] >= 3 and eu["worst"] <= 1, eu)
+        check("让球格排在欧赔前面（让胜在欧赔上面）", eu["orderBad"] == 0, eu)
+        check("欧赔也标主胜/平/客胜，字体与竞彩对齐",
+              eu["labelBad"] == 0 and eu["fontBad"] == 0, eu)
         # 让球线必须压在让胜上方，不能落在赔率行下面。
         hl = pg.js("""(() => {
           const r=document.querySelector('#jc-out tbody tr');
@@ -199,8 +208,8 @@ def desktop():
             const e=(ms[i]||{}).eu;
             if (!e || e.source !== '500') return;
             live++;
-            const box=r.querySelector('td[data-label="胜平负"] .jc-eu');
-            if (!box || !box.textContent.includes('平均欧赔')) bad++;
+            const td=r.querySelector('td[data-label="欧赔"]');
+            if (!td || !td.textContent.includes('平均欧赔')) bad++;
           });
           return {live, bad, withEu: ms.filter(m=>m.eu).length};
         })()""")
@@ -212,10 +221,10 @@ def desktop():
                 const rows=[...document.querySelectorAll('#jc-out tbody tr')];
                 return rows.every((r,i) => {
                   const m=ms[i]||{};
-                  const box=r.querySelector('td[data-label="胜平负"] .jc-eu');
-                  if (!box) return false;
-                  if (m.eu) return box.querySelectorAll('.eu-row b').length === 3;
-                  return box.textContent.indexOf('@') < 0;
+                  const td=r.querySelector('td[data-label="欧赔"]');
+                  if (!td) return false;
+                  if (m.eu) return td.querySelectorAll('.jc-eu .odd .o-odds').length === 3;
+                  return td.textContent.indexOf('@') < 0;
                 });
               })()"""))
         # 精选是按历史同赔区间算出来的，某些时段可能一场都不满足。
@@ -367,11 +376,19 @@ def mobile():
         me = pg.js("""(() => {
           const ms=currentJcDay()?.matches||[];
           const rows=[...document.querySelectorAll('#jc-out tbody tr')];
-          let worst=0, n=0;
+          let worst=0, n=0, orderBad=0, labelBad=0;
           rows.forEach(r => {
-            const td=r.querySelector('td[data-label="胜平负"]');
-            const odds=[...td?.querySelectorAll('.odds-jc .odd') || []];
-            const eus=[...td?.querySelectorAll('.jc-eu .eu-row b') || []];
+            const had=r.querySelector('td[data-label="胜平负"]');
+            const hhad=r.querySelector('td[data-label="让球胜平负"]');
+            const td=r.querySelector('td[data-label="欧赔"]');
+            if (!td) return;
+            const cells=[...r.cells];
+            if (!hhad || cells.indexOf(hhad) > cells.indexOf(td)) orderBad++;
+            const labels=[...td.querySelectorAll('.jc-eu .odd .o-k')]
+              .map(x=>x.textContent.trim());
+            if (labels.join('|') !== '主胜|平|客胜') labelBad++;
+            const odds=[...had?.querySelectorAll('.odds-jc .odd') || []];
+            const eus=[...td.querySelectorAll('.jc-eu .odd')];
             if (odds.length === 3 && eus.length === 3) {
               odds.forEach((o,j) => {
                 worst = Math.max(worst,
@@ -381,13 +398,15 @@ def mobile():
             }
           });
           return {n:ms.length, rows:rows.length,
-                  cells:rows.filter(r=>r.querySelector('td[data-label="胜平负"] .jc-eu')).length,
-                  tags:rows.filter(r=>r.querySelector('td[data-label="胜平负"] .jc-eu .eu-tag')).length,
-                  withEu:ms.filter(m=>m.eu).length,
+                  cells:rows.filter(r=>r.querySelector('td[data-label="欧赔"]')).length,
+                  tags:rows.filter(r=>r.querySelector('td[data-label="欧赔"] .eu-tag')).length,
+                  withEu:ms.filter(m=>m.eu).length, orderBad, labelBad,
                   worst:+worst.toFixed(2), alignN:n};
         })()""")
-        check("手机端欧赔并入胜平负列、有数据都带「欧」标记",
+        check("手机端欧赔独立一格、有数据都带「欧」标记",
               me["cells"] == me["n"] and me["tags"] == me["withEu"], me)
+        check("手机端让球在欧赔上面、欧赔标主胜/平/客胜",
+              me["orderBad"] == 0 and me["labelBad"] == 0, me)
         check("手机端欧赔三项分别对齐竞彩主胜/平/客胜",
               me["alignN"] >= 3 and me["worst"] <= 1, me)
         mh = pg.js("""(() => {
