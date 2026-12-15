@@ -1639,20 +1639,12 @@ function renderPlays(p, l, ev) {
     : p.origin === "real"
     ? `<span class="tag ok">真实预测</span>`
     : "";
-  const comboNote = diff.combo ? "" :
-    `<div class="hint" style="margin-top:6px">` +
-    (diff.label === "高"
-      ? "热门优势明显，其余玩法不做复式"
-      : `本场难度${esc(diff.label || "低")}，其余玩法不做复式`) +
-    `；波胆固定 2 选。</div>`;
-
   return `<div class="five-wrap">
     <div class="five-diff">
       <span style="color:var(--fg);font-weight:600">五项玩法概率</span>
       ${basisBadge}
       <span class="tag ${lvlCls}">难度 ${esc(diff.label || "–")}</span>
       <span>${esc(diff.reason || "")}</span>
-      <span class="hint" style="margin-left:auto">只给概率分布，不判断投注方向</span>
     </div>
     <div class="five-plays">
       <div class="blk"><h3>胜平负</h3>${hadOk
@@ -1673,7 +1665,7 @@ function renderPlays(p, l, ev) {
     ${lineup}
     ${injury}
     <div class="blk"><h3>复式覆盖</h3>
-      <div class="five-combos">${comboRows}</div>${comboNote}</div>
+      <div class="five-combos">${comboRows}</div></div>
     ${evalSummary}
     ${basisNote}
     <div class="hint">${!hadOk
@@ -1682,7 +1674,7 @@ function renderPlays(p, l, ev) {
       ? "按当时预测返回展示"
       : p.anchor === "jc"
       ? "胜平负概率以竞彩去水盘为锚，比分分布由模型生成"
-      : "竞彩盘口不可用，胜平负概率由本场模型计算"}；盘口、伤停、近况等用于难度与复式覆盖。仅为概率分布参考，不构成实际投注。</div>
+      : "竞彩盘口不可用，胜平负概率由本场模型计算"}；盘口、伤停、近况等用于难度与复式覆盖。仅为概率分布参考。</div>
   </div>`;
 }
 

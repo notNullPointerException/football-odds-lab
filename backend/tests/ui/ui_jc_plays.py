@@ -152,15 +152,18 @@ def run(port, profile, width, mobile):
                   ("胜平负", "让球胜平负", "总进球", "波胆", "半全场")), easy["text"][:160])
         check(f"{width}px 波胆固定 2 选",
               easy["text"].count("2 选") >= 1 and len(EASY_PLAYS["crs"]["options"]) == 2)
-        check(f"{width}px 强热门不给其他复式",
-              "其余玩法不做复式" in easy["text"] and "波胆固定 2 选" in easy["text"],
+        check(f"{width}px 强热门不显示额外复式说明",
+              "其余玩法不做复式" not in easy["text"] and "本场难度" not in easy["text"],
               easy["text"][-120:])
         check(f"{width}px 不出现方向/信心/推荐/主推/包赢/稳赢",
               not any(w in easy["text"] for w in
                       ("方向 / 信心", "信心", "推荐", "主推", "包赢", "稳赢", "必中", "稳赚")),
               easy["text"])
-        check(f"{width}px 有免责声明",
-              "不构成实际投注" in easy["text"] and "不判断投注方向" in easy["text"])
+        check(f"{width}px 卡内不再重复免责/不判断方向文案",
+              "仅为概率分布参考" in easy["text"]
+              and "不构成实际投注" not in easy["text"]
+              and "不判断投注方向" not in easy["text"],
+              easy["text"][-160:])
         check(f"{width}px 说明胜平负以竞彩去水盘为锚",
               "胜平负概率以竞彩去水盘为锚" in easy["text"], easy["text"][-160:])
         model_only = render(pg, MODEL_ONLY_PLAYS)
@@ -172,7 +175,8 @@ def run(port, profile, width, mobile):
         check(f"{width}px 缺胜平负不丢其他四项",
               all(k in model_only["text"] for k in
                   ("胜平负", "让球胜平负", "总进球", "波胆", "半全场"))
-              and "不构成实际投注" in model_only["text"],
+              and "上游未返回胜平负赔率，胜平负显示无；其余玩法由本场模型计算"
+                  in model_only["text"],
               model_only["text"][:160])
         check(f"{width}px 五项概率已渲染百分比",
               easy["text"].count("%") >= 17, easy["text"].count("%"))
