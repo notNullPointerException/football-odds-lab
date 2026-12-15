@@ -115,7 +115,7 @@ class SfcBacktestFieldTest(unittest.TestCase):
             b = x["backtest"] or {}
             self.assertIn(b.get("status"), ("ready", "missing", "official"),
                           f"{issue} 回测状态异常: {b.get('status')}")
-            # 历史奖金乘注数会放大成假 ROI；接口只给覆盖场数，不给金额。
+            # 历史奖金乘注数会放大成假 ROI；接口只给命中场数，不给金额。
             self.assertNotIn("prize_amount", b, f"{issue} 不应返回奖金金额")
             if b.get("status") == "ready":
                 self.assertRegex(str(b.get("face") or ""), r"^[013/]+$",
@@ -158,6 +158,49 @@ class SfcBacktestFieldTest(unittest.TestCase):
         b = self.by_issue[issue]["backtest"]
         self.assertEqual(b["status"], "official",
                          f"{issue} 已有官方原票，不应再显示回测")
+
+
+class SfcIssueReviewsTest(unittest.TestCase):
+    """逐场复盘必须随 /api/sfc/issues 返回；历史期卡不再写死前端静态数据。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.db = SessionLocal()
+        try:
+            row = cls.db.execute(text(
+                "SELECT issue FROM sfc_match_reviews "
+                "WHERE review_type='miss' AND summary IS NOT NULL "
+                "  AND TRIM(summary) <> '' "
+                "ORDER BY CAST(issue AS UNSIGNED) DESC LIMIT 1"
+            )).first()
+        except Exception as e:
+            cls.db.close()
+            raise unittest.SkipTest(f"本地库不可用，跳过逐场复盘检查: {e}")
+        if not row:
+            cls.db.close()
+            raise unittest.SkipTest("本地没有已生成正文明细的 miss 复盘")
+        cls.issue = str(row[0])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.db.close()
+
+    def test_reviews_returned_with_miss_summaries(self):
+        d = s.get_issue_review(self.issue)
+        self.assertIsNotNone(d, f"{self.issue} 应能从服务读回")
+        reviews = d.get("reviews") or []
+        self.assertTrue(reviews, f"{self.issue} 缺 reviews 字段")
+        nos = [r["match_no"] for r in reviews]
+        self.assertEqual(len(nos), len(set(nos)), f"{self.issue} 复盘场次重复")
+        for r in reviews:
+            self.assertIn("review_type", r)
+            self.assertIn(r["review_type"], ("miss", "saved", "ok", "data_gap"))
+            self.assertIn("actual_result", r)
+            self.assertIn("ticket_selection", r)
+        miss = [r for r in reviews if r["review_type"] == "miss"]
+        self.assertTrue(miss, f"{self.issue} 应至少有一场 miss")
+        self.assertTrue(any((r.get("summary") or "").strip() for r in miss),
+                        f"{self.issue} 的 miss 场次应有输因正文")
 
 
 if __name__ == "__main__":

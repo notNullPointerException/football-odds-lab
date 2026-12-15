@@ -26,6 +26,7 @@ from datetime import date, datetime
 
 from sqlalchemy import bindparam, text
 
+from app.services import jc_eu_store_service
 from app.services.jc_play_service import evaluate_plays
 
 # 比分形如 "2:1"；体彩对取消/延期场次会给空或非数字，一律当 NULL，不猜。
@@ -780,6 +781,9 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
         results = {int(r["match_id"]): r["result"] for r in rows}
         models, model_error = _page_models(db, list(results.keys()), results)
         frozen = _page_frozen(db, rows)
+        # 赛前实时抓到的欧赔存档；没有存档就是 None，前端显示「–」，
+        # 不拿竞彩收盘赔率冒充，也不按赛果反推。
+        eu_map = jc_eu_store_service.page_map(db, rows)
 
         data = []
         for r in rows:
@@ -799,6 +803,8 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                 "result": r["result"],
                 "market": market_block(r["odds_home"], r["odds_draw"], r["odds_away"],
                                        r["result"]),
+                # 欧赔存档（500 平均欧赔，赛前最后一次抓到的值）；没有为 None。
+                "eu": eu_map.get(int(r["match_id"])),
                 "model": models.get(int(r["match_id"])),
                 # 赛前 T-30 定版五项；有就优先于真实预测/收盘回放展示。
                 "frozen": frozen.get(int(r["match_id"])),

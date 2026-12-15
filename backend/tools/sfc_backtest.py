@@ -12,7 +12,7 @@
   · 只复算，不是当时公布的原票；
   · 只用整体一套赛前收盘赔率：体彩 → 庄家 → Pinnacle；
   · 缺一场不凑票；--fetch 才会调 Pinnacle（每期最多 14 次 API）；
-  · 不打印奖金/ROI，只打印票面和实际覆盖场数。
+  · 不打印奖金/ROI，只打印票面和实际命中场数。
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def _print_result(r: dict):
         print(f"{issue}  ready  {src}  {r.get('notes')}注/¥{r.get('cost')}  "
               f"覆盖 {hit_txt}  {prize}")
         print(f"        {r.get('face')}")
-        print(f"        期望覆盖 {r.get('expected_hits')}")
+        print(f"        预计命中 {r.get('expected_hits')}")
     elif st == "official":
         print(f"{issue}  official  已有官方原票，跳过回测")
     else:
@@ -48,8 +48,8 @@ def _print_result(r: dict):
 def _print_stats(s: dict):
     print(f"回测票总数: {s['total']}  已生成: {s['ready']}  已结算: {s['settled']}")
     print("来源:", json.dumps(s["sources"], ensure_ascii=False))
-    print("实际覆盖场数分布:", json.dumps(s["hits"], ensure_ascii=False))
-    print(f"平均期望覆盖: {s['avg_expected_hits']}  平均实际覆盖: {s['avg_actual_hits']}")
+    print("实际命中场数分布:", json.dumps(s["hits"], ensure_ascii=False))
+    print(f"平均预计命中: {s['avg_expected_hits']}  平均实际命中: {s['avg_actual_hits']}")
     print(s["note"])
 
 

@@ -15,24 +15,63 @@ fixture_id 由 app/services/jc_match_service.py 现场解析 —— 见那里的
 import asyncio
 import datetime
 import json
+import re
 import time
 import urllib.request
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from loguru import logger
+from sqlalchemy import text
 
 from app.api.auth import require_login_or_local
 from app.core.config import settings
 from app.core.rate_limit import client_ip, hit
 from app.db.session import SessionLocal
-from app.services import (history_cache_service, history_prediction_service,
-                          jc_history_service, jc_match_service, live_cache_service,
-                          pick_service)
+from app.services import (eu_odds_service, history_cache_service,
+                          history_prediction_service, jc_eu_store_service,
+                          jc_history_service, jc_match_service,
+                          live_cache_service, pick_service)
 
 router = APIRouter()
 
 _JC_URL = ("https://webapi.sporttery.cn/gateway/jc/football/getMatchCalculatorV1.qry"
            "?poolCode=hhad,had&channel=c")
+
+# 体彩联赛代码 -> API-Football 联赛 ID。只用于联赛小图标，不影响盘口。
+# 英超 39 就是狮子标；代码是体彩自己的约定（AD1/GSL/SFL…），不能按联赛名猜。
+# 图标已从 API-Football 下载并压到 48px，放在 static/league-logos/<id>.png：
+# 外链实测部分图标要 5~6 秒，而本地 3KB 文件同源几百毫秒内就能画出来。
+_LEAGUE_LOGO_IDS = {
+    "EPL": 39,    # 英超
+    "ED1": 40,    # 英冠
+    "GSL": 78,    # 德甲
+    "GD2": 79,    # 德乙
+    "ISA": 135,   # 意甲
+    "FFL": 61,    # 法甲
+    "SFL": 140,   # 西甲
+    "AD1": 188,   # 澳超
+    "JD1": 98,    # 日职
+    "JD2": 99,    # 日乙
+    "DFL": 88,    # 荷甲
+    "PFL": 94,    # 葡超
+}
+_LEAGUE_LOGO_URL = "/league-logos/{}.png"
+_COLOR_RE = re.compile(r"^[0-9a-fA-F]{6}$")
+
+
+def _league_color(raw) -> str | None:
+    """体彩每场都带 league-级 backColor（6 位十六进制，不带 #）。
+
+    上游偶尔会多带 # 或空串；只接受严格 6 位，拒绝把脏值塞进 HTML style。
+    """
+    s = str(raw or "").strip().lstrip("#")
+    return f"#{s.upper()}" if _COLOR_RE.fullmatch(s) else None
+
+
+def _league_logo(code) -> str | None:
+    """按体彩 leagueCode 取联赛官方标志；不在表里的联赛宁可不显示，也不猜错。"""
+    lid = _LEAGUE_LOGO_IDS.get(str(code or "").strip().upper())
+    return _LEAGUE_LOGO_URL.format(lid) if lid else None
 
 # 极短缓存：防手抖连点把赛事接口打爆，15s 内仍算「实时」
 _CACHE_TTL = 15.0
@@ -226,6 +265,11 @@ def _build_payload(force: bool = False) -> dict:
             matches.append({
                 "match_num": num,
                 "league": m.get("leagueAbbName", ""),
+                # 联赛专属识别：颜色取上游 backColor，图标按 leagueCode 映射。
+                # 两者只用于页面识别，不参与概率/赔率，也不代表任何投注含义。
+                "league_code": m.get("leagueCode") or "",
+                "league_color": _league_color(m.get("backColor")),
+                "league_logo": _league_logo(m.get("leagueCode")),
                 "home": m.get("homeTeamAbbName", ""),
                 "away": m.get("awayTeamAbbName", ""),
                 # 赛事的三字母缩写码（与 homeTeamAbbEnName 恒等，实测 24/24 队位）。
@@ -258,6 +302,12 @@ def _build_payload(force: bool = False) -> dict:
         })
 
     _resolve_fixture_ids(days)
+    # 欧赔走 500 的公开 JSON（平均欧赔，不花 API-Football 额度），
+    # 缓存节奏与竞彩盘一致（15s）；抓不到就留空，前端显示「欧 –」。
+    eu_odds_service.attach(days, force=force)
+    # 500 停售后不再提供这场比赛，所以赛前抓到的值必须落库；
+    # 比赛变成历史后，/api/jc/history 按 (开球日, 场次号) 读回同一份。
+    jc_eu_store_service.store_days(days)
 
     # 配不上的场次单独计数：页面点不进预测页时，先看这个数，再看每场的
     # fixture_match 说明 —— 别再去怀疑「jc_map 是不是过期了」，那套已经没有了。

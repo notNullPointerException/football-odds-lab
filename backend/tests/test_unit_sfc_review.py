@@ -2,7 +2,7 @@
 """胜负14复盘/票面纯函数单测：价格区间 DP、中奖注数、LLM 校验、错因标签、赔率口径。"""
 import json
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest import mock
 
 from sqlalchemy import create_engine, text
@@ -620,6 +620,124 @@ class UndrawnPublicationsTest(unittest.TestCase):
         self.assertEqual(len(self._run(limit=99)), 3)
         self.assertEqual(len(self._run(limit=1)), 1)
         self.assertEqual(len(self._run(limit=0)), 3)  # 0 走默认值 3，不返回空
+
+
+class ReviewTriggerTest(unittest.TestCase):
+    """复盘主触发：彩果齐才开跑，ready/error 冷却时不重复调用。"""
+
+    def setUp(self):
+        self.engine = create_engine("sqlite://")
+        self.Session = sessionmaker(bind=self.engine)
+        with self.engine.begin() as c:
+            c.execute(text("""
+                CREATE TABLE sfc_issues (
+                    issue VARCHAR(16) PRIMARY KEY,
+                    lottery_draw_result VARCHAR(64),
+                    sale_end DATETIME,
+                    created_at DATETIME
+                )
+            """))
+            c.execute(text("""
+                CREATE TABLE sfc_issue_matches (
+                    issue VARCHAR(16) NOT NULL,
+                    no INT NOT NULL,
+                    fixture_id INT,
+                    league VARCHAR(64),
+                    home VARCHAR(64),
+                    away VARCHAR(64),
+                    match_date VARCHAR(32),
+                    kickoff_at DATETIME,
+                    had_h FLOAT, had_d FLOAT, had_a FLOAT,
+                    mkt_h FLOAT, mkt_d FLOAT, mkt_a FLOAT,
+                    prob_home FLOAT, prob_draw FLOAT, prob_away FLOAT,
+                    cz_result VARCHAR(8), cz_score VARCHAR(16),
+                    cz_half_score VARCHAR(16)
+                )
+            """))
+            c.execute(text("""
+                CREATE TABLE sfc_tickets (
+                    issue VARCHAR(16) NOT NULL,
+                    kind VARCHAR(16) NOT NULL,
+                    status VARCHAR(16),
+                    generated_at DATETIME
+                )
+            """))
+
+    def _seed(self, issue="26181", results=14, ticket=None,
+              ticket_at=None, sale_end=None):
+        sale_end = sale_end or datetime.now()
+        with self.engine.begin() as c:
+            c.execute(text("""
+                INSERT INTO sfc_issues (issue, lottery_draw_result, sale_end, created_at)
+                VALUES (:i, '1 1 1 1 1 1 1 1 1 1 1 1 1 1', :now, :now)
+            """), {"i": issue, "now": sale_end})
+            for no in range(1, 15):
+                c.execute(text("""
+                    INSERT INTO sfc_issue_matches
+                        (issue, no, league, home, away, cz_result)
+                    VALUES (:i, :n, '测试', :h, :a, :r)
+                """), {"i": issue, "n": no, "h": f"主{no}", "a": f"客{no}",
+                       "r": "3" if no <= results else None})
+            if ticket:
+                c.execute(text("""
+                    INSERT INTO sfc_tickets (issue, kind, status, generated_at)
+                    VALUES (:i, 'review', :s, :at)
+                """), {"i": issue, "s": ticket, "at": ticket_at})
+
+    def _run(self, cooldown=0):
+        with mock.patch.object(svc, "_ensure_once"), \
+                mock.patch.object(svc, "SessionLocal", self.Session), \
+                mock.patch.object(svc, "start_review_async",
+                                  return_value={"status": "started",
+                                                "issue": "26181"}) as start:
+            r = svc.maybe_start_review_async(error_cooldown_minutes=cooldown)
+        return r, start
+
+    def test_starts_when_results_complete_and_no_ticket(self):
+        self._seed()
+        r, start = self._run()
+        self.assertEqual(r["status"], "started")
+        start.assert_called_once_with("26181")
+
+    def test_skips_when_results_incomplete(self):
+        self._seed(results=13)
+        r, start = self._run()
+        self.assertEqual(r["reason"], "no_reviewable_issue")
+        start.assert_not_called()
+
+    def test_skips_ready_review(self):
+        self._seed(ticket="ready", ticket_at=datetime.now())
+        r, start = self._run()
+        self.assertEqual(r["reason"], "no_reviewable_issue")
+        start.assert_not_called()
+
+    def test_falls_back_to_older_issue_when_latest_is_delayed(self):
+        # 26182 有场次延期（13/14），不能因此把 26181 的复盘也堵住。
+        now = datetime.now()
+        self._seed("26182", results=13, sale_end=now)
+        self._seed("26181", results=14, sale_end=now - timedelta(days=1))
+        r, start = self._run()
+        self.assertEqual(r["status"], "started")
+        start.assert_called_once_with("26181")
+
+    def test_ignores_issue_older_than_lookback(self):
+        self._seed("26181", results=14,
+                   sale_end=datetime.now() - timedelta(days=8))
+        r, start = self._run()
+        self.assertEqual(r["reason"], "no_reviewable_issue")
+        start.assert_not_called()
+
+    def test_error_cooldown_blocks_repeat(self):
+        self._seed(ticket="error", ticket_at=datetime.now() - timedelta(minutes=10))
+        r, start = self._run(cooldown=60)
+        self.assertEqual(r["reason"], "error_cooldown")
+        start.assert_not_called()
+
+    def test_error_retried_after_cooldown(self):
+        self._seed(ticket="error", ticket_at=datetime.now() - timedelta(hours=2))
+        r, start = self._run(cooldown=60)
+        self.assertEqual(r["status"], "started")
+        start.assert_called_once_with("26181")
 
 
 if __name__ == "__main__":

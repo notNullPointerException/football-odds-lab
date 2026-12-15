@@ -174,6 +174,10 @@ def build_picks(days: list, limit: int = 12) -> list:
             picks.append({
                 "match_num": m.get("match_num"),
                 "league": m.get("league"),
+                # 跟着赛事行一起带出联赛主题（颜色/图标），精选卡不另算一套。
+                "league_code": m.get("league_code"),
+                "league_color": m.get("league_color"),
+                "league_logo": m.get("league_logo"),
                 "home": m.get("home"),
                 "away": m.get("away"),
                 "kickoff": m.get("kickoff"),

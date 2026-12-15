@@ -215,6 +215,15 @@
   .odds.book .odd{min-width:62px}
   .odds.book .odd .o-p{font-size:13px;font-weight:500;color:var(--dim)}
   .bk{font-size:10px;color:var(--dim2);letter-spacing:.3px;margin-bottom:3px}
+  /* 欧赔 = 欧洲盘（500 平均欧赔实时源；停售后读赛前存档）。
+     金色「欧」小块是唯一区分标记：竞彩盘是体彩官网的 had/hhad，欧赔是另一套价，两套价不混。 */
+  .eu-tag{display:inline-block;min-width:14px;padding:0 3px;margin-right:4px;
+          border:1px solid rgba(255,176,32,.55);border-radius:3px;color:var(--warn);
+          font-size:10px;line-height:14px;text-align:center;vertical-align:1px}
+  /* 字号与 .odd .o-raw 对齐：欧赔和竞彩 @赔率看起来一样大 */
+  .eu-row{display:flex;gap:7px;align-items:baseline;font-size:11px;color:var(--dim)}
+  .eu-row b{color:var(--fg);font-weight:600}
+  .eu-row .eu-sep{color:var(--dim2)}
   /* 概率差（仅内部参考）
      字号压到最小：它是参照，不是结论（两边拉取时刻不同，1~2pp 是噪声）。 */
   .edge{font-size:11px;color:var(--dim2);margin-top:4px;letter-spacing:.3px}
@@ -260,6 +269,9 @@
   .sfc-hheads{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
   .sfc-hheads .tag{white-space:nowrap}
   .sfc-hheads .tag .off{font-size:11px}
+  /* 对错图标沿用下面明细/回测里的 ✓/✗ 和同一套绿红色 */
+  .sfc-ok{color:var(--ok);font-weight:700}
+  .sfc-bad{color:var(--bad);font-weight:700}
   /* ---- 上一期复盘 + 本期复式（第 1 页顶部独立卡，不塞进 details.sfc-issue）----
      胜负14 必须有复式；票面按 14 段 chip 展示，双选/三选一眼能看出。 */
   .sfc-latest{margin:0 0 14px}
@@ -324,16 +336,28 @@
   /* 明细里每格的对错：✓/✗ 用 ::after 加，不占格宽也就不会把表挤歪 */
   .pk{font-weight:600;white-space:nowrap}
   .pk.home{color:#ff9f6b}.pk.draw{color:var(--dim)}.pk.away{color:#5fa8ff}
+  .pk.multi{letter-spacing:1px;color:#ff9f6b}
   .pk.hit::after{content:"✓";color:var(--ok);font-size:10px;margin-left:2px}
   .pk.miss::after{content:"✗";color:var(--bad);font-size:10px;margin-left:2px}
   .pk.none{color:var(--dim2);font-weight:400}
   .hind{color:var(--dim);font-size:12px}
   .hind b{color:var(--fg);font-weight:600}
   .mnum{font-weight:600;color:var(--acc);white-space:nowrap}
-  /* 编号下面那行 fixture_id。比编号弱一档但要是【实打实的数字】，
-     方便和预测接口 / 别的工具里的 id 对上；编不出来时显示「–」，不猜。 */
+  /* 竞彩每场：联赛专属色条 + 官方联赛小图标（英超=狮子标）。
+     颜色来自上游 backColor，只用于识别，不表达概率/推荐。 */
+  #jc-out tr.jc-mc{--mc:#3a4256}
+  #jc-out tr.jc-mc>td:first-child{box-shadow:inset 3px 0 0 var(--mc)}
+  .lg-tag{display:inline-flex;align-items:center;gap:5px;min-width:0}
+  .lg-ico{width:17px;height:17px;flex:none;object-fit:contain;padding:1px;
+          background:rgba(255,255,255,.92);border-radius:4px}
+  .lg-dot{width:7px;height:7px;flex:none;border-radius:50%;background:var(--mc,#3a4256);
+          box-shadow:0 0 0 2px rgba(255,255,255,.07)}
+  @media(max-width:1080px){
+    #jc-out tr.jc-mc{box-shadow:inset 3px 0 0 var(--mc)}
+    #jc-out tr.jc-mc>td:first-child{box-shadow:none}
+  }
+  /* 编号旁的小标记（如赛事彩果用 fixtures 反推时标「推」）。fixture_id 不再展示。 */
   .fid{font-size:11px;font-weight:400;color:var(--dim);letter-spacing:.3px}
-  .fid.none{color:var(--dim2)}
   .off{color:var(--dim2);font-size:12px}
   /* 停售 / 截止 —— 整页最该被看见的东西，红色大字。两个盘口页共用。
      2026-12-08：并进顶部状态栏并靠左，刷新按钮仍留在状态栏最右侧。 */
@@ -380,6 +404,8 @@
   .hist-day-cards{min-width:0}
   .hist-day-cards>.card{margin-top:10px}
   .hist-day-cards>.card:first-child{margin-top:0}
+  /* 历史卡左侧联赛识别色条：颜色本地查表，纯 CSS，不请求任何资源。 */
+  #history-out .hist-day-cards>.card.hist-mc{box-shadow:inset 3px 0 0 var(--mc)}
 
   /* ---- 高命中精选：按同赔区间历史命中率挑出来的在售场次 ----
      PC 顶部整卡展示；手机端不占首屏（见 ≤720px 规则），只在比赛行加「精选」角标。 */
@@ -392,6 +418,9 @@
         background:var(--bg);color:var(--fg);text-decoration:none}
   a.pick{cursor:pointer}
   a.pick:hover{background:var(--panel2);border-color:rgba(74,158,255,.4)}
+  .pick.lg-themed{box-shadow:inset 3px 0 0 var(--mc,#3a4256)}
+  .picks .lg-ico{width:14px;height:14px}
+  .picks .lg-dot{width:6px;height:6px}
   .pick .p-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
   .pick .p-teams{font-weight:600;font-size:13px;line-height:1.35;margin:5px 0 1px}
   .pick .p-meta{color:var(--dim2);font-size:11px;white-space:nowrap;
@@ -403,6 +432,13 @@
                 font-variant-numeric:tabular-nums}
   .pick .p-hit{font-size:12px;font-weight:600;color:var(--ok)}
   .pick .p-hit small{color:var(--dim2);font-weight:400;margin-left:2px}
+  /* 欧赔是补充行情，字号与表格里的 @赔率/.eu-row 一致；没有数据整行不显示。 */
+  .pick .p-eu{display:flex;align-items:baseline;gap:6px;margin-top:3px;
+              font-size:11px;color:var(--dim);flex-wrap:wrap}
+  .pick .p-eu b{color:var(--fg);font-weight:600;
+                font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+                font-variant-numeric:tabular-nums}
+  .pick .p-eu-src{color:var(--dim2);font-size:10px}
   .tier{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid;
         line-height:1.6;white-space:nowrap}
   .tier.t-S{color:#ffd166;border-color:rgba(255,209,102,.55);background:rgba(255,209,102,.08)}
@@ -413,9 +449,19 @@
   .pick-badge{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;
               background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);
               color:#ffd166;font-size:10px;font-weight:600;vertical-align:1px}
-  .single-badge{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;
-                background:rgba(255,95,109,.16);border:1px solid rgba(255,95,109,.55);
-                color:var(--bad);font-size:10px;font-weight:700;vertical-align:1px}
+  /* 单关：只圈住对应玩法的赔率格，不圈整场比赛。
+     同样有「让球单关、胜平负没开」的场次，圈错列会误导。 */
+  #jc-out td.jc-single-cell{position:relative;border-radius:6px;
+    box-shadow:inset 0 0 0 2px rgba(255,95,109,.8);
+    background:rgba(255,95,109,.035)}
+  #jc-out td.jc-single-cell:hover{background:rgba(255,95,109,.07)}
+  #jc-out td.jc-single-cell>.single-badge{position:absolute;top:-10px;right:10px;
+    margin:0;z-index:1;background:var(--bg)}
+  .single-badge{display:inline-flex;align-items:center;justify-content:center;
+                min-width:19px;height:19px;margin-left:6px;padding:0 5px;border-radius:4px;
+                background:rgba(255,95,109,.16);border:1px solid rgba(255,95,109,.8);
+                color:var(--bad);font-size:13px;font-weight:800;line-height:1;
+                vertical-align:1px}
   .empty,.loading{padding:40px 16px;text-align:center;color:var(--dim)}
   .err{
     margin-top:12px;background:rgba(255,95,109,.08);border:1px solid rgba(255,95,109,.35);
@@ -561,6 +607,7 @@
                          flex:1 1 92px;min-width:92px;white-space:nowrap}
     #tab-jc .rtable .odd .o-p{font-size:14px}
     #tab-jc .rtable .odd .o-raw{font-size:10px}
+    #tab-jc .rtable .eu-row{font-size:10px;gap:5px}
     #tab-jc .rtable td.cell-act{margin-top:10px}
     #tab-jc .rtable td.cell-act .act{padding:8px 12px}
 
@@ -586,7 +633,6 @@
     #tab-sfc .rtable tbody tr[data-fid] td.mnum{font-size:18px;line-height:1.3;
                                                display:inline-block;margin:0 8px 0 0}
     #tab-sfc .rtable tbody tr[data-fid] td.mnum a.jump{font-size:18px}
-    #tab-sfc .rtable tbody tr[data-fid] td.mnum .fid{display:inline;margin-left:6px}
     #tab-sfc .rtable tbody tr[data-fid] td:nth-child(2){display:inline-block;margin:0}
     #tab-sfc .rtable tbody tr[data-fid] .fx{font-size:16px;line-height:1.35}
     #tab-sfc .rtable tbody tr[data-fid] td:nth-child(3) .hint{font-size:11px}
@@ -595,6 +641,7 @@
                                             flex:1 1 92px;min-width:92px;white-space:nowrap}
     #tab-sfc .rtable tbody tr[data-fid] .odd .o-p{font-size:14px}
     #tab-sfc .rtable tbody tr[data-fid] .odd .o-raw{font-size:10px}
+    #tab-sfc .rtable tbody tr[data-fid] .eu-row{font-size:10px;gap:5px}
     #tab-sfc .rtable tbody tr[data-fid] .odds.book .odd .o-p{font-size:12px}
     #tab-sfc .rtable tbody tr[data-fid] .bk{margin-bottom:2px}
     #tab-sfc .rtable tbody tr[data-fid] .edge{margin-top:2px}
@@ -1642,13 +1689,16 @@ function renderRecord(d, opts = {}) {
   const top = Math.max(p.home ?? -1, p.draw ?? -1, p.away ?? -1);
   const cls = v => (v === top ? "prob top" : "prob");
 
+  // 历史卡不带队徽图：队徽来自 media.api-sports.io，冷缓存时要并发拉几十张，
+  // 历史页只是回看，没必要为它多背一轮外部图片请求。竞彩页/单场预测仍显示图片。
+  const showLogos = !opts.hideLogos;
   const teams = (b.home_name || b.away_name)
     ? `<div class="teams">
-         ${b.home_logo ? `<img src="${esc(b.home_logo)}" alt="">` : ""}
+         ${showLogos && b.home_logo ? `<img src="${esc(b.home_logo)}" alt="">` : ""}
          <span class="vs">${esc(b.home_name || "?")}</span>
          <span style="color:var(--dim2)">vs</span>
          <span class="vs">${esc(b.away_name || "?")}</span>
-         ${b.away_logo ? `<img src="${esc(b.away_logo)}" alt="">` : ""}
+         ${showLogos && b.away_logo ? `<img src="${esc(b.away_logo)}" alt="">` : ""}
        </div>`
     : "";
 
@@ -1658,7 +1708,6 @@ function renderRecord(d, opts = {}) {
     b.category ? `<span class="tag">${esc(b.category)}</span>` : "",
     x.model_group ? `<span class="tag">${esc(x.model_group)}</span>` : "",
     !opts.hideDate && b.match_date ? `<span class="hint">${fmtDate(b.match_date)}</span>` : "",
-    b.fixture_id ? `<span class="hint code">#${esc(b.fixture_id)}</span>` : "",
   ].join("");
 
   // 多场预测的完整卡片不用 resultBar：那边接口只给日期不给开球状态，
@@ -1742,9 +1791,13 @@ function renderRecord(d, opts = {}) {
     : `<div class="hd">${pre}${teams}${extra}${meta}${tail}${resultHtml}</div>`;
 
   const attrs = opts.attrs ? ` ${opts.attrs}` : "";
+  // 历史卡用联赛识别色做左侧色条；颜色由调用方本地查表，不触发任何请求。
+  const mcAttr = opts.leagueColor
+    ? ` style="--mc:${esc(opts.leagueColor)}"` : "";
+  const cardCls = opts.leagueColor ? "card hist-mc" : "card";
   return opts.collapsible
-    ? `<details class="card"${attrs}>${head}<div class="bd">${body}</div></details>`
-    : `<div class="card"${attrs}>${head}<div class="bd">${body}</div></div>`;
+    ? `<details class="${cardCls}"${attrs}${mcAttr}>${head}<div class="bd">${body}</div></details>`
+    : `<div class="${cardCls}"${attrs}${mcAttr}>${head}<div class="bd">${body}</div></div>`;
 }
 
 /* ---------------- Tab 切换 ---------------- */
@@ -1803,6 +1856,34 @@ async function loadIntoPredict(fid) {
 /* ---------------- 赛事实时盘口（唯一数据源：赛事官方接口） ----------------
    口径：赛事挂几场就显示几场，不筛选、不排序、不推断。                */
 const jc = { loaded: false, day: 0, payload: null, inflight: false };
+
+/* 历史卡没有队徽图，改用页面已有的联赛识别色做左侧色条。
+   颜色只从当前盘口 payload 和下面这张静态表里取，纯本地 CSS，
+   不请求接口/图片，所以历史页不会因此变慢。 */
+const JC_LEAGUE_COLORS = {
+  "英超": "#FF3333", "英冠": "#CC3300", "德甲": "#990099", "德乙": "#DB31EE",
+  "意甲": "#0066FF", "法甲": "#6B2B2B", "西甲": "#006633", "澳超": "#FF7000",
+  "日职": "#009900", "日乙": "#22C126", "荷甲": "#FF6699", "葡超": "#008888",
+  "欧冠": "#F75000",
+};
+let _jcLeagueColorFor = null;
+let _jcLeagueColorMap = new Map();
+function jcLeagueColor(name) {
+  if (!name) return "";
+  if (_jcLeagueColorFor !== jc.payload) {
+    _jcLeagueColorFor = jc.payload;
+    _jcLeagueColorMap = new Map();
+    for (const d of jc.payload?.days || []) {
+      for (const m of d.matches || []) {
+        if (m.league && m.league_color) _jcLeagueColorMap.set(m.league, m.league_color);
+      }
+    }
+    for (const p of jc.payload?.picks || []) {
+      if (p.league && p.league_color) _jcLeagueColorMap.set(p.league, p.league_color);
+    }
+  }
+  return _jcLeagueColorMap.get(name) || JC_LEAGUE_COLORS[name] || "";
+}
 
 async function loadJc(force) {
   // 上游挂掉时 jc.loaded 一直是 false，来回切 tab 会每次都新起一个请求，
@@ -1898,15 +1979,6 @@ function oddsCells(pool, labels, muted) {
      </div>`).join("") + `</div>`;
 }
 
-/* 编号下面那行 fixture_id。赛事页 / 多场预测页共用同一份口径：
-   编得出来就显示数字，编不出来显示「–」——「映射还没建到这一天」
-   是要让人看见的状态，不能留空白让人以为漏渲染了。 */
-function fidLine(m) {
-  return m.fixture_id
-    ? `<div class="fid">#${esc(m.fixture_id)}</div>`
-    : `<div class="fid none">–</div>`;
-}
-
 /* 市场数据 -> oddsCells() 认的那个池子形状。
    概率缺失就现算一次，保证有数据就一定有概率，
    不会因为后端少存一个字段就整格显示「未开」。 */
@@ -1938,16 +2010,53 @@ function bookCell(b) {
     // 有盘但凑不出胜平负：要说清是【未开胜平负】还是【字段缺】，
     // 不能一律写「仅亚盘」—— 那对「有 h/a 没有 d」之外的情况都是假话。
     if (!b) return `<span class="off">–</span>`;
-    return `<div class="bk">${who} ${b.bet === "ah" ? "仅亚盘" : "无胜平负盘"}</div>`;
+    return `<div class="bk"><span class="eu-tag" title="欧洲盘">欧</span>${who} ${b.bet === "ah" ? "仅亚盘" : "无胜平负盘"}</div>`;
   }
   // snapshot 是【查 /odds 用的日期参数 = 开球的 UTC 日期】，不是抓取时刻 ——
   // 不标注清楚的话，它长得就像一个「这盘是哪天的」时间戳，会被读错。
-  const src = who + (b.snapshot
+  const src = `<span class="eu-tag" title="欧洲盘（${esc(b.bookmaker || "Pinnacle")}），与竞彩盘不同来源">欧</span>` +
+    who + (b.snapshot
     ? `<span title="快照=查 api-football /odds 时用的 date 参数，即【开球的 UTC 日期】，不是抓取时刻"
            > · ${esc(String(b.snapshot).slice(5))}</span>`
     : "");
   return `<div class="bk">${src}</div>` +
     oddsCells(pool, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]], true);
+}
+
+/* 竞彩页的「欧赔」格。
+   🔴 体彩官网不返回欧赔：getMatchCalculatorV1 只有 had/hhad 两套竞彩盘。
+   这里显示的 h/d/a 是 500 的【平均欧赔】（实时上游）；抓不到就留空，
+   显示「欧 –」，不拿存档价或旁边那套竞彩赔率冒充欧赔。 */
+function euOddsCell(eu) {
+  if (!eu || eu.h == null || eu.d == null || eu.a == null) {
+    return `<span class="off" title="体彩官网不返回欧赔；这场暂时没有可用的欧赔数据">欧 –</span>`;
+  }
+  const src = esc(eu.bookmaker || "平均欧赔");
+  const tip = (name, p) => `${name}${p != null ? ` · 去水 ${pct(p)}` : ""}`;
+  const when = eu.snapshot
+    ? ` · 更新 ${esc(String(eu.snapshot).slice(0, 16))}`
+    : "";
+  return `<div class="bk"><span class="eu-tag"
+      title="${esc(`欧洲盘（${eu.bookmaker || "平均欧赔"}），与竞彩盘不同来源`)}${when}">欧</span>${src}</div>
+    <div class="eu-row num">
+      <b title="${esc(tip("主胜", eu.p_h))}">${fnum(eu.h)}</b>
+      <b title="${esc(tip("平", eu.p_d))}">${fnum(eu.d)}</b>
+      <b title="${esc(tip("客胜", eu.p_a))}">${fnum(eu.a)}</b>
+    </div>`;
+}
+
+/* 精选卡里的欧赔一行：与表格同一个 500 平均欧赔源；没有数据整行不出现。 */
+function euInline(eu) {
+  if (!eu || eu.h == null || eu.d == null || eu.a == null) return "";
+  const tip = (name, p) => `${name}${p != null ? ` · 去水 ${pct(p)}` : ""}`;
+  const when = eu.snapshot ? ` · 更新 ${esc(String(eu.snapshot).slice(0, 16))}` : "";
+  return `<div class="p-eu" title="${esc(`欧洲盘（${eu.bookmaker || "平均欧赔"}），与竞彩盘不同来源`)}${when}">
+    <span class="eu-tag">欧</span>
+    <b title="${esc(tip("主胜", eu.p_h))}">${fnum(eu.h)}</b>
+    <b title="${esc(tip("平", eu.p_d))}">${fnum(eu.d)}</b>
+    <b title="${esc(tip("客胜", eu.p_a))}">${fnum(eu.a)}</b>
+    <span class="p-eu-src">${esc(eu.bookmaker || "平均欧赔")}</span>
+  </div>`;
 }
 
 function predCell(pred, st) {
@@ -2002,6 +2111,13 @@ function renderJcMatches() {
   const pickMap = new Map((jc.payload?.picks || []).map(p => [p.match_num, p]));
 
   const rows = (d.matches || []).map(m => {
+    const lgLogo = m.league_logo
+      ? `<img class="lg-ico" src="${esc(m.league_logo)}" alt="" loading="lazy"
+            referrerpolicy="no-referrer" onerror="this.remove()">`
+      : `<i class="lg-dot"></i>`;
+    const lgTag = `<span class="lg-tag">${lgLogo}<span>${esc(m.league)}</span></span>`;
+    const rowAttrs = m.league_color
+      ? ` class="jc-mc" style="--mc:${esc(m.league_color)}"` : "";
     const line = m.hhad
       ? `<span class="hind">${esc(m.hhad.side)}<b>${Math.abs(m.hhad.line)}</b>球</span>`
       : "";
@@ -2011,32 +2127,31 @@ function renderJcMatches() {
       ? `<span class="pick-badge" title="精选：${esc(pk.side_label)} ${fnum(pk.odds)}，同赔区间历史 ${pk.hist_n} 场命中 ${pct(pk.hist_rate)}">精选</span>`
       : "";
     // 单关：后端只把「有赔率且开单关」的玩法放进 single_pools。
-    // 两个玩法都开时给一个「单」，tooltip 里列清楚，避免误以为每个玩法都能单场投。
+    // 标记必须落在对应的赔率格：让球单关不能圈到胜平负，反之亦然。
     const singlePools = (m.single_pools || []).map(x => String(x).toLowerCase());
-    const singleLabel = singlePools
-      .map(x => x === "had" ? "胜平负" : (x === "hhad" ? "让球" : x))
-      .join(" / ");
-    const singleBadge = singleLabel
-      ? `<span class="single-badge" title="单关：${esc(singleLabel)}">单</span>`
-      : "";
+    const hadSingle = singlePools.includes("had");
+    const hhadSingle = singlePools.includes("hhad");
+    const singleMark = label => `<span class="single-badge"
+          title="单关：${esc(label)}" aria-label="单关：${esc(label)}">单</span>`;
 
     // fixture_id 由后端 jc_match_service 现场解析（9-24 起不再读 jc_map.json）。
-    // 给得出就做成可点入口，直接跳到预测页跑这场；编号下面那行永远显示 id 本身。
+    // 编号本身可点，直接跳到预测页跑这场；fixture_id 不再显示给会员看。
     const numCell = (m.fixture_id
       ? `<a class="small jump" data-fid="${esc(m.fixture_id)}"
             title="在「预测」页跑这场">${esc(m.match_num)}</a>`
-      : esc(m.match_num)) + singleBadge + badge + fidLine(m);
+      : esc(m.match_num)) + badge;
 
-    return `<tr>
-      <td class="mnum" data-label="编号 / id">${numCell}</td>
-      <td data-label="联赛"><span class="tag">${esc(m.league)}</span></td>
+    return `<tr${rowAttrs}>
+      <td class="mnum" data-label="编号">${numCell}</td>
+      <td data-label="联赛">${lgTag}</td>
       <td data-label="对阵 / 开球">
         <div style="font-weight:500">${esc(m.home)}
           <span style="color:var(--dim2)">vs</span> ${esc(m.away)}</div>
         <div class="hint">${fmtDate(m.kickoff)}${upd ? ` · 更新 ${esc(upd.slice(11) || upd)}` : ""}</div>
       </td>
-      <td data-label="胜平负概率">${oddsCells(m.had, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]])}</td>
-      <td data-label="让球胜平负概率">${oddsCells(m.hhad, [["让胜","p_h","h"],["让平","p_d","d"],["让负","p_a","a"]])}${line}</td>
+      <td data-label="胜平负概率"${hadSingle ? ` class="jc-single-cell"` : ""}>${hadSingle ? singleMark("胜平负") : ""}${oddsCells(m.had, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]])}</td>
+      <td data-label="让球胜平负概率"${hhadSingle ? ` class="jc-single-cell"` : ""}>${hhadSingle ? singleMark("让球") : ""}${oddsCells(m.hhad, [["让胜","p_h","h"],["让平","p_d","d"],["让负","p_a","a"]])}${line}</td>
+      <td data-label="欧赔">${euOddsCell(m.eu)}</td>
       <td class="cell-act">${m.fixture_id ? `<button class="act small jc-predict" data-fid="${esc(m.fixture_id)}">开始分析</button>` : "-"}</td>
     </tr>`;
   }).join("");
@@ -2050,7 +2165,8 @@ function renderJcMatches() {
       <table class="rtable">
         <thead><tr>
           <th>编号 / id</th><th>联赛</th><th>对阵 / 开球</th>
-          <th>胜平负概率</th><th>让球胜平负概率</th><th>分析</th>
+          <th>胜平负概率</th><th>让球胜平负概率</th>
+          <th><span class="eu-tag" title="欧洲盘（平均欧赔），与竞彩盘不同来源">欧</span>赔</th><th>分析</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
@@ -2075,6 +2191,14 @@ function renderJcPicks() {
   const picks = jc.payload?.picks || [];
   if (!picks.length) { box.innerHTML = ""; return; }
   const st = jc.payload?.pick_stats || {};
+  // 欧赔按场次号挂在当日比赛上；精选可能来自别的销售日，
+  // 所以扫全部销售日，不用 currentJcDay()。
+  const euByNum = new Map();
+  for (const d of jc.payload?.days || []) {
+    for (const m of d.matches || []) {
+      if (m.eu) euByNum.set(m.match_num, m.eu);
+    }
+  }
 
   const cards = picks.map(p => {
     const tierCls = "t-" + String(p.tier || "").replace("+", "p");
@@ -2086,19 +2210,28 @@ function renderJcPicks() {
     const singleTag = p.single
       ? `<span class="single-badge" title="该场胜平负开单关">单</span>`
       : "";
+    const lgLogo = p.league_logo
+      ? `<img class="lg-ico" src="${esc(p.league_logo)}" alt="" loading="lazy"
+            referrerpolicy="no-referrer" onerror="this.remove()">`
+      : `<i class="lg-dot"></i>`;
+    const lgTag = `<span class="lg-tag">${lgLogo}<span>${esc(p.league || "")}</span></span>`;
+    const cardCls = "pick" + (p.league_color ? " lg-themed" : "");
+    const cardStyle = p.league_color
+      ? ` style="--mc:${esc(p.league_color)}"` : "";
     const inner = `<div class="p-top"><span>${tierTag}${singleTag}</span>
-        <span class="p-meta">${esc(p.match_num || "")} · ${esc(p.league || "")}</span></div>
+        <span class="p-meta">${esc(p.match_num || "")} · ${lgTag}</span></div>
       <div class="p-teams">${esc(p.home)} <span style="color:var(--dim2)">vs</span> ${esc(p.away)}</div>
       <div class="p-meta">开球 ${fmtDate(p.kickoff)}</div>
       <div class="p-line">
         <span class="p-side">${esc(p.side_label || "")}</span>
         <b class="p-odds">${fnum(p.odds)}</b>
         <span class="p-hit">${pct(p.hist_rate)}<small>历史命中</small></span>
-      </div>`;
+      </div>
+      ${euInline(euByNum.get(p.match_num))}`;
     return p.fixture_id
-      ? `<a class="pick" href="#" data-fid="${esc(p.fixture_id)}"
+      ? `<a class="${cardCls}" href="#" data-fid="${esc(p.fixture_id)}"${cardStyle}
             title="在「预测」页跑这场">${inner}</a>`
-      : `<div class="pick">${inner}</div>`;
+      : `<div class="${cardCls}"${cardStyle}>${inner}</div>`;
   }).join("");
 
   const sample = st.sample
@@ -2744,16 +2877,16 @@ function renderSfcBody(payload, opts) {
         `<span class="off" title="多场预测接口不提供开球时间，且该场当期竞彩未开售"> · 仅日期</span>`;
 
     // fixture_id 与赛事页【同源】：两边都走同一个 jc_match_service（含同一份
-    // overrides）——竞彩场次用开球时间窄窗、竞彩没开售的用日期窗兜底，
-    // 所以同一场比赛在两个页面显示的 id 必然一致。给得出就同样可点直达预测页。
+    // overrides）——竞彩场次用开球时间窄窗、竞彩没开售的用日期窗兜底。
+    // 编号本身可点直达预测页；fixture_id 不再显示给会员看。
     // 非管理员不给「跳到预测页」入口：当前期 SFC 场次只有 admin 能跑，
-    // 留一个能点的 id 只会把人带到 403 页面。
-    const numCell = (locked
+    // 留一个能点的编号只会把人带到 403 页面。
+    const numCell = locked
       ? esc(m.no)
       : (m.fixture_id
           ? `<a class="small jump" data-fid="${esc(m.fixture_id)}"
                 title="在「预测」页跑这场">${esc(m.no)}</a>`
-          : esc(m.no))) + fidLine(m);
+          : esc(m.no));
 
     // 模型分析那一格。状态存在 sfc.st 里而不是闭包变量里 —— 页面重画（刷新按钮 /
     // 切销售日）时正在跑的场次必须继续转圈，不能变回「未跑」。
@@ -2766,7 +2899,7 @@ function renderSfcBody(payload, opts) {
       ? sfcLockedCell(locked)
       : (m.fixture_id
           ? predCell(m.pred, st) + fullLink
-          : `<span class="off" title="这场编不出 fixture_id，跑不了预测">–</span>`);
+          : `<span class="off" title="这场还没对上赛事，跑不了预测">–</span>`);
     const bookHtml = locked ? sfcLockedCell(locked) : bookCell(m.book);
 
     return `<tr data-fid="${esc(m.fixture_id || "")}">
@@ -2779,7 +2912,7 @@ function renderSfcBody(payload, opts) {
       </td>
       <td data-label="模型胜平负">${oddsCells(m.had, [["主胜","p_h","h"],["平","p_d","d"],["客胜","p_a","a"]])}
           ${edgeLine(m.had, m.book)}</td>
-      <td data-label="数据对照"${!locked && !m.book ? ' class="bk-cell"' : ""}>${bookHtml}</td>
+      <td data-label="欧赔对照"${!locked && !m.book ? ' class="bk-cell"' : ""}>${bookHtml}</td>
       <td class="pd-cell${!locked && !m.fixture_id ? " pd-none" : ""}" data-label="模型分析"${canFull ? ` data-full-cell="1"` : ""}>${pdCell}</td>
     </tr>`;
   }).join("");
@@ -2796,7 +2929,7 @@ function renderSfcBody(payload, opts) {
       <table class="rtable">
         <thead><tr>
           <th>场次 / id</th><th>联赛</th><th>对阵 / 开球</th>
-          <th>模型胜平负</th><th>数据对照</th>
+          <th>模型胜平负</th><th>欧赔对照</th>
           <th>模型分析</th>
         </tr></thead>
         <tbody>${rows}</tbody>
@@ -3235,7 +3368,11 @@ async function loadHistory(page) {
       `共 ${total} 条 · 第 ${state.page}/${pages} 页${state.date ? ` · ${state.date}` : ""}`;
 
     out.innerHTML = data
-      .map(d => renderRecord(d, { collapsible: true }))
+      .map(d => renderRecord(d, {
+        collapsible: true,
+        hideLogos: true,
+        leagueColor: jcLeagueColor(d.basic?.league_name),
+      }))
       .join("");
 
     // 展开的卡片里补一个「载入预测页」入口
@@ -3276,20 +3413,64 @@ async function loadHistory(page) {
    和「竞彩」分类是两套完全不同的东西：竞彩按【场次】出一张预测卡，多场预测按【期号】
    出一张回看卡。 */
 
-/* 五个头。键名与顺序都要跟
-   app/services/sfc_archive_service.py 的 _HEAD_LABELS（→ head_order）一致：模型三头在前，
-   市场两列在后。这里【故意】不读 head_order 而写死 —— head_order 是常量、每期都一样，
-   写死保证列不会因后端改动而在卡片之间跳来跳去。代价：后端加第六个头时这里要同步改，
-   否则那一列会被静默丢掉。 */
+/* 14 场历史只给会员看赛事盘：模型头和庄家盘会员看不懂，页面上不再展示。
+   后端仍返回全部 heads（接口/复盘文案可复用），这里只挑 had。
+   键名与 sfc_archive_service.py 的 _HEAD_LABELS 保持一致。 */
 const SFC_HEADS = [
-  { key: "prob", name: "prob头" },
-  { key: "lam",  name: "λ头" },
-  { key: "llm",  name: "LLM头" },
-  { key: "mkt",  name: "市场数据" },
   { key: "had",  name: "赛事盘" },
 ];
-const SFC_DIR = { home: "主胜", draw: "平局", away: "客胜" };
-const SFC_RES = { "3": "胜", "1": "平", "0": "负" };
+/* 官方口径：胜负彩结果一律写 310（3=主胜、1=平、0=客胜），不再写中文方向。 */
+const SFC_DIR = { home: "3", draw: "1", away: "0" };
+const SFC_RES = { "3": "3", "1": "1", "0": "0" };
+
+/* 本期复式票面的 14 场选号（来自 backtest.face）；没有票面就返回空数组。 */
+function sfcTicketFace(d) {
+  const b = (d && d.backtest) || {};
+  if (b.status !== "ready") return [];
+  const face = String(b.face || "").split("/");
+  return face.length === 14 ? face : [];
+}
+
+/* 历史页对错只按票面算：14 场逐场判，右+错必须等于 14（取消/延期另计）。
+   不再用赛事盘头：26181 这类期次只有 7 场有盘口，4+3=7 会让会员以为漏了。 */
+function sfcTicketStats(d) {
+  const face = sfcTicketFace(d);
+  if (!face.length) return null;
+  let right = 0, wrong = 0, pending = 0;
+  (d.matches || []).forEach((m, i) => {
+    if (!m.result || !face[i]) { pending++; return; }
+    if (face[i].includes(String(m.result))) right++;
+    else wrong++;
+  });
+  return { n: right + wrong, right, wrong, pending };
+}
+
+/* 复盘正文是早期 LLM 生成的中文方向；页面统一成官方 310（3/1/0）再显示。 */
+function sfc310Text(s) {
+  return String(s || "")
+    .replace(/主胜/g, "3")
+    .replace(/客胜/g, "0")
+    .replace(/平局/g, "1");
+}
+
+/* 历史期卡里的逐场复盘：数据来自 sfc_match_reviews，只展开“票面没兜住”的场次。
+   没有复盘数据的期不硬编，退回下面的自动要点。 */
+function sfcIssueReviewHtml(d) {
+  const list = (d.reviews || []).filter(r =>
+    r.review_type === "miss" && r.summary && String(r.summary).trim());
+  if (!list.length) return "";
+  return `<h4>复盘 · 输在哪（${list.length} 场）</h4>
+    <div class="sfc-review-list">${list.map(r => `
+      <div class="sfc-review-item miss">
+        <div class="rh">
+          <b>第 ${esc(r.match_no)} 场 · ${esc(r.home)} vs ${esc(r.away)}</b>
+        </div>
+        <div class="hint">比分 <b>${esc(r.actual_score || "–")}</b>
+          · 赛前 <b>${esc(r.ticket_selection || "–")}</b>
+          · 赛后 <b>${esc(r.actual_result || "–")}</b></div>
+        <div class="prose">${esc(sfc310Text(r.summary))}</div>
+      </div>`).join("")}</div>`;
+}
 
 async function loadSfcHistory(seq) {
   const out = $("#history-out");
@@ -3321,25 +3502,14 @@ async function loadSfcHistory(seq) {
 
     $("#h-total").textContent =
       `共 ${total} 期 · 第 ${state.page}/${pages} 页` + (state.date ? ` · 停售日 ${state.date}` : "");
-    // 只在第 1 页、未按停售日筛选时放“上一期复盘”独立卡。
-    // 🔴 2026-12-11 用户口径：整页按期号倒序。锚点插在【第一个已开奖期】卡片
-    //    前面，而不是列表最顶部——否则比复盘期新的未开奖期（26181/26180）
-    //    会被挤到复盘后面，变成“复盘在前、未开奖在后”。
-    const showLatest = state.cat === "sfc14" && state.page === 1 && !state.date;
+    // 2026-12-11 用户口径：历史页不再单独放“上一期复盘”卡；
+    // 复盘直接进每一期的已出赛果卡，避免顶部重复一张会员看不懂的卡。
     out.innerHTML = renderSfcHistoryGroups(data);
-    if (showLatest) {
-      const box = document.createElement("div");
-      box.id = "sfc-latest";
-      const firstDrawn = $('details.sfc-issue[data-drawn="1"]', out);
-      if (firstDrawn) firstDrawn.before(box);
-      else out.appendChild(box);   // 本页没有已开奖期：复盘是更老的一期，排最后
-    }
     $$("a.jump", out).forEach(a => a.onclick = ev => {
       ev.preventDefault();
       loadIntoPredict(parseInt(a.dataset.fid, 10));
     });
     renderPager(pages);
-    if (showLatest) loadSfcLatestReview(seq);
   } catch (e) {
     if (seq !== historySeq) return;
     if (e.status === 401) {
@@ -3383,9 +3553,15 @@ function jcProbBoxes(prob, top) {
   </div>`).join("");
 }
 
-function jcMarketHtml(m, line, result) {
+function jcMarketHtml(m, line, result, eu) {
+  const euRow = `<div class="row"><span class="k">欧赔（平均）</span>
+      ${eu ? `<span class="v num">${jcOddsLine(eu)}<span class="hint"> ·
+        ${esc(eu.bookmaker || "平均欧赔")}${eu.snapshot
+          ? ` · 更新 ${esc(String(eu.snapshot).slice(5, 16))}` : ""}</span></span>`
+        : `<span class="v num" title="该场赛前没有采集到欧赔存档，不拿竞彩收盘价冒充">–</span>`}</div>`;
   if (!m) return `<div class="blk"><h3>竞彩市场 · 收盘赔率</h3>
-    <div class="hint">这场没有收盘赔率，无法计算市场概率。</div></div>`;
+    <div class="hint">这场没有竞彩收盘赔率，无法计算市场概率。</div>
+    ${eu ? euRow : ""}</div>`;
   const lineTxt = (line === null || line === undefined) ? "–"
     : (line > 0 ? "+" : "") + line;
   const side = { "3": "h", "1": "d", "0": "a" }[String(result)];
@@ -3401,11 +3577,13 @@ function jcMarketHtml(m, line, result) {
     <div class="probs">${jcProbBoxes(m.prob, m.fav)}</div>
     <div class="row"><span class="k">赔率 h / d / a</span>
       <span class="v num">${jcOddsLine(m.odds)}</span></div>
+    ${euRow}
     <div class="row"><span class="k">市场热门</span>
       <span class="v">${esc(m.fav_label)} @ ${jcOdds(m.fav_odds)} ${jcHitTag(m.hit)}</span></div>
     <div class="row"><span class="k">竞彩让球</span><span class="v num">${lineTxt}</span></div>
     <div class="row"><span class="k">返还率</span><span class="v num">${pct(m.payback)}</span></div>
-    <div class="hint" style="margin-top:8px">「市场」= 收盘赔率去水后的概率，不是模型预测；命中按真实赛果统计。</div>
+    <div class="hint" style="margin-top:8px">「市场」= 收盘赔率去水后的概率，不是模型预测；命中按真实赛果统计。
+      欧赔 = 500 平均欧赔的赛前存档，与竞彩收盘价不是同一套盘；没采集到就留「–」。</div>
     ${miss}
   </div>`;
 }
@@ -3457,7 +3635,7 @@ function jcModelHtml(md, cov) {
     <div class="row"><span class="k">LLM 方向</span>
       <span class="v">${esc(l.win || "–")}
         <span style="color:var(--acc)">${esc(l.win_pct || "")}</span> ${llmHit}</span></div>
-    <div class="hint" style="margin-top:8px">真实预测 #${esc(md.fixture_id)} ·
+    <div class="hint" style="margin-top:8px">真实预测 ·
       ${esc(md.model_group || "–")} · 匹配键：${md.match_source === "match_num" ? "场次编号+日期" : "中文队名+日期"}。
       LLM 对错位按 LLM 头，不是上面的概率头。</div>
   </div>`;
@@ -3465,6 +3643,7 @@ function jcModelHtml(md, cov) {
 
 function renderJcHistoryCard(r, cov) {
   const m = r.market, md = r.model, p = r.prediction;
+  const lc = jcLeagueColor(r.league);
   // 用户口径 2026-12-10：历史预测按比赛截止前 30 分钟的 T-30 定版展示；
   // 没有定版才用真实预测原文，最后才退回收盘五项回放。
   // 缺项由 renderPlays 显示「无」，不另算一套补上。
@@ -3497,10 +3676,11 @@ function renderJcHistoryCard(r, cov) {
   if (p) {
     const recPlays = frozenPlays || realPlays;
     const rec = recPlays ? { ...p, plays: recPlays } : p;
-    const extras = `${jcMarketHtml(m, r.line, r.result)}${md ? jcModelHtml(md, cov) : ""}`;
+    const extras = `${jcMarketHtml(m, r.line, r.result, r.eu)}${md ? jcModelHtml(md, cov) : ""}`;
     return renderRecord(rec, {
       collapsible: true, attrs, headerExtra: extra, headerTail: tail,
       extraBlocks: extras, hideInjury: true, hideDate: true,
+      hideLogos: true, leagueColor: lc,
       // 有定版/真实预测/五项回放就换成五项卡；老记录没有 plays 时保持原卡，别把页面打空。
       showPlays: !!rec.plays,
     });
@@ -3522,11 +3702,13 @@ function renderJcHistoryCard(r, cov) {
         : (m ? `<span class="tag">无五项回放</span>`
              : `<span class="tag">无胜平负赔率</span>`)}
     </summary>`;
-  return `<details class="card" ${attrs}>${head}
+  const cardCls = lc ? "card hist-mc" : "card";
+  const mcAttr = lc ? ` style="--mc:${esc(lc)}"` : "";
+  return `<details class="${cardCls}" ${attrs}${mcAttr}>${head}
     <div class="bd">
       ${(frozenPlays || realPlays) ? renderPlays(frozenPlays || realPlays, { engine: "history" }) : ""}
       <div class="grid">
-      ${jcMarketHtml(m, r.line, r.result)}
+      ${jcMarketHtml(m, r.line, r.result, r.eu)}
       ${md ? jcModelHtml(md, cov) : `<div class="blk"><h3>历史回放</h3>
         ${m ? `<div class="row"><span class="k">五项回放</span><span class="v">无</span></div>
           <div class="hint" style="margin-top:8px">这场有收盘赔率，但还没有五项回放记录。</div>`
@@ -3664,31 +3846,6 @@ async function loadJcHistory(seq) {
   }
 }
 
-function sfcHeadBar(heads) {
-  const scored = SFC_HEADS
-    .map(h => ({ ...h, ...(heads[h.key] || {}) }))
-    .filter(h => h.n && h.acc !== null && h.acc !== undefined);
-  // 🔴 最准/最差按【对率】挑，不按「错几场」的绝对值 —— 各头分母天然不同（赛事没开
-  // 赔率的场次不进市场两列的分母），比绝对值等于拿 5 场的「错 1」去赢 12 场的「错 4」。
-  let best = null, worst = null;
-  if (scored.length) {
-    best  = scored.reduce((a, b) => (b.acc > a.acc ? b : a));
-    worst = scored.reduce((a, b) => (b.acc < a.acc ? b : a));
-  }
-  const tie = best && worst && best.key === worst.key;   // 五个头一样准，就别同时描绿描红
-
-  return `<div class="heads">` + SFC_HEADS.map(h => {
-    const s = heads[h.key] || {};
-    const cls = !s.n ? ""
-      : (best && h.key === best.key ? " best"
-      : (!tie && worst && h.key === worst.key ? " worst" : ""));
-    const v = s.n
-      ? `错 ${s.wrong}<span class="sub">/${s.n} · ${pct(s.acc)} 对</span>`
-      : `<span class="sub">没有数据</span>`;
-    return `<div class="h${cls}"><div class="k">${esc(h.name)}</div><div class="v">${v}</div></div>`;
-  }).join("") + `</div>`;
-}
-
 /* 金额一律是整元。1 万以上折成「万」保留 1 位（奖金跨度 3,085 ~ 5,000,000，
    全写整数一屏都是数字），1 万以下原样带千分位。null 显示 –，绝不显示 0。 */
 // ⚠️ 比 pct/fnum 多挡一个 `v === ""`：那两个是【调用处都带守卫】的，
@@ -3720,12 +3877,12 @@ function sfcPrizeRow(d) {
 }
 
 /* 历史回测复式：用赛前收盘赔率事后复算的覆盖票，不是当时公布的原票。
-   🔴 只展示选号/覆盖场数，不把 history 奖金相乘成“收益”——复式一次中多注会
+   🔴 只展示选号/命中场数，不把 history 奖金相乘成“收益”——复式一次中多注会
    放大奖金且没扣自稀释，那个数不是 ROI。 */
 function sfcBacktestHtml(d) {
   const b = d.backtest || {};
   if (b.status === "official") return "";   // 官方原票优先，别在同一张卡里放第二张票
-  const head = `<h4>回测复式（非当时公布）</h4>`;
+  const head = `<h4>本期复式</h4>`;
   if (b.status !== "ready") {
     return `<div class="sfc-backtest">${head}<div class="sfc-note">${esc(b.error || "回测票面尚未生成")}</div></div>`;
   }
@@ -3745,15 +3902,20 @@ function sfcBacktestHtml(d) {
   }).join("");
   const hits = b.actual_hits;
   let stat;
-  if (hits !== null && hits !== undefined) stat = `实际覆盖 <b>${hits}/14</b>`;
+  if (hits !== null && hits !== undefined) stat = `实际命中 <b>${hits}/14</b>`;
   else if (d.drawn) stat = "赛果含取消/延期，未结算";
   else stat = "未开奖，开奖后回填";
   const prize = b.prize_level ? ` · ${esc(b.prize_level)}（不折算奖金）` : "";
+  // 赔率来源统一说“赛前收盘赔率”：Pinnacle/庄家盘这些名字会员看不懂。
+  const srcLabel = /pinnacle|庄家/i.test(String(b.source_label || ""))
+    ? "赛前收盘赔率" : (b.source_label || "赛前收盘赔率");
+  // 覆盖 = 14 场都有选号，本来就是 14/14；expected_hits 是概率加权的预计命中场数。
+  const coverN = ms.length || 14;
   return `<div class="sfc-backtest">${head}
-    <div class="sfc-ticket-line">按 <b>${esc(b.source_label || "赛前收盘赔率")}</b> 回算
+    <div class="sfc-ticket-line">按 <b>${esc(srcLabel)}</b> 回算
       · <b>${b.notes}</b> 注 / <b>¥${b.cost}</b>
       · ${b.n_triple} 场三选 + ${b.n_double} 场双选 + ${b.n_single} 场单挑
-      · 期望覆盖 <b>${b.expected_hits ?? "–"}</b> 场</div>
+      · 覆盖 <b>${coverN}/14</b> 场</div>
     <div class="sfc-ticket-chips">${chips}</div>
     <div class="sfc-ticket-line">${stat}${prize}</div>
     <div class="sfc-note">${esc(b.note || "")}</div></div>`;
@@ -3798,10 +3960,12 @@ function sfcTicketLine(t, actual) {
   const d = t.n_double ? `${t.n_double} 场双选` : "";
   const s = t.n_single ? `${t.n_single} 场单挑` : "";
   const dist = [n, d, s].filter(Boolean).join(" + ") || "–";
+  // 覆盖 = 每场都买了；预计命中才是概率加权后的场数，两者不能混着叫“覆盖”。
+  const coverN = Array.isArray(t.per_match) && t.per_match.length ? t.per_match.length : 14;
   const parts = [
     `<b>${t.notes}</b> 注 / <b>${yuan(t.cost)}</b>`,
     dist,
-    `目标 <b>14/14</b> · 期望覆盖 <b>${fnum(t.expected_hits)}</b> 场`,
+    `覆盖 <b>${coverN}/14</b> 场`,
   ];
   if (actual !== null && actual !== undefined) parts.push(`实际中 <b>${actual}</b> 场`);
   return `<div class="sfc-ticket-line">${parts.join(" · ")}</div>`;
@@ -4144,7 +4308,7 @@ async function loadSfcCurrent() {
 function sfcOfficialHtml(off, matches) {
   if (!off || !off.ticket) {
     return `<h4>当时公布给会员的票</h4>
-      <div class="hint">该期没有公共结果存档（公共结果功能上线前的期次）。</div>`;
+      <div class="hint">这期没有当时公布的原票存档：当时未成功出票/公布，或公共结果功能尚未上线。不能用赛后回算的票代替当时票面。</div>`;
   }
   const ot = off.ticket || {};
   const os = off.settle || {};
@@ -4166,6 +4330,9 @@ function sfcOfficialHtml(off, matches) {
 
 function renderSfcLatest(d) {
   const latest = d.latest || {};
+  // 没有当时公布的原票：不做复盘卡。无票就没有真实票面可复盘，
+  // 赛后回算也不放在会员复盘位（历史回测另有独立入口）。
+  if (!latest.official) return "";
   if (latest.status !== "ready" || !latest.ticket) {
     return `<section class="card rev sfc-latest">
       <div class="rh"><span class="iss">上一期复盘${latest.issue ? ` · 第 ${esc(latest.issue)} 期` : ""}</span></div>
@@ -4191,13 +4358,7 @@ function renderSfcLatest(d) {
   const okCount = (latest.matches || []).filter(m => m.review_type === "ok").length;
   const cov = latest.facts_coverage || {};
   const covTxt = `赛后事实：事件 ${cov.events || 0}/14 · 首发 ${cov.lineups || 0}/14 · 统计 ${cov.statistics || 0}/14 · 球员 ${cov.players || 0}/14`;
-  return `<section class="card rev sfc-latest" data-issue="${esc(latest.issue)}">
-    <div class="rh">
-      <span class="iss">上一期复盘 · 第 ${esc(latest.issue)} 期</span>
-      <span class="tag">14/14 赛果</span>
-      <span class="off">停售 ${esc(fmtDate(latest.sale_end))}</span>
-      <span class="off">开奖 ${esc(fmtDate(latest.draw_time))}</span>
-    </div>
+  const ticketBlock = `
     ${sfcTicketLine(t, actual)}
     ${sfcTicketChips(t, latest.matches)}
     <div class="sfc-ticket-line">
@@ -4205,14 +4366,25 @@ function renderSfcLatest(d) {
       · 盘口 ${esc(t.odds_src === "pinnacle" ? "Pinnacle 整体回算" : t.odds_src === "jc" ? "赛事盘" : t.odds_src || "–")}
     </div>
     ${t.review_note ? `<div class="sfc-note">${esc(t.review_note)}</div>` : ""}
-    <div class="sfc-note">按赛前收盘赔率回算，不是当时实票；复式长期期望为负，本卡不是购彩建议。${esc(covTxt)}</div>
-    ${sfcOfficialHtml(latest.official, latest.matches)}
+    <div class="sfc-note">按赛前收盘赔率回算，不是当时实票；复式长期期望为负，本卡不是购彩建议。${esc(covTxt)}</div>`;
+  const reviewBlock = `
     <h4>错在哪（${reviews.length} 场）${okCount ? ` · 其余 ${okCount} 场最热单挑命中` : ""}</h4>
     <div class="sfc-review-list">
       ${reviews.length ? reviews.map(sfcReviewItem).join("")
         : '<div class="hint">这期没有漏场，也没有需要复式救回的场次。</div>'}
     </div>
-    ${sfcStatsHtml(latest.stats)}
+    ${sfcStatsHtml(latest.stats)}`;
+
+  return `<section class="card rev sfc-latest" data-issue="${esc(latest.issue)}">
+    <div class="rh">
+      <span class="iss">上一期复盘 · 第 ${esc(latest.issue)} 期</span>
+      <span class="tag">14/14 赛果</span>
+      <span class="off">停售 ${esc(fmtDate(latest.sale_end))}</span>
+      <span class="off">开奖 ${esc(fmtDate(latest.draw_time))}</span>
+    </div>
+    ${ticketBlock}
+    ${sfcOfficialHtml(latest.official, latest.matches)}
+    ${reviewBlock}
   </section>`;
 }
 
@@ -4290,19 +4462,42 @@ function renderSfcHistoryGroups(rows) {
 
 /* 一期一卡（可折叠）：summary 直接给期号/已出赛果场次/五个头各自的错场数，
    展开才是奖金、头级条、复盘要点和 14 场明细。 */
+/* 历史胜负14的欧赔格：只回存档时抓到的庄家盘 Pinnacle（mkt_*）。
+   没抓到的期/场次显示「–」，不拿体彩盘（had_*）冒充欧赔。 */
+function sfcEuCell(m) {
+  const x = m && m.mkt;
+  if (!x || x.h == null || x.d == null || x.a == null) return `<span class="off">–</span>`;
+  return `<span class="eu-row" title="欧赔：主胜 / 平 / 客胜（存档 Pinnacle）">
+    <b>${fnum(x.h)}</b><span class="eu-sep">/</span>
+    <b>${fnum(x.d)}</b><span class="eu-sep">/</span>
+    <b>${fnum(x.a)}</b></span>`;
+}
+
 function renderSfcIssue(d) {
-  const rows = (d.matches || []).map(m => {
+  const face = sfcTicketFace(d);
+  const stats = sfcTicketStats(d);
+  const rows = (d.matches || []).map((m, mi) => {
     const res = m.result
       ? `<b>${esc(SFC_RES[m.result] || m.result)}</b>` + (m.result_src === "fixtures"
           ? ` <span class="fid" title="赛事彩果还没抓到，这个是用 fixtures 的比分推的">推</span>` : "")
       : `<span class="off">未开</span>`;
 
-    const cells = SFC_HEADS.map(h => {
-      const c = (m.cells || {})[h.key] || {};
-      if (!c.pick) return `<td class="off" data-label="${esc(h.name)}">–</td>`;
-      const cls = c.hit === true ? "hit" : c.hit === false ? "miss" : "none";
-      return `<td data-label="${esc(h.name)}"><span class="pk ${c.pick} ${cls}">${SFC_DIR[c.pick]}</span></td>`;
-    }).join("");
+    // 有本期复式就逐场显示票面的 310 选号：每场必然有一个对/错，避免
+    // 赛事盘只覆盖 7 场时 4+3 让会员以为总场次不是 14。
+    const cells = face.length
+      ? (() => {
+          const sel = String(face[mi] || "");
+          if (!sel) return `<td class="off" data-label="赛前">–</td>`;
+          const hit = m.result ? sel.includes(String(m.result)) : null;
+          const cls = hit === true ? "hit" : hit === false ? "miss" : "none";
+          return `<td data-label="赛前"><span class="pk ${sel.length > 1 ? "multi " : ""}${cls}">${esc(sel)}</span></td>`;
+        })()
+      : SFC_HEADS.map(h => {
+          const c = (m.cells || {})[h.key] || {};
+          if (!c.pick) return `<td class="off" data-label="赛前">–</td>`;
+          const cls = c.hit === true ? "hit" : c.hit === false ? "miss" : "none";
+          return `<td data-label="赛前"><span class="pk ${c.pick} ${cls}">${SFC_DIR[c.pick]}</span></td>`;
+        }).join("");
 
     // 与赛事页同一个 jump 模式：编号可点，直达「预测」页重跑这场
     const numCell = m.fixture_id
@@ -4310,27 +4505,42 @@ function renderSfcIssue(d) {
             title="在「预测」页跑这场">${esc(m.no)}</a>`
       : esc(m.no);
 
+    // 排序固定为【比分 → 赛前 → 赛后】；欧赔作为参考补充放在最后，
+    // 不打断先看比分、再看票面、最后看彩果的顺序。
     return `<tr>
-      <td class="mnum" data-label="场次">${numCell}
-        ${m.fixture_id ? `<div class="fid">#${esc(m.fixture_id)}</div>` : ""}</td>
+      <td class="mnum" data-label="场次">${numCell}</td>
       <td data-label="对阵">${esc(m.home)} <span class="off">vs</span> ${esc(m.away)}</td>
-      <td data-label="赛果">${res}</td>
       <td data-label="比分">${esc(m.score || "–")}</td>
       ${cells}
+      <td data-label="赛后">${res}</td>
+      <td data-label="欧赔">${sfcEuCell(m)}</td>
     </tr>`;
   }).join("");
 
   const bullets = (d.bullets || []).map(b => {
     const s = String(b);
-    return `<li${s.startsWith("⚠️") ? ' class="warn"' : ""}>${esc(s)}</li>`;
+    const html = esc(s)
+      .replace(/✓/g, '<span class="sfc-ok">✓</span>')
+      .replace(/✗/g, '<span class="sfc-bad">✗</span>');
+    return `<li${s.startsWith("⚠️") ? ' class="warn"' : ""}>${html}</li>`;
   }).join("");
 
-  const headTags = SFC_HEADS.map(h => {
-    const s = (d.heads || {})[h.key] || {};
-    return s.n
-      ? `<span class="tag sfc-h">${esc(h.name)} 错 <b>${s.wrong}</b><span class="off">/${s.n}</span></span>`
-      : `<span class="tag off">${esc(h.name)} 无数据</span>`;
-  }).join("");
+  let headTags;
+  if (stats) {
+    headTags = `<span class="tag sfc-h">赛事盘 <b><span class="sfc-ok">✓</span> ${stats.right}</b>`
+      + `<span class="off"> · <span class="sfc-bad">✗</span> ${stats.wrong}`
+      + (stats.pending ? ` · 未出 ${stats.pending}` : "") + `</span></span>`;
+  } else {
+    headTags = SFC_HEADS.map(h => {
+      const s = (d.heads || {})[h.key] || {};
+      const pending = Math.max(0, (d.matches || []).length || 14) - (s.n || 0);
+      return s.n
+        ? `<span class="tag sfc-h">${esc(h.name)} <b><span class="sfc-ok">✓</span> ${s.right}</b>`
+          + `<span class="off"> · <span class="sfc-bad">✗</span> ${s.wrong}`
+          + (pending ? ` · 未出 ${pending}` : "") + `</span></span>`
+        : `<span class="tag off">${esc(h.name)} –</span>`;
+    }).join("");
+  }
 
   // 2026-12-11：已停售但还没开奖的期也进历史；drawn=false 时不能把 0/14
   // 写成「已出赛果」，否则用户会以为数据丢了。
@@ -4353,15 +4563,11 @@ function renderSfcIssue(d) {
     <div class="bd">
       ${sfcPrizeRow(d)}
       ${sfcBacktestHtml(d)}
-      <h4>头级（错 / 已判）</h4>
-      ${sfcHeadBar(d.heads || {})}
-      <h4>复盘</h4>
-      <ul>${bullets}</ul>
+      ${sfcIssueReviewHtml(d) || `<h4>复盘</h4><ul>${bullets}</ul>`}
       <h4>本期 ${(d.matches || []).length} 场明细</h4>
       <div class="tscroll">
       <table class="rtable">
-        <thead><tr><th>场次</th><th>对阵</th><th>赛果</th><th>比分</th>
-          ${SFC_HEADS.map(h => `<th>${esc(h.name)}</th>`).join("")}</tr></thead>
+        <thead><tr><th>场次</th><th>对阵</th><th>比分</th><th>赛前</th><th>赛后</th><th><span class="eu-tag" title="欧洲盘（Pinnacle）存档赔率">欧</span>赔</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
       </div>

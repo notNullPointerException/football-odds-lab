@@ -323,4 +323,12 @@ def sfc_result_sync_job(db=None):
     r = sync_sfc_history()
     logger.info(f"多场预测赛果同步: {r['pages']} 页 / {r['issues']} 期 / {r['matches']} 场"
                 + (f" (第 {r['failed_page']} 页失败)" if r["failed_page"] else ""))
+    # 复盘的主触发：彩果一落库就检查，而不是等 10:45 那个固定钟点。
+    # 惰性 import 避免 history ↔ review 两个服务在模块加载期互相拖入。
+    try:
+        from app.services.sfc_review_service import maybe_start_review_async
+        rr = maybe_start_review_async()
+        logger.info(f"赛果同步后复盘触发: {rr}")
+    except Exception as e:
+        logger.warning(f"赛果同步后复盘触发失败(不影响赛果落库): {type(e).__name__}: {e}")
     return r

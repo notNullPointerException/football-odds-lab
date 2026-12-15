@@ -34,8 +34,8 @@ SOURCE_LABEL = {
     "mkt": "庄家收盘赔率",
     "pinnacle": "Pinnacle 收盘赔率",
 }
-NOTE = ("用赛前收盘赔率事后复算的覆盖票，不是当时公布的票。"
-        "只核对覆盖场数，不按历史奖金折算收益（复式一次中多注会放大奖金，"
+NOTE = ("按赛前收盘赔率回算的本期复式票面；开奖后按赛果逐场复盘。"
+        "只核对命中场数，不按历史奖金折算收益（复式一次中多注会放大奖金，"
         "且没有扣自稀释）。")
 
 
@@ -335,5 +335,5 @@ def stats(limit: int | None = None) -> dict:
         "sources": src, "hits": dict(sorted(hits.items())),
         "avg_expected_hits": round(sum(exp) / len(exp), 3) if exp else None,
         "avg_actual_hits": round(sum(act) / len(act), 3) if act else None,
-        "note": "只统计覆盖场数；不把历史奖金相乘当 ROI（未扣自稀释，H0-2 仍为负期望）",
+        "note": "只统计命中场数；不把历史奖金相乘当 ROI（未扣自稀释，H0-2 仍为负期望）",
     }

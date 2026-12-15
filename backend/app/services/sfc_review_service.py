@@ -4,7 +4,7 @@
 设计口径（2026-12-08 用户确认，后续两次修正）：
   · 复盘看【最近已开奖】那一期，不是还在售的当前期。
   · 胜负14 必须有复式；不限制复式场数，限制【价格区间】：¥128 ~ ¥512。
-    目标始终瞄准 14/14：在 ¥512 上限内把期望覆盖堆到最高（同覆盖取更便宜）。
+    目标始终瞄准 14/14：在 ¥512 上限内把预计命中堆到最高（同命中取更便宜）。
   · 本期复式【不再是独立赔率票】，而是“分析 14 场赛事”按钮跑出来的
     predictions 组合成的票；不限制复式场数，按每场难度动态选 k∈{1,2,3}。
   · 2026-12-08 用户最终定稿：**只有 admin 能跑本期 14 场分析**；
@@ -99,8 +99,8 @@ _DDL = [
         n_double INT NOT NULL DEFAULT 0,
         n_triple INT NOT NULL DEFAULT 0,
         n_single INT NOT NULL DEFAULT 0,
-        expected_hits DECIMAL(5,2) NULL COMMENT '期望覆盖场数',
-        actual_hits INT NULL COMMENT '实际覆盖场数(仅已开奖)',
+        expected_hits DECIMAL(5,2) NULL COMMENT '预计命中场数',
+        actual_hits INT NULL COMMENT '实际命中场数(仅已开奖)',
         prize_level VARCHAR(64) NULL,
         prize_amount DECIMAL(14,2) NULL,
         odds_src VARCHAR(24) NULL,
@@ -855,8 +855,8 @@ def _coverage_note(ticket: dict, actual: list[str | None]) -> str:
     if triples:
         return (f"票面把三选放在第 {'、'.join(map(str, triples))} 场；"
                 f"真正漏掉的是第 {miss_desc} 场。"
-                f"期望覆盖是按赛前概率分配的，不是按赛果；这期说明复式没覆盖到冷门方向。")
-    return f"票面没有三选，漏掉第 {miss_desc} 场；复式覆盖不足。"
+                f"预计命中是按赛前概率算的，不是按赛果；这期说明复式没选到冷门方向。")
+    return f"票面没有三选，漏掉第 {miss_desc} 场；复式没兜住。"
 
 
 def _ticket_row(issue: str, kind: str, ticket: dict, odds: dict,
@@ -2055,14 +2055,98 @@ def start_review_async(issue: str | None = None) -> dict:
     return {"status": "started", "issue": issue}
 
 
+REVIEW_LOOKBACK_DAYS = 7
+REVIEW_CANDIDATE_LIMIT = 5
+
+
+def latest_reviewable_issue(limit: int = REVIEW_CANDIDATE_LIMIT,
+                            lookback_days: int = REVIEW_LOOKBACK_DAYS) -> str | None:
+    """最近可复盘的期：已开奖、14 场彩果齐、还没有 ready 复盘。
+
+    不只看 latest_drawn_issue：如果最新一期有一场延期 1~2 天，它会暂时
+    “开奖了但彩果不齐”；等它补齐的同时，更早一期仍然可以复盘。
+    只看最近 7 天、最多 5 期，避免把历史欠账一次全翻出来烧 API。
+    """
+    _ensure_once()
+    cutoff = datetime.now() - timedelta(days=max(1, int(lookback_days)))
+    with SessionLocal() as db:
+        issues = [str(r[0]) for r in db.execute(text("""
+            SELECT i.issue FROM sfc_issues i
+            WHERE COALESCE(i.lottery_draw_result, '') <> ''
+              AND i.sale_end IS NOT NULL AND i.sale_end >= :cutoff
+              AND NOT EXISTS (
+                  SELECT 1 FROM sfc_tickets t
+                  WHERE t.issue = i.issue AND t.kind='review' AND t.status='ready')
+            ORDER BY i.sale_end DESC, i.issue DESC
+            LIMIT :n
+        """), {"cutoff": cutoff, "n": max(1, int(limit))}).fetchall()]
+        for issue in issues:
+            rows = _match_rows(db, issue)
+            if len(rows) == 14 and all(x is not None for x in _actual_results(rows)):
+                return issue
+    return None
+
+
+def maybe_start_review_async(issue: str | None = None,
+                             error_cooldown_minutes: int = 0) -> dict:
+    """检查“已开奖 + 14 场彩果齐 + 还没有 ready 复盘”，满足才真正开跑。
+
+    这是复盘的主触发。不能只靠每天 10:45：官方彩果可能在 11 点甚至更晚才发布，
+    到点任务已经空跑过了；赛果同步一落库就触发，才和开奖时间解耦。
+    失败（赔率不齐/事实抓不到）会留下 error 票；定时巡检用
+    error_cooldown_minutes 防止每 10 分钟重复烧 API。
+    """
+    _ensure_once()
+    issue = issue or latest_reviewable_issue()
+    if not issue:
+        return {"status": "skipped", "reason": "no_reviewable_issue"}
+    with SessionLocal() as db:
+        row = db.execute(text(
+            "SELECT status, generated_at FROM sfc_tickets "
+            "WHERE issue=:i AND kind='review' LIMIT 1"), {"i": issue}).mappings().first()
+        if row:
+            if row["status"] == "ready":
+                return {"status": "skipped", "reason": "ready", "issue": issue}
+            created = _dt(row.get("generated_at"))
+            if (row["status"] == "error" and error_cooldown_minutes > 0
+                    and created):
+                age = datetime.now() - created
+                if age < timedelta(minutes=error_cooldown_minutes):
+                    return {"status": "skipped", "reason": "error_cooldown",
+                            "issue": issue}
+        rows = _match_rows(db, issue)
+    if len(rows) != 14 or any(x is None for x in _actual_results(rows)):
+        return {"status": "skipped", "reason": "results_incomplete", "issue": issue}
+    return start_review_async(issue)
+
+
+def review_watch_job(db=None) -> dict:
+    """每 10 分钟轻量巡检：彩果一旦入库就复盘，不再依赖某个固定钟点。
+
+    开奖时间不固定（10:30、11:00、甚至下午），10:45 只能当兜底。
+    这里只在本地库检查，不访问上游；真正拉彩果仍由赛果同步任务负责。
+    """
+    try:
+        r = maybe_start_review_async(error_cooldown_minutes=60)
+        if r.get("status") == "started":
+            logger.info(f"SFC 复盘巡检触发 issue={r.get('issue')}")
+        return r
+    except Exception as e:
+        logger.warning(f"SFC 复盘巡检失败: {type(e).__name__}: {e}")
+        return {"status": "error", "error": f"{type(e).__name__}: {e}"}
+
+
 def sfc_review_job(db=None):
-    """每天 10:45：只补最近已开奖且还没有复盘的一期。
+    """每天 10:45 兜底：补最近可复盘、但还没有 ready 复盘的一期。
+
+    用 latest_reviewable_issue 而不是 latest_drawn_issue：最新一期如果
+    有延期场次（彩果 1~2 天才齐），不能把更早一期的复盘也堵住。
 
     scheduler 的 run_task_with_log 固定以 sync_fn(db) 调用；保留 db=None
     兜底，CLI/测试直接调用时自己开 session。
     """
     try:
-        issue = latest_drawn_issue()
+        issue = latest_reviewable_issue()
         if not issue:
             return
         own = db is None

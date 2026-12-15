@@ -1242,7 +1242,7 @@ def _save_prediction(db, fixture, xgb, llm, odds, model_group, jc_pick=None,
 
     # SFC 自动回写
     try:
-        _sync_to_sfc_if_needed(db, fixture['id'], xgb_result, llm if 'llm' in dir() else {})
+        _sync_to_sfc_if_needed(db, fixture['id'], xgb, llm or {})
     except Exception as _e:
         logger.warning(f"SFC auto-sync skipped: {_e}")
 

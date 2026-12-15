@@ -101,6 +101,8 @@ def desktop():
     pg = Page(9337, "/tmp/jc-picks-desktop")
     try:
         check("赛事页盘口加载", bool(open_jc(pg)))
+        pg.wait("(() => {const i=document.querySelector('#jc-out tbody tr .lg-ico');"
+                "return !i || (i.complete && i.naturalWidth>0);})()", 10)
         navs = pg.js("[...document.querySelectorAll('nav button[data-tab]')].map(b=>b.textContent.trim())")
         check("菜单显示竞彩/胜负14场", "竞彩" in navs and "胜负14场" in navs and "体彩" not in "".join(navs), navs)
         check("客服按钮是耳机客服图标",
@@ -108,7 +110,113 @@ def desktop():
                     "return !!i && i.getAttribute('src').indexOf('cs-support.svg')>=0"
                     " && i.complete && i.naturalWidth>0;})()"),
               pg.js("document.querySelector('#cs-btn img')?.getAttribute('src')"))
-        check("精选卡出现", bool(pg.wait("!!document.querySelector('#jc-picks .picks')", 15)))
+        theme = pg.js("""(() => {
+          const ms=currentJcDay()?.matches||[];
+          const rows=[...document.querySelectorAll('#jc-out tbody tr')];
+          const r=rows[0], m=ms[0], img=r?.querySelector('.lg-ico');
+          return {
+            n:ms.length, rows:rows.length,
+            withColor:ms.filter(x=>x.league_color).length,
+            colored:rows.filter(x=>x.classList.contains('jc-mc')).length,
+            tagged:rows.filter(x=>x.querySelector('.lg-tag')).length,
+            firstColor:(m?.league_color||'').toUpperCase(),
+            firstVar:(r?getComputedStyle(r).getPropertyValue('--mc').trim():'').toUpperCase(),
+            firstLogo:img?.getAttribute('src')||null,
+            firstLogoLoaded:!img || (img.complete && img.naturalWidth>0),
+            firstDot:!!r?.querySelector('.lg-dot')
+          };
+        })()""")
+        check("每场都有联赛专属色条",
+              theme["colored"] == theme["withColor"] == theme["n"], theme)
+        check("每场都有联赛小图标或色点",
+              theme["tagged"] == theme["n"] and theme["rows"] == theme["n"]
+              and (bool(theme["firstLogo"]) or theme["firstDot"]), theme)
+        check("行首色条直接使用上游 backColor",
+              bool(theme["firstColor"]) and theme["firstColor"] == theme["firstVar"], theme)
+        check("联赛图标走本地静态地址且已加载",
+              not theme["firstLogo"] or
+              (theme["firstLogo"].startswith("/league-logos/")
+               and theme["firstLogo"].endswith(".png")
+               and theme["firstLogoLoaded"]), theme)
+        # 欧赔列：体彩官网不返回欧赔，值来自 predictions 的 Pinnacle；
+        # 没抓到的场次必须是「欧 –」，不能拿旁边竞彩盘冒充满。
+        eu = pg.js("""(() => {
+          const ms=currentJcDay()?.matches||[];
+          const rows=[...document.querySelectorAll('#jc-out tbody tr')];
+          const ths=[...document.querySelectorAll('#jc-out thead th')].map(x=>x.textContent.trim());
+          let bad=0, noCell=0, shown=0;
+          rows.forEach((r,i) => {
+            const m=ms[i]||{};
+            const td=r.querySelector('td[data-label="欧赔"]');
+            if (!td) { noCell++; return; }
+            const tag=td.querySelector('.eu-tag');
+            if (m.eu && m.eu.h != null) {
+              shown++;
+              const vals=[...td.querySelectorAll('.eu-row b')].map(x=>x.textContent.trim());
+              const want=[m.eu.h,m.eu.d,m.eu.a].map(v=>Number(v).toFixed(2));
+              if (!tag || vals.join('|') !== want.join('|')) bad++;
+            } else {
+              if (!/欧\\s*–/.test(td.textContent) || tag) bad++;
+            }
+          });
+          return {n:ms.length, rows:rows.length, withEu:ms.filter(m=>m.eu).length,
+                  shown, bad, noCell, ths};
+        })()""")
+        check("竞彩页有欧赔列且带「欧」标记",
+              eu["ths"].count("欧赔") == 1, eu)
+        check("欧赔逐场与接口一致、没数据写「欧 –」",
+              eu["noCell"] == 0 and eu["bad"] == 0
+              and eu["shown"] == eu["withEu"] and eu["rows"] == eu["n"], eu)
+        # 欧赔已经改成 500 的实时平均欧赔（不再靠 API-Football 预测快照）；
+        # 页面必须把来源标出来，不能拿存档 Pinnacle 冒充实时源。
+        src = pg.js("""(() => {
+          const ms=currentJcDay()?.matches||[];
+          const rows=[...document.querySelectorAll('#jc-out tbody tr')];
+          let live=0, bad=0;
+          rows.forEach((r,i) => {
+            const e=(ms[i]||{}).eu;
+            if (!e || e.source !== '500') return;
+            live++;
+            const td=r.querySelector('td[data-label="欧赔"]');
+            if (!td || !td.textContent.includes('平均欧赔')) bad++;
+          });
+          return {live, bad, withEu: ms.filter(m=>m.eu).length};
+        })()""")
+        check("欧赔走500实时平均欧赔并标出来源",
+              src["live"] > 0 and src["live"] == src["withEu"] and src["bad"] == 0, src)
+        check("欧赔没有拿竞彩盘冒充",
+              pg.js("""(() => {
+                const ms=currentJcDay()?.matches||[];
+                const rows=[...document.querySelectorAll('#jc-out tbody tr')];
+                return rows.every((r,i) => {
+                  const m=ms[i]||{};
+                  const td=r.querySelector('td[data-label="欧赔"]');
+                  if (m.eu) return td.querySelectorAll('.eu-row b').length === 3;
+                  return td.textContent.indexOf('@') < 0;
+                });
+              })()"""))
+        # 精选是按历史同赔区间算出来的，某些时段可能一场都不满足。
+        # 没有精选时用当前销售日一场真实比赛造一张卡，专门验证卡片渲染接线；
+        # 有精选就按真实数据测，不写库、不改接口。
+        real_picks = pg.js("(jc.payload.picks||[]).length")
+        if not real_picks:
+            pg.js("""(() => {
+              const d=currentJcDay();
+              const m=(d?.matches||[]).find(x=>x.eu) || (d?.matches||[])[0];
+              if (!m) return 0;
+              jc.payload.picks=[{
+                match_num:m.match_num, league:m.league, league_color:m.league_color,
+                league_logo:m.league_logo, home:m.home, away:m.away, kickoff:m.kickoff,
+                side_label:'主胜', odds:(m.had&&m.had.h)||2.0,
+                tier:'A', tier_label:'高命中', hist_n:100, hist_rate:0.7,
+                ci_low:0.6, ci_high:0.8, single:false, fixture_id:m.fixture_id
+              }];
+              renderJcPicks();
+              renderJcMatches();   // 行内「精选」角标跟 picks 一起重画
+              return 1;
+            })()""")
+        check("精选卡出现", bool(pg.wait("!!document.querySelector('#jc-picks .picks')", 15)),
+              "真实精选 %s 张" % real_picks)
         n = pg.js("document.querySelectorAll('#jc-picks .pick').length")
         check("精选卡片数量 = 接口返回", n == pg.js("(jc.payload.picks||[]).length"), n)
         check("精选卡有样本说明", "样本" in (pg.js("document.querySelector('#jc-picks .picks-head')?.textContent") or ""))
@@ -123,22 +231,58 @@ def desktop():
                   tier:c.querySelector('.tier')?.textContent.trim()};})()""")
         check("首张卡有档位/对阵/赔率/命中率",
               bool(first) and first["tier"] and "历史命中" in first["txt"] and "vs" in first["txt"], first)
+        pe = pg.js("""(() => {
+          const p=(jc.payload.picks||[])[0]||{};
+          const c=document.querySelector('#jc-picks .pick');
+          const line=c?.querySelector('.p-eu');
+          const eu=(jc.payload.days||[]).flatMap(d=>d.matches||[])
+            .find(m=>m.match_num===p.match_num)?.eu;
+          return {has:!!line,
+                  vals:[...(line?line.querySelectorAll('b'):[])].map(x=>x.textContent.trim()),
+                  want:eu?[eu.h,eu.d,eu.a].map(v=>Number(v).toFixed(2)):null,
+                  src:line?.querySelector('.p-eu-src')?.textContent||''};
+        })()""")
+        check("精选卡欧赔与接口一致（无数据不显示空行）",
+              (pe["want"] and pe["has"] and pe["vals"] == pe["want"]
+               and "平均欧赔" in pe["src"])
+              or (not pe["want"] and not pe["has"]), pe)
+        pt = pg.js("""(() => {
+          const p=(jc.payload.picks||[])[0]||{};
+          const c=document.querySelector('#jc-picks .pick');
+          const img=c?.querySelector('.lg-ico');
+          return {color:(p.league_color||'').toUpperCase(),
+                  varColor:(c?getComputedStyle(c).getPropertyValue('--mc').trim():'').toUpperCase(),
+                  themed:!!c?.classList.contains('lg-themed'),
+                  tag:!!c?.querySelector('.lg-tag'),
+                  logo:img?.getAttribute('src')||null,
+                  dot:!!c?.querySelector('.lg-dot')};
+        })()""")
+        check("精选卡也带联赛专属色与图标",
+              pt["themed"] and pt["tag"] and bool(pt["color"])
+              and pt["varColor"] == pt["color"]
+              and (bool(pt["logo"]) or pt["dot"]), pt)
         check("精选卡单关角标数量 = 接口返回",
               pg.js("document.querySelectorAll('#jc-picks .single-badge').length") ==
               pg.js("(jc.payload.picks||[]).filter(p=>p.single).length") and
               pg.js("document.querySelectorAll('#jc-picks .single-note').length") == 0,
               (pg.js("document.querySelectorAll('#jc-picks .single-badge').length"),
                pg.js("document.querySelectorAll('#jc-picks .single-note').length")))
-        check("比赛行有精选角标", pg.js("document.querySelectorAll('#jc-out .pick-badge').length") >= 1,
-              pg.js("document.querySelectorAll('#jc-out .pick-badge').length"))
+        # 角标只加在当前销售日里出现的精选场次上；精选可能来自别的销售日
+        # （例如周末场），不能按全部 picks 断言必有一个角标。
+        exp_badges = pg.js("""(() => {
+          const cd=currentJcDay()||{matches:[]};
+          const nums=new Set((cd.matches||[]).map(m=>m.match_num));
+          return (jc.payload.picks||[]).filter(p=>nums.has(p.match_num)).length;
+        })()""")
         badges = pg.js("document.querySelectorAll('#jc-out .pick-badge').length")
         picks = pg.js("(jc.payload.picks||[]).length")
+        check("比赛行精选角标数量 = 当日精选", badges == exp_badges, (badges, exp_badges))
         # 角标只加在当前销售日里出现的精选场次上，所以 <= 精选总数
         check("角标数不超过精选数且都带提示",
               badges <= picks and pg.js("[...document.querySelectorAll('#jc-out .pick-badge')].every(b=>b.title.includes('同赔区间历史'))"), (badges, picks))
-        exp_single = pg.js("(jc.payload.days||[]).flatMap(d=>d.matches||[]).filter(m=>(m.single_pools||[]).length).length")
+        exp_single = pg.js("(currentJcDay()?.matches||[]).reduce((n,m)=>n+(m.single_pools||[]).length,0)")
         got_single = pg.js("document.querySelectorAll('#jc-out .single-badge').length")
-        check("比赛行单关角标数量 = 接口返回", (got_single or 0) == exp_single, (got_single, exp_single))
+        check("单关赔率格数量 = 接口返回", (got_single or 0) == exp_single, (got_single, exp_single))
         check("单关角标提示写清单关玩法",
               pg.js("[...document.querySelectorAll('#jc-out .single-badge')].every(b=>b.title.startsWith('单关'))"))
         check("单关角标是红色",
@@ -148,12 +292,29 @@ def desktop():
 
         # 点首张卡 → 预测页 + 填入 fixture id（会员门槛在这里已被 ensureMember 拦，
         # 本测试 stub 成已登录会员，单独验证点击接线；门槛本身在会员测试覆盖）
-        fid = first["fid"]
-        pg.js("window.ensureMember = async () => ({ok: true}); 1")
-        pg.js("document.querySelector('#jc-picks .pick').click(); 1")
-        ok = pg.wait(f"(document.getElementById('fid').value === '{fid}' && !document.getElementById('tab-predict').hidden)", 8)
-        check("点精选卡进入预测页并载入 fixture", bool(ok),
-              pg.js("document.getElementById('fid')?.value"))
+        # 精选来自历史同赔场次，当前销售日里可能一个都没解析到 fixture_id，
+        # 这时卡是 div、本来就不能点；用当前销售日的一场补一个 id 再渲染，
+        # 保证无论数据如何都能测到「a.pick[data-fid] → 预测页」这根接线。
+        link = pg.js("""(() => {
+          const a=document.querySelector('#jc-picks a.pick[data-fid]');
+          if (a) return {fid:a.dataset.fid};
+          // 本地 fixture 没同步时（新销售日常见）用固定假 id，
+          // 只验证 a[data-fid] → 预测页这根接线；预测请求本身不参与断言。
+          const m=(jc.payload.days||[]).flatMap(d=>d.matches||[]).find(x=>x.fixture_id)
+            || (jc.payload.days||[]).flatMap(d=>d.matches||[])[0];
+          const p=(jc.payload.picks||[])[0];
+          if (!m || !p) return null;
+          p.fixture_id=m.fixture_id || 900001; renderJcPicks();
+          return {fid:String(p.fixture_id)};
+        })()""")
+        check("精选卡点击接线可测", bool(link), link)
+        if link:
+            fid = link["fid"]
+            pg.js("window.ensureMember = async () => ({ok: true}); 1")
+            pg.js("document.querySelector('#jc-picks a.pick[data-fid]').click(); 1")
+            ok = pg.wait(f"(document.getElementById('fid').value === '{fid}' && !document.getElementById('tab-predict').hidden)", 8)
+            check("点精选卡进入预测页并载入 fixture", bool(ok),
+                  pg.js("document.getElementById('fid')?.value"))
     finally:
         pg.close()
 
@@ -166,11 +327,40 @@ def mobile():
               pg.wait("!!document.querySelector('#jc-out .rtable tbody tr')", 10) and
               pg.js("getComputedStyle(document.getElementById('jc-picks')).display") == "none",
               pg.js("document.getElementById('jc-picks') ? getComputedStyle(document.getElementById('jc-picks')).display : null"))
+        mt = pg.js("""(() => {
+          const ms=currentJcDay()?.matches||[];
+          const rows=[...document.querySelectorAll('#jc-out tbody tr')];
+          const r=rows[0], m=ms[0];
+          return {n:ms.length,
+                  colored:rows.filter(x=>x.classList.contains('jc-mc')).length,
+                  tagged:rows.filter(x=>x.querySelector('.lg-tag')).length,
+                  color:(m?.league_color||'').toUpperCase(),
+                  varColor:(r?getComputedStyle(r).getPropertyValue('--mc').trim():'').toUpperCase(),
+                  icon:!!r?.querySelector('.lg-ico, .lg-dot')};
+        })()""")
+        check("手机端也有联赛色条与图标",
+              mt["colored"] == mt["n"] and mt["tagged"] == mt["n"] and mt["icon"]
+              and bool(mt["color"]) and mt["color"] == mt["varColor"], mt)
+        me = pg.js("""(() => {
+          const ms=currentJcDay()?.matches||[];
+          const rows=[...document.querySelectorAll('#jc-out tbody tr')];
+          return {n:ms.length, rows:rows.length,
+                  cells:rows.filter(r=>r.querySelector('td[data-label="欧赔"]')).length,
+                  tags:rows.filter(r=>r.querySelector('td[data-label="欧赔"] .eu-tag')).length,
+                  withEu:ms.filter(m=>m.eu).length};
+        })()""")
+        check("手机端欧赔列逐场可见、有数据都带「欧」标记",
+              me["cells"] == me["n"] and me["tags"] == me["withEu"], me)
         n = pg.js("document.querySelectorAll('#jc-out .pick-badge').length")
-        check("手机端仍有精选角标", (n or 0) >= 1, n)
-        exp_single = pg.js("(jc.payload.days||[]).flatMap(d=>d.matches||[]).filter(m=>(m.single_pools||[]).length).length")
+        exp_badges = pg.js("""(() => {
+          const cd=currentJcDay()||{matches:[]};
+          const nums=new Set((cd.matches||[]).map(m=>m.match_num));
+          return (jc.payload.picks||[]).filter(p=>nums.has(p.match_num)).length;
+        })()""")
+        check("手机端精选角标数量 = 当日精选", (n or 0) == exp_badges, (n, exp_badges))
+        exp_single = pg.js("(currentJcDay()?.matches||[]).reduce((n,m)=>n+(m.single_pools||[]).length,0)")
         got_single = pg.js("document.querySelectorAll('#jc-out .single-badge').length")
-        check("手机端单关角标数量 = 接口返回", (got_single or 0) == exp_single, (got_single, exp_single))
+        check("手机端单关赔率格数量 = 接口返回", (got_single or 0) == exp_single, (got_single, exp_single))
         pg.shot("/tmp/jc-picks-mobile.png")
     finally:
         pg.close()

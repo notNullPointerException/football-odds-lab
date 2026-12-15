@@ -75,6 +75,7 @@ class BuildPayloadSingleTest(unittest.TestCase):
     def _payload(self, raw):
         with patch.object(jc, "_fetch_raw_cached", return_value=raw), \
                 patch.object(jc, "_resolve_fixture_ids"), \
+                patch.object(jc.eu_odds_service, "attach"), \
                 patch.object(jc.pick_service, "public_stats", return_value={}), \
                 patch.object(jc.pick_service, "build_picks", return_value=[]):
             return jc._build_payload()

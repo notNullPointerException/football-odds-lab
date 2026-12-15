@@ -116,6 +116,9 @@ async def security_headers(request, call_next):
     path = request.url.path
     if path == "/" or path.endswith(".html"):
         h["Cache-Control"] = "no-cache, must-revalidate"
+    elif path.startswith("/league-logos/"):
+        # 联赛图标是静态小图，同源且不常变；缓存一天，切页不再重复取。
+        h["Cache-Control"] = "public, max-age=86400"
     elif path.startswith("/api/cs/"):
         # 客服数据带登录态且变化快，浏览器缓存只会让页面停在旧状态
         h["Cache-Control"] = "no-store"

@@ -18,7 +18,7 @@ from app.services.sfc_archive_service import sfc_archive_job
 from app.services.sfc_history_service import sfc_result_sync_job
 from app.services.sfc_predict_service import sfc_predict_job
 from app.services.sfc_publish_service import sfc_publish_job
-from app.services.sfc_review_service import sfc_review_job
+from app.services.sfc_review_service import sfc_review_job, review_watch_job
 from app.services.history_job_service import history_daily_job, history_retry_job
 from app.services.jc_play_snapshot_service import job as jc_play_freeze_job
 from app.services.audit_service import audit_cleanup_job
@@ -109,8 +109,17 @@ _DEFAULT_TASKS = {
     # 只补最近已开奖且还没有 ready 复盘的一期；赔率/事实/DeepSeek 失败不重试爆炸。
     # 本期公共结果不在复盘任务里生成 —— 由 sfc_publish 每 1 分钟检查、
     # 停售前 10 分钟预生成，停售前 1 小时对会员可见。
+    #
+    # 🔴 10:45 只是兜底，不能当主触发：官方彩果常在 10:15 后才发布，
+    #    这枪会在“还没开奖”时直接返回。真正的触发在赛果同步完成后
+    #    （sfc_result_sync_job → maybe_start_review_async），所以
+    #    11 点开奖、13:30 同步到就 13:30 复盘，不再等第二天。
+    #    再配一条 10 分钟轻量巡检：彩果已入库但复盘还缺时兜住
+    #    （例如部署后当天、或同步成功了但那次触发线程没起来）。
     "sfc_review":       {"name": "胜负彩上一期复盘", "start_hour": 10.75, "fn": sfc_review_job,
                          "interval_seconds": None},
+    "sfc_review_watch": {"name": "胜负彩复盘巡检", "start_hour": None,
+                         "fn": review_watch_job, "interval_seconds": 600},
     # ── 历史数据同步 + 回放（胜负彩 + 竞彩合并）—— 2026-12-08 加 ──────────
     # 一条函数串行：胜负彩赛果同步 → 竞彩最近 N 天同步 → 胜负彩回放 → 竞彩回放。
     # 3 依赖 1、4 依赖 2，合并才能保证顺序；拆开时调度器不保证前一个跑完。

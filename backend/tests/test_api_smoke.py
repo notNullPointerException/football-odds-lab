@@ -248,6 +248,13 @@ class ApiSmokeTest(unittest.TestCase):
             for m in day["matches"]:
                 self.assertTrue(m["match_num"])
                 self.assertTrue(m["home"] and m["away"])
+                self.assertIsInstance(m.get("league_code"), str)
+                color = m.get("league_color")
+                if color is not None:
+                    self.assertRegex(color, r"^#[0-9A-F]{6}$")
+                logo = m.get("league_logo")
+                if logo is not None:
+                    self.assertRegex(logo, r"^/league-logos/\d+\.png$")
                 self.assertIsInstance(m.get("single"), bool)
                 self.assertIsInstance(m.get("single_pools"), list)
                 for name in m["single_pools"]:
@@ -280,6 +287,9 @@ class ApiSmokeTest(unittest.TestCase):
             self.assertLess(pk["odds"], 1.40)
             self.assertEqual(pk["tier"], tier_of(pk["odds"]))
             self.assertIsInstance(pk.get("single"), bool)
+            # 精选卡与赛事行共用联赛主题，不能在格式化时丢掉颜色/图标。
+            self.assertEqual(pk.get("league_color"), m.get("league_color"))
+            self.assertEqual(pk.get("league_logo"), m.get("league_logo"))
             # 精选腿=胜平负，单关状态只能取 HAD，不能被 HHAD 的单关带偏
             self.assertEqual(pk["single"], bool(had.get("single")))
             t = tiers[pk["tier"]]

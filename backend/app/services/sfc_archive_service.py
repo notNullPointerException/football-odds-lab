@@ -568,69 +568,22 @@ def _tally(rows: list) -> dict:
 
 
 def _bullets(rows: list, heads: dict, meta: dict) -> list:
-    """自动复盘要点。纯函数式的确定性推导，不调 LLM（用户 2026-09-28 拍板）。"""
+    """自动复盘要点。只讲会员看得懂的赛事盘：对多少、错多少、错在哪几场。"""
     out = []
     scored = [r for r in rows if r["_picks"]["_dir"] is not None]
     if not scored:
         return ["本期还没有已出赛果的场次 —— 开奖后回来再看。"]
 
-    # 🔴 排名比的是【对率】，不是「错几场」的绝对值 —— 各头分母天然不同（体彩没开赔率的
-    #    场次不进市场两列的分母），拿 5 场的「错 1」去赢 12 场的「错 4」是错的。
-    #    覆盖率不到最大覆盖面一半的头不参与排名，只列数字。
-    ranked = [h for h in heads.values() if h["n"] and h["acc"] is not None]
-    max_n = max((h["n"] for h in ranked), default=0)
-    ranked = [h for h in ranked if h["n"] * 2 >= max_n] or ranked
-    if ranked:
-        best = max(ranked, key=lambda h: (h["acc"], h["n"]))
-        worst = min(ranked, key=lambda h: (h["acc"], -h["n"]))
-        if best["wrong"] != worst["wrong"]:
-            out.append(f"本期最准的是{best['label']}"
-                       f"（错 {best['wrong']}/{best['n']}，{best['acc'] * 100:.1f}% 对），"
-                       f"最差的是{worst['label']}"
-                       f"（错 {worst['wrong']}/{worst['n']}，{worst['acc'] * 100:.1f}% 对）。")
-        else:
-            out.append(f"各头本期错数相同，都是 {best['wrong']}/{best['n']}。")
-
-    # 错在平局：赛果是平、但头判了胜负 —— 平局是这套模型的长期弱项，单独点出来
-    draw_lost = [r for r in scored
-                 if r["_picks"]["_dir"] == "draw"
-                 and sum(1 for k, _ in _HEAD_LABELS
-                         if r["_picks"][k] and r["_picks"][k] != "draw") >= 2]
-    if draw_lost:
-        nos = "、".join(str(r["no"]) for r in draw_lost)
-        out.append(f"错在平局 {len(draw_lost)} 场（第 {nos} 场，多数头判了胜负）。")
-
-    # 市场口径：庄家盘优先，没拉到的场次用体彩盘兜底
-    def mkt_of(r):
-        return r["_picks"]["mkt"] or r["_picks"]["had"]
-
-    both = [r for r in scored if mkt_of(r)]
-    if both:
-        cold = [r for r in both if mkt_of(r) != r["_picks"]["_dir"]]
-        model_right_mkt_wrong = [
-            r for r in both
-            if mkt_of(r) != r["_picks"]["_dir"]
-            and any(r["_picks"][k] == r["_picks"]["_dir"] for k, _ in _HEAD_LABELS)]
-        out.append(f"市场热门（庄家盘优先）错 {len(cold)}/{len(both)} 场；"
-                   f"其中 {len(model_right_mkt_wrong)} 场【模型的头判对了而市场错】"
-                   f"—— 这些是水可能真的在那里。")
-        wrong_all = [r for r in both
-                     if mkt_of(r) != r["_picks"]["_dir"]
-                     and all(r["_picks"][k] != r["_picks"]["_dir"]
-                             for k, _ in _HEAD_LABELS if r["_picks"][k])]
-        if wrong_all:
-            nos = "、".join(str(r["no"]) for r in wrong_all)
-            out.append(f"真爆冷 {len(wrong_all)} 场（第 {nos} 场：五个头全错，市场也错）。")
-
-    # 数据干净度：预测跑在开球之后的行，值可能已被本场比分污染
-    late = [r for r in scored
-            if r["predict_at"] and r["kickoff_at"] and r["predict_at"] >= r["kickoff_at"]]
-    if late:
-        nos = "、".join(str(r["no"]) for r in late)
-        out.append(f"⚠️ 第 {nos} 场的预测跑在开球之后，表里的值可能已被本场比分污染"
-                   f"（predict.py 的近期战绩接口没有日期过滤）—— 这几场别拿来当结论。")
+    had = heads.get("had") or {}
+    if had.get("n"):
+        out.append(f"赛事盘本期：✓ {had['right']} 场、✗ {had['wrong']} 场。")
+        wrong = [r for r in scored
+                 if r["_picks"]["had"] and r["_picks"]["had"] != r["_picks"]["_dir"]]
+        if wrong:
+            nos = "、".join(str(r["no"]) for r in wrong)
+            out.append(f"✗ 场次：第 {nos} 场。")
     else:
-        out.append("预测全部跑在开球之前，快照干净。")
+        out.append("赛事盘暂时没有数据。")
     return out
 
 
@@ -648,6 +601,11 @@ def _match_out(r) -> dict:
         "kickoff_at": r["kickoff_at"].strftime("%Y-%m-%d %H:%M") if r["kickoff_at"] else None,
         "late": bool(r["predict_at"] and r["kickoff_at"]
                      and r["predict_at"] >= r["kickoff_at"]),
+        # 欧赔 = 存档时抓的庄家盘 Pinnacle（mkt_*），不是体彩/竞彩盘（had_*）。
+        # 体彩官网本身不返回欧赔，这里只回已落库的值；没抓到的期就是 None。
+        "mkt": ({
+            "h": _num(r["mkt_h"]), "d": _num(r["mkt_d"]), "a": _num(r["mkt_a"]),
+        } if any(r[k] is not None for k in ("mkt_h", "mkt_d", "mkt_a")) else None),
         # 每格 {pick: 方向, hit: true/false/null(无值或无赛果)}
         "cells": {k: {"pick": p[k],
                       "hit": (None if (p[k] is None or p["_dir"] is None)
@@ -706,7 +664,8 @@ def _prizes(meta) -> list:
     return out
 
 
-def _issue_out(meta, rows, backtest: dict | None = None) -> dict:
+def _issue_out(meta, rows, backtest: dict | None = None,
+               reviews: list | None = None) -> dict:
     heads = _tally(rows)
     scored = [r for r in rows if r["_picks"]["_dir"] is not None]
     return {
@@ -728,6 +687,9 @@ def _issue_out(meta, rows, backtest: dict | None = None) -> dict:
         # 不在历史 GET 里现抓 14 场赔率。官方 publication 优先，回测自动隐藏。
         "backtest": backtest or sfc_backtest_service.summary_for_issue(
             str(meta["issue"]), rows, dict(meta)),
+        # 逐场复盘：2026-12-11 用户口径，历史期卡里直接写清“输的比赛为什么输”。
+        # 只回已生成的行；没生成就是空数组，前端退回旧要点，不现场跑 LLM。
+        "reviews": reviews or [],
         "matches": [_match_out(r) for r in rows],
     }
 
@@ -774,6 +736,43 @@ def _backtest_map(db, issues: list, by_issue: dict, meta_by_issue: dict) -> dict
     }
 
 
+def _review_map(db, issues: list) -> dict:
+    """批量取逐场复盘，避免每期一次查询。
+
+    只需要“票面没兜住”的 miss 场次；saved/ok 也在库里，但历史卡不展开，
+    留给后续统计用。摘要可能为空（事实不足/未生成），前端有就展示。
+    """
+    if not issues:
+        return {}
+    ph = ",".join(f":i{i}" for i in range(len(issues)))
+    params = {f"i{i}": v for i, v in enumerate(issues)}
+    try:
+        rows = db.execute(text(
+            f"""SELECT issue, match_no, home, away, actual_result, actual_score,
+                       top_pick, ticket_selection, review_type, summary
+                FROM sfc_match_reviews
+                WHERE issue IN ({ph})
+                ORDER BY CAST(issue AS UNSIGNED) DESC, match_no"""), params).mappings().all()
+    except Exception as e:
+        logger.warning(f"读取胜负14逐场复盘失败: {type(e).__name__}: {e}")
+        db.rollback()
+        return {}
+    out: dict[str, list] = {i: [] for i in issues}
+    for r in rows:
+        out.setdefault(str(r["issue"]), []).append({
+            "match_no": int(r["match_no"]),
+            "home": r["home"],
+            "away": r["away"],
+            "actual_result": r["actual_result"],
+            "actual_score": r["actual_score"],
+            "top_pick": r["top_pick"],
+            "ticket_selection": r["ticket_selection"],
+            "review_type": r["review_type"],
+            "summary": r["summary"],
+        })
+    return out
+
+
 def _load(db, issues: list) -> dict:
     """一次性把这批期号的所有行读回来（连同 fixtures），在内存里判分。"""
     if not issues:
@@ -796,12 +795,13 @@ def _load(db, issues: list) -> dict:
         by_issue.setdefault(r["issue"], []).append(r)
 
     bt = _backtest_map(db, issues, by_issue, meta_by_issue)
+    rv = _review_map(db, issues)
     out = {}
     for i in issues:
         m = meta_by_issue.get(i)
         if m is None:
             continue
-        out[i] = _issue_out(m, by_issue.get(i) or [], bt.get(i))
+        out[i] = _issue_out(m, by_issue.get(i) or [], bt.get(i), rv.get(i))
     return out
 
 

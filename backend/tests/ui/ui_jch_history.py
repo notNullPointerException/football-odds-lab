@@ -1,5 +1,5 @@
 """竞彩历史（历史分析）UI 冒烟：菜单/分类命名、卡片布局、市场/模型块、汇总、筛选、手机布局。"""
-import base64, json, subprocess, sys, time, urllib.request
+import base64, json, re, subprocess, sys, time, urllib.request
 import websocket
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -132,11 +132,25 @@ def desktop_test():
         check("五项统计有样本或明确写无",
               ("n=" in stats and "胜平负" in stats)
               or "昨日没有可统计的赛前定版记录" in stats, stats[:220])
+        # 默认首屏是最新几天；新日期可能还没有五项记录。筛到有回放的比赛日取样本，
+        # 再清掉筛选继续后面的默认列表检查。
+        pg.set_value("#h-date", "2026-12-09")
+        pg.wait("""(() => {
+          const cs=[...document.querySelectorAll('#history-out details.card')];
+          return cs.length && cs.every(c=>c.dataset.date==='2026-12-09')
+            && !!document.querySelector('#history-out .five-wrap');
+        })()""", 20)
         five = pg.js("document.querySelector('#history-out details.card .five-wrap')?.textContent || ''")
+        five_basis = pg.js("""(() => {
+          const w=document.querySelector('#history-out .five-wrap');
+          return w ? (w.closest('details')?.querySelector('.five-basis')?.textContent || '') : '';
+        })()""")
         check("历史卡显示五项回放与打勾口径",
               "五项玩法概率" in five
               and ("收盘回放" in five or "赛前定版" in five)
               and "五项覆盖" in five, five[-220:])
+        pg.set_value("#h-date", "")
+        pg.wait("document.querySelectorAll('#history-out details.card').length === 20", 20)
 
         # 命名口径：菜单=竞彩/胜负14场，分类下拉=竞彩/胜负14场（默认竞彩）
         navs = pg.js("[...document.querySelectorAll('nav button[data-tab]')].map(b=>b.textContent.trim())")
@@ -261,24 +275,67 @@ def desktop_test():
               bool(first) and len(first["date"]) == 10
               and first["result"] in ("3", "1", "0")
               and "赛果" in first["txt"] and "市场热门" in first["txt"], first)
-        check("首卡带模型状态（市场回放/真实记录/无赔率）",
+        check("首卡带模型状态（市场回放/真实记录/无五项/无赔率）",
               bool(first) and any(k in first["txt"] for k in
-                                  ("市场模型", "真实预测记录", "无胜平负赔率")), first)
+                                  ("市场模型", "真实预测记录", "无五项回放", "无胜平负赔率")), first)
+        check("历史卡不再加载队徽图片（省外部请求）",
+              pg.js("document.querySelectorAll('#history-out details.card img').length") == 0)
+        mc = pg.js("""(() => {
+          const cs=[...document.querySelectorAll('#history-out details.card')];
+          const withColor=cs.filter(c=>c.classList.contains('hist-mc'));
+          return {n:cs.length, colored:withColor.length,
+                  bad:cs.filter(c=>{
+                    const v=getComputedStyle(c).getPropertyValue('--mc').trim();
+                    return c.classList.contains('hist-mc') !== !!v;
+                  }).length,
+                  inset:withColor.every(c=>getComputedStyle(c).boxShadow.includes('inset'))};
+        })()""")
+        check("历史卡联赛色条只走本地 CSS",
+              mc["bad"] == 0 and mc["inset"], mc)
 
         pg.js("document.querySelector('#history-out details.card').open = true; 1")
         body = pg.js("document.querySelector('#history-out details.card .bd').textContent")
         check("展开后显示竞彩市场块", "竞彩市场" in body and "收盘赔率" in body, body[:200])
         check("市场块明确标记不是模型",
               "不是模型预测" in body and "去水" in body and "返还率" in body, body[:300])
+        # 欧赔：赛前实时抓到的 500 平均欧赔要落存档，变成历史后仍能看到；
+        # 没存档的场次显示「–」，不能拿竞彩收盘价冒充。
+        eu_ui = pg.js("""(() => {
+          const c=document.querySelector('#history-out details.card');
+          const row=[...(c?c.querySelectorAll('.bd .row'):[])]
+            .find(x=>(x.querySelector('.k')?.textContent||'').includes('欧赔（平均）'));
+          return {has:!!row, txt:(row?.textContent||'').replace(/\\s+/g,' ').trim()};
+        })()""")
+        check("历史卡有欧赔（平均）行", bool(eu_ui["has"]), eu_ui)
+        check("历史卡欧赔写清来源或没有存档留–",
+              ("平均欧赔" in eu_ui["txt"]) or ("–" in eu_ui["txt"]), eu_ui)
+        try:
+            with urllib.request.urlopen(BASE + "/api/jc/history?page=1&page_size=1",
+                                        timeout=20) as r:
+                first_api = (json.load(r).get("data") or [{}])[0]
+            want_eu = first_api.get("eu")
+        except Exception as e:
+            want_eu = None
+            check("历史接口欧赔字段可读", False, e)
+        if want_eu:
+            vals = [f"{float(want_eu[k]):.2f}" for k in ("h", "d", "a")]
+            check("历史卡欧赔三项与接口存档一致",
+                  all(v in eu_ui["txt"] for v in vals), (vals, eu_ui["txt"]))
+        else:
+            check("首条历史无欧赔存档时显示–（不冒充）", "–" in eu_ui["txt"], eu_ui["txt"])
         check("展开后显示历史回放模型块",
-              ("市场模型" in body or "XGBoost 模型" in body), body[:400])
+              ("市场模型" in body or "XGBoost 模型" in body or "历史回放" in body),
+              body[:400])
         has_model = pg.js("document.querySelector('#history-out details.card').dataset.model === '1'")
         if has_model:
             check("真实预测记录仍保留真实记录/匹配键",
                   "真实记录" in body and "匹配键" in body and "LLM 方向" in body, body[:500])
         else:
+            # 没有真实模型的场次用收盘回放补五项；说明必须写清来源，
+            # 样本从上面筛出的 2026-12-09 卡上取（首屏当天不一定有回放）。
             check("市场回放说明来源（不是 XGBoost/LLM）",
-                  "属于市场模型" in body and "不是 XGBoost/LLM" in body, body[:500])
+                  "属于市场模型" in (five_basis or "")
+                  and "不是 XGBoost/LLM" in (five_basis or ""), five_basis[:500])
         pg.shot("/tmp/jch-desktop.png")
 
         # 页内汇总不再提示去勾选已删除的「只看有模型」
@@ -361,94 +418,41 @@ def desktop_test():
         sfc_text = pg.js("document.querySelector('#history-out').textContent || ''")
         check("胜负14场不含竞彩市场/逐场模型字样",
               "竞彩市场" not in sfc_text and "逐场模型" not in sfc_text, sfc_text[:200])
-        # 上一期复盘卡（独立 section，不放进可折叠期卡）
-        latest = {}
-        try:
-            with urllib.request.urlopen(BASE + "/api/sfc/review", timeout=30) as r:
-                rev_api = json.load(r)
-                latest = rev_api.get("latest") or {}
-        except Exception as e:
-            check("胜负14场复盘接口可访问", False, e)
-        rev_loaded = pg.wait("""(() => {
-            const b = document.querySelector('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn)');
-            return !!b && !b.querySelector('.spin');
-        })()""", 30)
-        check("上一期复盘卡独立显示在列表上方", bool(rev_loaded),
-              pg.js("document.querySelector('#history-out #sfc-latest')?.textContent?.slice(0,80) || ''"))
-        check("上一期复盘卡不放进可折叠期卡",
-              pg.js("document.querySelectorAll('#history-out details.sfc-issue .sfc-latest').length") == 0)
-        # 2026-12-11 用户口径：整页按期号倒序。复盘卡属于最近已开奖期，
-        # 必须排在比它新的未开奖期后面，不能置顶。
-        if sfc_data:
-            check("历史首卡=接口第一张（最新期号）",
-                  pg.js("document.querySelector('#history-out details.sfc-issue')?.dataset.issue || ''")
-                  == str(sfc_data[0].get("issue") or ""),
-                  pg.js("document.querySelector('#history-out details.sfc-issue')?.dataset.issue || ''"))
-        newer_undrawn = [d for d in sfc_data
-                         if not d.get("drawn")
-                         and str(d.get("issue") or "") > str(latest.get("issue") or "")]
-        if newer_undrawn:
-            check("复盘卡排在更新的未开奖期之后",
-                  pg.js("""(() => {
-                    const box = document.querySelector('#history-out #sfc-latest');
-                    const first = document.querySelector('#history-out details.sfc-issue');
-                    if (!box || !first) return false;
-                    return !!(first.compareDocumentPosition(box)
-                              & Node.DOCUMENT_POSITION_FOLLOWING);
-                  })()"""))
-        check("桌面端复盘卡无横向溢出",
+        # 2026-12-11 用户口径：历史页不再单独放“上一期复盘”卡，
+        # 复盘直接进每一期的已出赛果卡。
+        check("历史页不再单独放上一期复盘卡",
+              pg.js("document.querySelectorAll('#history-out #sfc-latest').length") == 0)
+        check("复盘内容放进可折叠期卡",
+              pg.js("document.querySelectorAll('#history-out details.sfc-issue .sfc-review-item.miss').length") > 0)
+        check("桌面端历史期卡无横向溢出",
               pg.js("document.documentElement.scrollWidth <= window.innerWidth + 1"),
               pg.js("[document.documentElement.scrollWidth, window.innerWidth]"))
-        if latest.get("status") == "ready":
-            iss = str(latest.get("issue") or "")
-            check("复盘卡显示期号与14场票面",
-                  pg.js("""(() => {
-                    const b = document.querySelector('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn)');
-                    return !!b && b.textContent.includes('第 ' + %s + ' 期')
-                      && b.querySelectorAll('.sfc-ticket-chip').length === 14;
-                  })()""" % json.dumps(iss)), iss)
-            want_reviews = len([m for m in (latest.get("matches") or [])
-                                if m.get("review_type") in ("miss", "saved", "data_gap")])
-            got_reviews = pg.js("document.querySelectorAll('#history-out #sfc-latest .sfc-review-item').length")
-            check("复盘错场卡片数=接口", got_reviews == want_reviews, (got_reviews, want_reviews))
-            check("复盘摘要是实义文本而非占位",
-                  pg.js("""(() => {
-                    const it = document.querySelector('#history-out #sfc-latest .sfc-review-item .prose');
-                    return !!it && it.textContent.trim().length >= 20;
-                  })()"""))
-            check("复盘卡有错因统计",
-                  pg.js("""(() => {
-                    const b = document.querySelector('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn)');
-                    return !!b && b.textContent.includes('错因统计')
-                      && b.querySelectorAll('.sfc-tags .tag').length >= 1;
-                  })()"""))
-        hist_latest_txt = pg.js("document.querySelector('#history-out #sfc-latest')?.textContent || ''")
-        check("历史页只留上一期复盘，不再展示本期复式",
-              "本期复式" not in hist_latest_txt and "停售前 1 小时" not in hist_latest_txt,
-              hist_latest_txt[:200])
 
-        # 历史回测复式：用赛前收盘赔率事后复算，必须标明“非当时公布”，只核对覆盖场数。
+        # 历史期卡里的“本期复式”：按赛前收盘赔率回算的票面，只核对命中场数。
         first_bt = (sfc_data[0].get("backtest") or {}) if sfc_data else {}
         check("回测摘要不返回奖金金额", "prize_amount" not in first_bt)
         if first_bt.get("status") == "ready":
-            check("首期历史卡有回测复式并标非当时公布",
+            check("首期历史卡有本期复式与14场票面",
                   pg.js("""(() => {
                     const b = document.querySelector(
                       '#history-out details.sfc-issue .sfc-backtest');
-                    return !!b && b.textContent.includes('非当时公布')
+                    return !!b && b.textContent.includes('本期复式')
                       && b.querySelectorAll('.sfc-ticket-chip').length === 14;
                   })()"""), first_bt.get("issue"))
+            want_src = str(first_bt.get("source_label") or "")
+            if "pinnacle" in want_src.lower() or "庄家" in want_src:
+                want_src = "赛前收盘赔率"
             check("回测复式标注赔率来源与票面金额",
                   pg.js("""(() => {
                     const b = document.querySelector(
                       '#history-out details.sfc-issue .sfc-backtest');
                     return !!b && b.textContent.includes(%s)
                       && b.textContent.includes('注 / ¥');
-                  })()""" % json.dumps(str(first_bt.get("source_label") or ""))),
-                  first_bt.get("source_label"))
+                  })()""" % json.dumps(want_src)),
+                  want_src)
             if first_bt.get("actual_hits") is not None:
-                check("回测复式显示实际覆盖场数",
-                      "实际覆盖 %s/14" % first_bt["actual_hits"]
+                check("回测复式显示实际命中场数",
+                      "实际命中 %s/14" % first_bt["actual_hits"]
                       in (pg.js("document.querySelector("
                                 "'#history-out details.sfc-issue .sfc-backtest')"
                                 "?.textContent || ''") or ""),
@@ -469,6 +473,30 @@ def desktop_test():
                     return !!b && b.textContent.includes('赔率不全');
                   })()"""), first_bt.get("error"))
 
+        # 逐场复盘来自后端 sfc_match_reviews：只展开没兜住的场次，讲清为什么输。
+        first_issue = str(sfc_data[0].get("issue") or "") if sfc_data else ""
+        if first_issue == "26181":
+            check("首期历史卡复盘标题写明输在哪",
+                  pg.js("""(() => {
+                    const d = document.querySelector('#history-out details.sfc-issue');
+                    return !!d && d.textContent.includes('复盘 · 输在哪');
+                  })()"""))
+            got_miss = pg.js("""(() => {
+                const d = document.querySelector('#history-out details.sfc-issue');
+                return d ? d.querySelectorAll('.sfc-review-item.miss').length : 0;
+              })()""")
+            check("首期历史卡复盘3场输因", got_miss == 3, got_miss)
+            check("复盘写清票面选择与输因",
+                  pg.js("""(() => {
+                    const d = document.querySelector('#history-out details.sfc-issue');
+                    const it = d && d.querySelector('.sfc-review-item.miss');
+                    if (!it) return false;
+                    const prose = it.querySelector('.prose');
+                    const hint = (it.querySelector('.hint')?.textContent || '')
+                      .replace(/\\s+/g, ' ');
+                    return /比分 \\d+:\\d+ · 赛前 [310] · 赛后 [310]/.test(hint)
+                      && (prose?.textContent.trim().length || 0) >= 40;
+                  })()"""))
         # 未开奖推荐：开奖前从历史页能看到当时公布的原票（直接渲染假数据，不写库）
         und_per = [{"match_no": i, "selection": ["3", "1"] if i <= 6 else ["3"]}
                    for i in range(1, 15)]
@@ -658,20 +686,91 @@ def desktop_test():
         })()""", 30)
         check("退出游客视角后本机视图恢复", bool(restored))
 
-        # 一期一张可折叠卡：summary 给五个头战绩，默认收起
+        # 一期一张可折叠卡：summary 只给赛事盘对错，默认收起。
+        # 最新几期可能没有赛前赔率/票面（赛事盘只能是「–」），
+        # 用页内真正带对错的卡做格式断言，找不到才算失败。
         check("胜负14场每期一张可折叠卡且默认收起",
               pg.js("""(() => {
-                const d = document.querySelector('#history-out details.sfc-issue');
-                return !!d && d.tagName === 'DETAILS' && d.open === false
-                  && d.querySelectorAll('.sfc-hheads .tag').length === 5;
+                const ds=[...document.querySelectorAll('#history-out details.sfc-issue')];
+                const d=ds.find(x=>{
+                  const tags=x.querySelectorAll('.sfc-hheads .tag');
+                  if (tags.length !== 1) return false;
+                  const t=tags[0].textContent;
+                  return /赛事盘/.test(t) && t.includes('✓') && t.includes('✗')
+                    && !t.includes('已判') && !t.includes('对 ') && !t.includes('错 ');
+                });
+                return !!d && d.tagName === 'DETAILS' && d.open === false;
               })()"""))
-        n_rows = pg.js("document.querySelectorAll('#history-out details.sfc-issue')[0].querySelectorAll('.rtable tbody tr').length")
-        want_rows = len(sfc_data[0].get("matches") or []) if sfc_data else 0
-        check("胜负14场首期明细行数=本期场数", want_rows > 0 and n_rows == want_rows, (n_rows, want_rows))
-        pg.js("document.querySelector('#history-out details.sfc-issue').open = true; 1")
-        opened = pg.js("document.querySelector('#history-out details.sfc-issue .bd')?.textContent || ''")
-        check("展开后头级/复盘/明细可见",
-              "头级" in opened and "复盘" in opened and "明细" in opened, opened[:200])
+        # 票面/对错用一条回测已就绪的期做样本（逐场选号来自 backtest.face）
+        sfc_ref = next((x for x in sfc_data
+                        if (x.get("backtest") or {}).get("status") == "ready"
+                        and (x.get("backtest") or {}).get("face")), None)
+        ref_issue = str((sfc_ref or {}).get("issue") or "")
+        ref_card = "#history-out details.sfc-issue[data-issue=%s]" % json.dumps(ref_issue)
+        check("找到回测已就绪的历史期卡", bool(ref_issue), ref_issue)
+        n_rows = pg.js("document.querySelector(%s)?.querySelectorAll('.rtable tbody tr').length || 0"
+                       % json.dumps(ref_card))
+        want_rows = len((sfc_ref or {}).get("matches") or [])
+        check("胜负14场回测期明细行数=本期场数", want_rows > 0 and n_rows == want_rows,
+              (n_rows, want_rows))
+        pg.js("document.querySelector(%s).open = true; 1" % json.dumps(ref_card))
+        opened = pg.js("document.querySelector(%s)?.querySelector('.bd')?.textContent || ''"
+                       % json.dumps(ref_card))
+        check("展开后复盘/明细可见且赛事盘不重复",
+              "赛事盘" not in opened and "复盘" in opened and "明细" in opened, opened[:200])
+        check("明细列顺序=比分/赛前/赛后/欧赔",
+              pg.js("""(() => {
+                const d = document.querySelector(%s);
+                const ths = d ? [...d.querySelectorAll('.rtable thead th')].map(x => x.textContent.trim()) : [];
+                return ths.length === 6 && ths[2] === '比分' && ths[3] === '赛前'
+                  && ths[4] === '赛后' && ths[5] === '欧赔';
+              })()""" % json.dumps(ref_card)))
+        check("明细每场都有欧赔列（无存档显示–，不拿体彩盘冒充）",
+              pg.js("""(() => {
+                const d = document.querySelector(%s);
+                const v = d ? [...d.querySelectorAll('.rtable tbody tr')].map(tr =>
+                  (tr.querySelector('td[data-label="欧赔"]')?.textContent || '').replace(/\\s+/g, '')) : [];
+                return v.length === 14 && v.every(x => x === '–' || /^\\d+(?:\\.\\d+)?\\/\\d+(?:\\.\\d+)?\\/\\d+(?:\\.\\d+)?$/.test(x));
+              })()""" % json.dumps(ref_card)))
+        # 2026-12-11 用户口径：对错按 14 场复式票面算，✓+✗ 必须等于 14；
+        # 选号/赛果一律用官方 310，明细每场都要带比分。
+        stat = pg.js("document.querySelector(%s)?.querySelector('.sfc-hheads .tag')?.textContent || ''"
+                     % json.dumps(ref_card))
+        nums = [int(x) for x in re.findall(r'[✓✗]\s*(\d+)', stat or '')]
+        act = (sfc_ref or {}).get("backtest", {}).get("actual_hits")
+        check("回测票面对错合计=14", len(nums) == 2 and sum(nums) == 14, stat)
+        check("回测票面对错=实际命中/未中",
+              act is not None and nums == [act, 14 - act], (nums, act, stat))
+        check("明细赛果全部用官方310",
+              pg.js("""(() => {
+                const d = document.querySelector(%s);
+                const v = d ? [...d.querySelectorAll('.rtable tbody tr')].map(tr =>
+                  tr.querySelector('td[data-label="赛后"]')?.textContent.trim() || '') : [];
+                return v.length === 14 && v.every(x => ['3', '1', '0'].includes(x));
+              })()""" % json.dumps(ref_card)))
+        check("明细每场都有比分",
+              pg.js("""(() => {
+                const d = document.querySelector(%s);
+                const v = d ? [...d.querySelectorAll('.rtable tbody tr')].map(tr =>
+                  tr.querySelector('td[data-label="比分"]')?.textContent.trim() || '') : [];
+                return v.length === 14 && v.every(x => /^\\d+:\\d+$/.test(x));
+              })()""" % json.dumps(ref_card)))
+        check("明细票面只写310且每场都有对错",
+              pg.js("""(() => {
+                const d = document.querySelector(%s);
+                const rows = d ? [...d.querySelectorAll('.rtable tbody tr')] : [];
+                return rows.length === 14 && rows.every(tr => {
+                  const pk = tr.querySelector('td[data-label="赛前"] .pk');
+                  return !!pk && /^[310]+$/.test(pk.textContent.trim())
+                    && (pk.classList.contains('hit') || pk.classList.contains('miss'));
+                });
+              })()""" % json.dumps(ref_card)))
+        check("展开后不再出现模型头/庄家盘名词",
+              pg.js("""(() => {
+                const d = document.querySelector(%s);
+                const txt = d ? d.textContent : '';
+                return !['prob头', 'λ头', 'LLM头', '庄家盘', 'Pinnacle', '已判', '✅', '❌'].some(w => txt.includes(w));
+              })()""" % json.dumps(ref_card)))
         pg.shot("/tmp/sfc-history.png")
     finally:
         pg.close()
@@ -712,9 +811,9 @@ def mobile_test():
                 return !!b && parseFloat(getComputedStyle(b).fontSize) >= 20;
               })()"""))
         pg.js("document.querySelector('#history-out details.card').open = true; 1")
+        mb = pg.js("document.querySelector('#history-out details.card .bd').textContent") or ""
         check("手机端展开后模型块可见",
-              ("市场模型" in (pg.js("document.querySelector('#history-out details.card .bd').textContent") or "")
-               or "XGBoost 模型" in (pg.js("document.querySelector('#history-out details.card .bd').textContent") or "")))
+              ("市场模型" in mb or "XGBoost 模型" in mb or "历史回放" in mb), mb[:200])
         pg.shot("/tmp/jch-mobile.png")
 
         # 胜负14场：与竞彩同款版式（默认收起、日期大字、无横向溢出）
@@ -729,21 +828,32 @@ def mobile_test():
                 const b = document.querySelector('#history-out .hist-day-col b');
                 return !!b && parseFloat(getComputedStyle(b).fontSize) >= 20;
               })()"""))
-        pg.wait("""(() => {
-            const b = document.querySelector('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn)');
-            return !!b && !b.querySelector('.spin');
-        })()""", 30)
-        mobile_chips = pg.js("document.querySelectorAll('#history-out #sfc-latest .sfc-latest:not(.sfc-undrawn) .sfc-ticket-chip').length")
-        if mobile_chips:
-            check("手机端上一期复盘卡显示14场票面", mobile_chips == 14, mobile_chips)
-        else:
-            # 刚开奖、复盘还没生成时不能空白：必须给明确提示（管理员还会有生成按钮）。
-            check("手机端最新开奖期复盘未生成时有明确提示",
-                  "复盘还没有生成" in pg.js(
-                      "document.querySelector('#history-out #sfc-latest')?.textContent || ''"))
-        check("手机端历史页不展示本期复式",
-              "本期复式" not in (pg.js("document.querySelector('#history-out #sfc-latest')?.textContent || ''")))
-        check("手机端复盘卡无横向溢出",
+        check("手机端历史页不再单独放上一期复盘卡",
+              pg.js("document.querySelectorAll('#history-out #sfc-latest').length") == 0)
+        # 最新几期可能没有票面；挑页内真正带 14 场复式票的期卡来验证版式。
+        has_chips = pg.js("""(() => {
+            const d=[...document.querySelectorAll('#history-out details.sfc-issue')]
+              .find(x=>x.querySelectorAll('.sfc-backtest .sfc-ticket-chip').length===14);
+            if (!d) return false;
+            d.open=true;
+            return true;
+          })()""")
+        check("手机端找到带14场复式票的历史期卡", bool(has_chips))
+        check("手机端本期复式与复盘在期卡内",
+              pg.js("""(() => {
+                const d=[...document.querySelectorAll('#history-out details.sfc-issue')]
+                  .find(x=>x.querySelectorAll('.sfc-backtest .sfc-ticket-chip').length===14);
+                if (!d) return false;
+                const t = d.textContent || '';
+                return t.includes('本期复式') && t.includes('复盘');
+              })()"""))
+        mobile_chips = pg.js("""(() => {
+            const d=[...document.querySelectorAll('#history-out details.sfc-issue')]
+              .find(x=>x.querySelectorAll('.sfc-backtest .sfc-ticket-chip').length===14);
+            return d ? d.querySelectorAll('.sfc-backtest .sfc-ticket-chip').length : 0;
+          })()""")
+        check("手机端本期复式显示14场票面", mobile_chips == 14, mobile_chips)
+        check("手机端期卡展开无横向溢出",
               pg.js("document.documentElement.scrollWidth <= window.innerWidth + 1"),
               pg.js("[document.documentElement.scrollWidth, window.innerWidth]"))
         # 本期复式面板在胜负14 tab；直接加载面板，避免依赖上游赛事接口
