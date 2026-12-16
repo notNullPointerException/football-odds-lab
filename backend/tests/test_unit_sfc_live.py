@@ -165,6 +165,24 @@ class SfcLiveIssuesUnitTest(unittest.TestCase):
         self.assertEqual(entries[0]["kickoff"], "2026-12-11 04:00:00")
         self.assertEqual(entries[1]["kickoff"], "2026-12-12 01:45:00")
 
+    def test_build_payload_with_eu_attaches_sfc_odds(self):
+        payload = {"issue": "26185", "matches": [
+            {"no": 1, "home": "主", "away": "客"}]}
+        with patch.object(sfc, "_sfc_value", return_value={}), \
+                patch.object(sfc, "_payload_from_value", return_value=payload), \
+                patch.object(sfc.eu_odds_service, "attach_sfc") as attach:
+            out = sfc._build_payload("26185", with_eu=True)
+        attach.assert_called_once_with(payload)
+        self.assertIs(out, payload)
+
+    def test_build_payload_without_eu_does_not_hit_500(self):
+        payload = {"issue": "26185", "matches": []}
+        with patch.object(sfc, "_sfc_value", return_value={}), \
+                patch.object(sfc, "_payload_from_value", return_value=payload), \
+                patch.object(sfc.eu_odds_service, "attach_sfc") as attach:
+            sfc._build_payload("26185")
+        attach.assert_not_called()
+
     def test_build_payload_current_attaches_live_issues(self):
         def fake_http(url):
             if "lotteryDrawNum=26181" in url:

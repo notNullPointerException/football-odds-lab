@@ -659,7 +659,8 @@
     #tab-sfc .rtable tbody tr[data-fid] .odds-jc{grid-template-columns:repeat(3,minmax(0,1fr));
                                                  gap:0 10px}
     #tab-sfc .rtable tbody tr[data-fid] .odds-jc .odd{flex:none;min-width:0}
-    #tab-sfc .rtable tbody tr[data-fid] .eu-row{font-size:10px;gap:5px}
+    /* 欧赔三列必须和胜平负三列同 gap；5px 会把第二、三格往左挤 4px 对不齐。 */
+    #tab-sfc .rtable tbody tr[data-fid] .eu-row{font-size:10px;gap:0 10px}
     #tab-sfc .rtable tbody tr[data-fid] .bk{margin-bottom:2px}
     #tab-sfc .rtable tbody tr[data-fid] .edge{margin-top:2px}
     #tab-sfc .rtable tbody tr[data-fid] td.pd-cell{margin-top:8px}
@@ -2956,7 +2957,7 @@ function renderSfcBody(payload, opts) {
     if (cur && !o.liveAlt) cur.innerHTML = "";
     return;
   }
-  // 后端已经按角色剥掉 pred/llm/book；这里只负责把「为什么看不到」画出来。
+  // 后端按角色只剥 pred/llm（赔率是行情，游客也看）；这里负责把锁画出来。
   const locked = d.detail_locked ? (d.detail_lock || "member") : null;
 
   const rows = ms.map(m => {
@@ -2996,9 +2997,10 @@ function renderSfcBody(payload, opts) {
       : (m.fixture_id
           ? predCell(m.pred, st) + fullLink
           : `<span class="off" title="这场还没对上赛事，跑不了预测">–</span>`);
-    // 赔率对游客公开（2026-12-15）：book 是市场行情，不是模型分析。
-    // 锁只保留在「模型分析」列和跳预测页入口上。
-    const bookHtml = bookCell(m.book);
+    // 赔率对游客公开（2026-12-15）：优先 500 平均欧赔（14 场都有），
+    // 抓不到时退回 predictions 里的 Pinnacle 市场盘。两者都是行情数据，
+    // 不是模型分析；锁只保留在「模型分析」列和跳预测页入口上。
+    const bookHtml = m.eu ? euOddsCell(m.eu) : bookCell(m.book);
 
     return `<tr data-fid="${esc(m.fixture_id || "")}">
       <td class="mnum" data-label="场次 / id">${numCell}</td>
@@ -3010,7 +3012,7 @@ function renderSfcBody(payload, opts) {
       </td>
       <td data-label="胜平负">${jcOddsCells(m.had, [["主胜","h"],["平","d"],["客胜","a"]])}
           ${edgeLine(m.had, m.book)}</td>
-      <td data-label="欧赔对照"${!m.book ? ' class="bk-cell"' : ""}>${bookHtml}</td>
+      <td data-label="欧赔对照"${!m.eu && !m.book ? ' class="bk-cell"' : ""}>${bookHtml}</td>
       <td class="pd-cell${!locked && !m.fixture_id ? " pd-none" : ""}" data-label="模型分析"${canFull ? ` data-full-cell="1"` : ""}>${pdCell}</td>
     </tr>`;
   }).join("");

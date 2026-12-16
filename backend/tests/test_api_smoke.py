@@ -563,14 +563,16 @@ class ApiSmokeTest(unittest.TestCase):
         self.assertFalse(full_d.get("detail_locked"))
         full_ms = full_d.get("matches") or []
         for i, m in enumerate(d.get("matches") or []):
-            # 只锁模型/LLM 分析；赔率（had/book）对游客公开
+            # 只锁模型/LLM 分析；赔率（had/book/eu）对游客公开
             self.assertIsNone(m.get("pred"))
             self.assertIsNone(m.get("llm"))
             f = full_ms[i]
             self.assertEqual(m.get("had"), f.get("had"))
             self.assertEqual(m.get("book"), f.get("book"))
+            self.assertEqual(m.get("eu"), f.get("eu"))
         # 至少验证一次赔率没有被剥空（本期有 3 场已开胜平负）
-        self.assertTrue(any((m.get("had") or m.get("book")) for m in full_ms))
+        self.assertTrue(any((m.get("had") or m.get("book") or m.get("eu"))
+                            for m in full_ms))
 
     def test_sfc_review_stats(self):
         r = self.c.get("/api/sfc/review/stats", params={"limit": 5})

@@ -35,6 +35,24 @@ ODDS = {
     "bookmaker": "平均欧赔", "source": "500",
 }
 
+SFC_HTML = """
+<input id="expect" type="hidden" value="26185" name="expect">
+<table><tbody>
+<tr class="bet-tb-tr" data-isend="0" data-cid="1" data-vs="根特vs布兰"
+    data-pjgl="56.43,22.68,20.89">
+  <td class="td td-no">1</td>
+  <td class="td td-endtime">12-18 04:00</td>
+  <td><a href="https://odds.500.com/fenxi/ouzhi-1480221.shtml">欧</a></td>
+</tr>
+<tr class="bet-tb-tr" data-vs="阿贾克vs赫塔费">
+  <td class="td td-no">2</td>
+  <td class="td td-endtime">12-18 04:00</td>
+  <td><a href="https://odds.500.com/fenxi/ouzhi-1480168.shtml">欧</a></td>
+</tr>
+<tr><td>没有赔率链接的行</td></tr>
+</tbody></table>
+"""
+
 
 class ParseTradePageTest(unittest.TestCase):
     def test_rows_and_attribute_order(self):
@@ -211,6 +229,103 @@ class AttachTest(unittest.TestCase):
         with patch.object(eu, "_load_map", return_value={}):
             eu.attach(days)
         self.assertNotIn("eu", days[0]["matches"][0])
+
+
+class SfcParseTest(unittest.TestCase):
+    def test_issue_from_hidden_input(self):
+        self.assertEqual(eu.parse_sfc_issue(SFC_HTML), "26185")
+        self.assertIsNone(eu.parse_sfc_issue("<html>no issue</html>"))
+
+    def test_rows_keyed_by_official_match_num(self):
+        rows = eu.parse_sfc_page(SFC_HTML)
+        self.assertEqual(sorted(rows), ["1", "2"])
+        self.assertEqual(rows["1"]["fid"], "1480221")
+        self.assertEqual(rows["1"]["vs"], "根特vs布兰")
+        self.assertEqual(rows["1"]["end"], "12-18 04:00")
+        # 第二行没有 data-cid，必须回落到 td-no
+        self.assertEqual(rows["2"]["fid"], "1480168")
+        self.assertEqual(rows["2"]["vs"], "阿贾克vs赫塔费")
+
+    def test_ignores_rows_without_odds_link(self):
+        self.assertEqual(eu.parse_sfc_page("<tr><td class='td-no'>3</td></tr>"), {})
+
+    def test_load_map_rejects_wrong_issue(self):
+        """上游不认 expect 参数时必须丢弃，不能拿当前期赔率冒充往期。"""
+        html = SFC_HTML.replace('value="26185"', 'value="26184"')
+        eu._sfc_map_cache.pop("26185", None)
+        try:
+            with patch.object(eu, "_get", return_value=html.encode("gb18030")):
+                self.assertEqual(eu._load_sfc_map("26185"), {})
+        finally:
+            eu._sfc_map_cache.pop("26185", None)
+
+
+class SfcAttachTest(unittest.TestCase):
+    def _payload(self):
+        return {"issue": "26185", "matches": [
+            {"no": 1, "home": "根特", "away": "布兰"},
+            {"no": 2, "home": "阿贾克", "away": "赫塔费"},
+            {"no": 3, "home": "没有映射", "away": "客队"},
+        ]}
+
+    def test_attaches_by_match_num(self):
+        payload = self._payload()
+        mapping = {"1": {"fid": "1480221"}, "2": {"fid": "1480168"}}
+        with patch.object(eu, "_load_sfc_map", return_value=mapping), \
+                patch.object(eu, "_load_many",
+                             return_value={"1480221": ODDS, "1480168": None}) as lm:
+            n = eu.attach_sfc(payload)
+        self.assertEqual(n, 1)
+        self.assertEqual(payload["matches"][0]["eu"]["h"], 3.01)
+        self.assertNotIn("eu", payload["matches"][1])
+        self.assertNotIn("eu", payload["matches"][2])
+        lm.assert_called_once()
+        self.assertEqual(set(lm.call_args.args[0]), {"1480221", "1480168"})
+        self.assertEqual(lm.call_args.kwargs["label"], "500胜负彩欧赔")
+
+    def test_existing_eu_not_overwritten(self):
+        payload = self._payload()
+        old = {"h": 9.9, "d": 9.9, "a": 9.9}
+        payload["matches"][0]["eu"] = old
+        with patch.object(eu, "_load_sfc_map",
+                          return_value={"1": {"fid": "1480221"}}), \
+                patch.object(eu, "_load_many", return_value={"1480221": ODDS}) as lm:
+            self.assertEqual(eu.attach_sfc(payload), 0)
+        self.assertIs(payload["matches"][0]["eu"], old)
+        lm.assert_not_called()
+
+    def test_no_map_leaves_payload_unchanged(self):
+        payload = self._payload()
+        with patch.object(eu, "_load_sfc_map", return_value={}), \
+                patch.object(eu, "_load_many") as lm:
+            self.assertEqual(eu.attach_sfc(payload), 0)
+        self.assertNotIn("eu", payload["matches"][0])
+        lm.assert_not_called()
+
+    def test_mismatched_kickoff_date_is_skipped(self):
+        """期号页面被串期时，场次号可能撞上；开球日期不同就不能挂。"""
+        payload = {"issue": "26185", "matches": [
+            {"no": 1, "match_date": "2026-12-17"},
+            {"no": 2, "match_date": "2026-12-18"},
+        ]}
+        mapping = {"1": {"fid": "a", "end": "12-18 03:30"},
+                   "2": {"fid": "b", "end": "12-18 20:00"}}
+        with patch.object(eu, "_load_sfc_map", return_value=mapping), \
+                patch.object(eu, "_load_many",
+                             return_value={"a": ODDS, "b": ODDS}) as lm:
+            self.assertEqual(eu.attach_sfc(payload), 1)
+        self.assertNotIn("eu", payload["matches"][0])
+        self.assertIn("eu", payload["matches"][1])
+        self.assertEqual(lm.call_args.args[0], ["b"])
+
+    def test_row_guard_allows_missing_fields(self):
+        """任一侧日期缺失就放行：上游格式变了宁可漏护栏也别整列不挂。"""
+        self.assertTrue(eu._sfc_row_ok({"match_date": "2026-12-17"},
+                                       {"end": "12-17 03:30"}))
+        self.assertFalse(eu._sfc_row_ok({"match_date": "2026-12-17"},
+                                        {"end": "12-18 03:30"}))
+        self.assertTrue(eu._sfc_row_ok({}, {"end": "12-18 03:30"}))
+        self.assertTrue(eu._sfc_row_ok({"match_date": "2026-12-17"}, {}))
 
 
 if __name__ == "__main__":

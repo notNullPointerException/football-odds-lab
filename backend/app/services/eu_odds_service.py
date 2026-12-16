@@ -13,8 +13,11 @@
   · 去水概率用等比归一化，和 jc.py 的 _devig 同口径，仅用于 tooltip。
 
 映射：
-  trade.500.com/jczq/ 一页给当前 3 个销售日，每行带 data-matchnum（"周五002"）
-  和 data-fixtureid（500 自己的 fid）。按 match_num 对齐，不靠队名猜。
+  · 竞彩：trade.500.com/jczq/ 一页给当前 3 个销售日，每行带 data-matchnum
+    （"周五002"）和 data-fixtureid（500 自己的 fid）。按 match_num 对齐，不靠队名猜。
+  · 胜负14：trade.500.com/sfc/?expect=期号 一页给 14 场，行里的
+    td-no / data-cid 就是体彩官网的 matchNum（1..14），同样不靠队名猜。
+    竞彩与胜负彩是两批比赛，不能拿竞彩的 match_num 去套胜负彩。
 
 边界：
   · 只做增强列。任何失败都让 eu 为空（页面显示「欧 –」），不拿存档价冒充，
@@ -35,6 +38,7 @@ import urllib.request
 from loguru import logger
 
 _TRADE_URL = "https://trade.500.com/jczq/"
+_SFC_URL = "https://trade.500.com/sfc/"
 _ODDS_URL = "https://odds.500.com/fenxi1/json/ouzhi.php?fid={fid}"
 _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
@@ -45,6 +49,12 @@ _MAP_TTL = 300.0
 _MAP_FAIL_TTL = 300.0
 _ODDS_TTL = 15.0
 _ODDS_FAIL_TTL = 15.0
+# 胜负14 的欧赔只做「有参考价」用，变化比竞彩盘慢；14 场一轮请求不跟 15s
+# 的赛事缓存同频，避免把 500 打出限流。映射页跟着期号走，5 分钟足够。
+_SFC_MAP_TTL = 300.0
+_SFC_MAP_FAIL_TTL = 60.0
+_SFC_ODDS_TTL = 120.0
+_SFC_ODDS_FAIL_TTL = 30.0
 _CIRCUIT_TTL = 600.0
 _MAP_TIMEOUT = 8.0
 _ODDS_TIMEOUT = 5.0
@@ -66,7 +76,18 @@ _map_cache = {"at": 0.0, "rows": {}, "ok": False}
 _odds_cache = {}          # fid -> {"at": float, "data": dict | None}
 _circuit = {"until": 0.0, "why": ""}
 
+# 胜负14 的映射/赔率单独缓存：期号不同、TTL 也不同，不能和竞彩的
+# 「当天 3 个销售日」共用一份。_sfc_lock 只保护这两张表，不阻塞竞彩映射。
+_sfc_lock = threading.Lock()
+_sfc_map_cache = {}       # issue -> {"at": float, "rows": dict, "ok": bool}
+_sfc_odds_cache = {}      # fid -> {"at": float, "data": dict | None}
+
 _TR_RE = re.compile(r"<tr\b([^>]*)>", re.I | re.S)
+_SFC_ROW_RE = re.compile(r"<tr\b([^>]*)>(.*?)</tr>", re.I | re.S)
+_INPUT_RE = re.compile(r"<input\b([^>]*)>", re.I)
+_SFC_NO_RE = re.compile(r'class="[^"]*td-no[^"]*"\s*>\s*(\d+)\s*<', re.I)
+_SFC_FID_RE = re.compile(r"ouzhi-(\d+)\.shtml", re.I)
+_SFC_END_RE = re.compile(r'class="[^"]*td-endtime[^"]*"[^>]*>(.*?)</td>', re.I | re.S)
 _ATTR_RE = re.compile(r'data-([a-z0-9_-]+)="([^"]*)"', re.I)
 
 
@@ -97,6 +118,51 @@ def parse_trade_page(text: str) -> dict:
             "date": attrs.get("matchdate") or "",
             "time": attrs.get("matchtime") or "",
             "league": attrs.get("simpleleague") or "",
+        }
+    return out
+
+
+def parse_sfc_issue(text: str) -> str | None:
+    """从 500 胜负彩页面抓当前/请求期号（hidden input name=expect）。
+
+    页面里的 `expect` 会回显请求的期号，`curexp` 才是当前在售期；这里只要
+    `expect`，用来确认上游确实给了我们要的那一期，防止拿错期次的队名去挂赔率。
+    """
+    for tag in _INPUT_RE.finditer(text or ""):
+        # 普通属性（name/type/id/value）没有 data- 前缀，单独抓。
+        plain = dict(re.findall(r'([a-z0-9_-]+)="([^"]*)"', tag.group(1), re.I))
+        if (plain.get("name") or "").lower() == "expect":
+            v = (plain.get("value") or "").strip()
+            return v if v.isdigit() else None
+    return None
+
+
+def parse_sfc_page(text: str) -> dict:
+    """把 500 胜负彩页面解析成 场次号 -> {fid, vs, end}。
+
+    场次号优先取行上的 data-cid，其次取 `td-no`；两者都是体彩官网的
+    matchNum（1..14），直接和 `/api/sfc/matches` 的 `no` 对齐。
+    `vs`/`end` 只用于调试和日期兜底，不参与匹配。
+    """
+    out = {}
+    for m in _SFC_ROW_RE.finditer(text or ""):
+        attrs = {k.lower(): v for k, v in _ATTR_RE.findall(m.group(1))}
+        body = m.group(2)
+        fid_m = _SFC_FID_RE.search(body)
+        if not fid_m:
+            continue
+        no = (attrs.get("cid") or "").strip()
+        if not no:
+            no_m = _SFC_NO_RE.search(body)
+            no = no_m.group(1) if no_m else ""
+        if not no.isdigit():
+            continue
+        end_m = _SFC_END_RE.search(body)
+        end = re.sub(r"<[^>]+>", "", end_m.group(1)).strip() if end_m else ""
+        out[no] = {
+            "fid": fid_m.group(1),
+            "vs": attrs.get("vs") or "",
+            "end": end,
         }
     return out
 
@@ -284,18 +350,27 @@ def _fetch_one(fid: str):
     return None, last
 
 
-def _load_many(fids: list, force: bool = False) -> dict:
-    """按 fid 取平均欧赔，带内存缓存 + 限流识别 + 熔断。返回 fid -> 数据。"""
+def _load_many(fids: list, force: bool = False, *, cache=None,
+               ttl: float | None = None, fail_ttl: float | None = None,
+               label: str = "500欧赔") -> dict:
+    """按 fid 取平均欧赔，带内存缓存 + 限流识别 + 熔断。返回 fid -> 数据。
+
+    cache/ttl/fail_ttl/label 让胜负彩能用独立缓存与更慢的刷新节奏；竞彩不传，
+    行为与以前完全一致。
+    """
     now = time.time()
+    cache = _odds_cache if cache is None else cache
+    ttl = _ODDS_TTL if ttl is None else ttl
+    fail_ttl = _ODDS_FAIL_TTL if fail_ttl is None else fail_ttl
     with _lock:
         # 熔断期间手工刷新也不放行：限流时立刻重打只会把短期封禁变长期。
         if now < _circuit["until"]:
             return {}
         out, need = {}, []
         for fid in dict.fromkeys(fids):
-            c = _odds_cache.get(fid)
-            ttl = _ODDS_TTL if (c and c.get("data")) else _ODDS_FAIL_TTL
-            if not force and c and now - c["at"] < ttl:
+            c = cache.get(fid)
+            cur_ttl = ttl if (c and c.get("data")) else fail_ttl
+            if not force and c and now - c["at"] < cur_ttl:
                 if c.get("data"):
                     out[fid] = c["data"]
             else:
@@ -319,7 +394,7 @@ def _load_many(fids: list, force: bool = False) -> dict:
                     data = None
                     fail = _fail(fid, type(e).__name__,
                                  body=str(e)[:120].encode("utf-8", "replace"))
-                _odds_cache[fid] = {"at": time.time(), "data": data}
+                cache[fid] = {"at": time.time(), "data": data}
                 if data:
                     out[fid] = data
                     continue
@@ -355,7 +430,7 @@ def _load_many(fids: list, force: bool = False) -> dict:
                     bits.append(f"body={first['body'][:80]!r}")
                 sample = "；首条 " + " ".join(bits)
             tail = f"（熔断 {circuited:.0f}s，期间显示空）" if circuited else ""
-            logger.warning(f"500欧赔失败 {fails} 场(本轮 {len(need)} 场): {detail}{sample}{tail}")
+            logger.warning(f"{label}失败 {fails} 场(本轮 {len(need)} 场): {detail}{sample}{tail}")
         return out
 
 
@@ -405,3 +480,124 @@ def attach(days: list, force: bool = False) -> None:
             data = odds.get(row["fid"])
             if data:
                 m["eu"] = dict(data)
+
+
+def _load_sfc_map(issue: str, force: bool = False) -> dict:
+    """500 胜负彩页面：期号 -> {场次号: {fid, vs, end}}。
+
+    胜负14 是独立彩种，不能复用竞彩的 match_num 映射（两批比赛）。这里按
+    `?expect=期号` 拉对应期，再用页面 hidden `expect` 回显确认，防止上游
+    不认参数时把当前期的 14 场错挂到别的期号上。
+    """
+    issue = str(issue or "").strip()
+    if not issue or not issue.isdigit():
+        return {}
+    now = time.time()
+    with _sfc_lock:
+        c = _sfc_map_cache.get(issue)
+        ttl = _SFC_MAP_TTL if (c and c.get("ok")) else _SFC_MAP_FAIL_TTL
+        if not force and c and now - c["at"] < ttl:
+            return c["rows"]
+    # 赔率端已被限流/挑战页挡住时，不要再拿映射页去撞上游；熔断期间整列留空。
+    with _lock:
+        if now < _circuit["until"]:
+            return {}
+
+    try:
+        raw = _get(_SFC_URL + "?expect=" + issue, "https://www.500.com/", _MAP_TIMEOUT)
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(200)
+        except Exception:
+            body = b""
+        kind, _, rate = _classify_http(e.code, body)
+        ra = _retry_after(e.headers)
+        ttl = _trip_circuit(f"胜负彩映射页 {kind}", ra) if rate else 0.0
+        with _sfc_lock:
+            _sfc_map_cache[issue] = {"at": now, "rows": {}, "ok": False}
+        logger.warning(
+            f"500胜负彩映射抓取失败(欧赔列降级): {kind}"
+            + (f" Retry-After={ra:.0f}s" if ra else "")
+            + (f"（熔断 {ttl:.0f}s）" if ttl else ""))
+        return {}
+    except Exception as e:
+        with _sfc_lock:
+            _sfc_map_cache[issue] = {"at": now, "rows": {}, "ok": False}
+        logger.warning(f"500胜负彩映射抓取失败(欧赔列降级): {type(e).__name__}: {e}")
+        return {}
+
+    text = raw.decode("gb18030", errors="replace")
+    page_issue = parse_sfc_issue(text)
+    rows = parse_sfc_page(text)
+    if not rows or (page_issue and page_issue != issue):
+        if _looks_like_challenge(text):
+            # EdgeOne 挑战页也会回 200，不能只看状态码。
+            ttl = _trip_circuit("胜负彩映射页 HTML 挑战页")
+            logger.warning(f"500胜负彩映射被挡(HTML 挑战页，熔断 {ttl:.0f}s)")
+        else:
+            logger.warning(
+                f"500胜负彩映射解析不到期号 {issue} 的有效场次"
+                f"（页面期号 {page_issue or '缺失'}，上游改版?）")
+        with _sfc_lock:
+            _sfc_map_cache[issue] = {"at": now, "rows": {}, "ok": False}
+        return {}
+
+    with _sfc_lock:
+        _sfc_map_cache[issue] = {"at": now, "rows": rows, "ok": True}
+    return rows
+
+
+def _sfc_row_ok(m: dict, row: dict) -> bool:
+    """日期护栏：期号页面若被上游串期，场次号仍可能撞上，但开球日期不会。
+
+    500 的 `td-endtime` 是 "MM-DD HH:MM"，官网 `match_date` 是 "YYYY-MM-DD"；
+    两边都有日期时只比 MM-DD（跨年也成立）。字段缺失就放行，不因格式差异漏挂。
+    """
+    md = str(m.get("match_date") or "")[:10]
+    end = str(row.get("end") or "")[:5]
+    return not (len(md) == 10 and len(end) == 5) or md[5:10] == end
+
+
+def attach_sfc(payload: dict, force: bool = False) -> int:
+    """给胜负14 payload 的每场挂 eu（500 平均欧赔）；抓不到保持原样。
+
+    对齐键是 期号 + 场次号（1..14）。500 的胜负彩页面和体彩官网是同一期
+    同一编号体系，队名只作调试信息，不参与匹配。返回挂上的场数。
+    """
+    if not isinstance(payload, dict):
+        return 0
+    issue = str(payload.get("issue") or "").strip()
+    matches = payload.get("matches") or []
+    if not issue or not matches:
+        return 0
+
+    mapping = _load_sfc_map(issue, force=force)
+    if not mapping:
+        return 0
+
+    targets = []
+    for m in matches:
+        if not isinstance(m, dict):
+            continue
+        if m.get("eu") and not force:
+            continue
+        row = mapping.get(str(m.get("no") or "").strip())
+        if row and row.get("fid") and _sfc_row_ok(m, row):
+            targets.append((m, row))
+    if not targets:
+        return 0
+
+    odds = _load_many(
+        [row["fid"] for _, row in targets], force=force,
+        cache=_sfc_odds_cache, ttl=_SFC_ODDS_TTL,
+        fail_ttl=_SFC_ODDS_FAIL_TTL, label="500胜负彩欧赔")
+    if not odds:
+        return 0
+
+    n = 0
+    for m, row in targets:
+        data = odds.get(row["fid"])
+        if data:
+            m["eu"] = dict(data)
+            n += 1
+    return n

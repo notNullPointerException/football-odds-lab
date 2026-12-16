@@ -63,7 +63,7 @@ class SfcCacheSwrTest(unittest.TestCase):
         new = _payload(2)
         sfc._cache.update(at=time.time() - sfc._CACHE_TTL - 5, payload=old)
 
-        def slow_build(live_issues=False):
+        def slow_build(live_issues=False, with_eu=False):
             time.sleep(0.15)
             return new
 

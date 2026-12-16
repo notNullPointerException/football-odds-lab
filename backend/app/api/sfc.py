@@ -30,8 +30,9 @@ from app.api.auth import (get_current_user, is_local_request, is_member,
 from app.api.jc import _fetch_raw_cached, _http_json, _parse_pool
 from app.core.rate_limit import client_ip, hit
 from app.db.session import SessionLocal
-from app.services import (history_cache_service, history_prediction_service,
-                          jc_match_service, live_cache_service, sfc_archive_service,
+from app.services import (eu_odds_service, history_cache_service,
+                          history_prediction_service, jc_match_service,
+                          live_cache_service, sfc_archive_service,
                           sfc_check_service, sfc_review_service)
 
 router = APIRouter()
@@ -534,11 +535,16 @@ def _payload_from_value(val: dict) -> dict:
     }
 
 
-def _build_payload(issue: str | None = None, live_issues: bool = False) -> dict:
+def _build_payload(issue: str | None = None, live_issues: bool = False,
+                   with_eu: bool = False) -> dict:
     """当前期（issue=None）或指定在售期号的完整 payload。
 
     live_issues 只给前端期号切换条用：顺手把官网正在卖的第二期也拉一次
     （多一次上游请求）。存档/预测/CLI 不需要，默认关闭，避免白打上游。
+
+    with_eu 只给页面展示路径用：挂 500 的平均欧赔（一场一个公开 JSON）。
+    存档/预测只需要赛事自己的 had 和 predictions 里的 Pinnacle，没必要为它们
+    额外打 500，所以默认关闭。
     """
     val = _sfc_value(issue)
     payload = _payload_from_value(val)
@@ -549,6 +555,12 @@ def _build_payload(issue: str | None = None, live_issues: bool = False) -> dict:
             logger.warning(f"多场预测在售期号列表拼装失败(不影响本期): "
                            f"{type(e).__name__}: {e}")
             payload["live_issues"] = []
+    if with_eu:
+        try:
+            eu_odds_service.attach_sfc(payload)
+        except Exception as e:
+            # 欧赔只是增强列：500 挂了/改版了，SFC 页面必须照常开。
+            logger.warning(f"胜负14欧赔附加失败(忽略): {type(e).__name__}: {e}")
     return payload
 
 
@@ -583,7 +595,7 @@ def _start_refresh() -> None:
 
     def run():
         try:
-            payload = _build_payload(live_issues=True)
+            payload = _build_payload(live_issues=True, with_eu=True)
             _cache.update(at=time.time(), payload=payload)
             _bg["last_error"] = None
             _archive_best_effort(payload)
@@ -752,7 +764,8 @@ async def sfc_matches(request: Request, refresh: bool = False,
     if payload is None:
         # refresh=true，或冷启动且 Redis 也没有快照：同步建一次。
         try:
-            payload = await asyncio.to_thread(_build_payload, live_issues=True)
+            payload = await asyncio.to_thread(_build_payload, live_issues=True,
+                                              with_eu=True)
         except Exception as e:
             logger.error(f"多场预测接口拉取失败: {type(e).__name__}: {e}")
             # 拉不到时退回上一次结果，避免页面直接空白
@@ -820,7 +833,7 @@ async def sfc_live_issue(issue: str, request: Request, response: Response,
         payload, flags = ent["payload"], {"cached": True}
     else:
         try:
-            payload = await asyncio.to_thread(_build_payload, issue)
+            payload = await asyncio.to_thread(_build_payload, issue, with_eu=True)
         except Exception as e:
             logger.error(f"多场预测在售期号 {issue} 拉取失败: {type(e).__name__}: {e}")
             if ent:
@@ -858,7 +871,7 @@ async def sfc_archive_now(_admin=Depends(require_admin)):
     if not hit(f"sfc:archive:u:{_admin.id}", 10, 600):
         raise HTTPException(status_code=429, detail="存档过于频繁，请稍后再试")
     try:
-        payload = await asyncio.to_thread(_build_payload)
+        payload = await asyncio.to_thread(_build_payload, with_eu=True)
     except Exception as e:
         logger.error(f"多场预测存档拉取失败: {type(e).__name__}: {e}")
         raise HTTPException(
@@ -906,7 +919,7 @@ async def sfc_issues(request: Request, response: Response,
     now = time.time()
     if _cache["payload"] is None or now - _cache["at"] >= _CACHE_TTL:
         try:
-            payload = await asyncio.to_thread(_build_payload)
+            payload = await asyncio.to_thread(_build_payload, with_eu=True)
             _cache.update(at=now, payload=payload)
         except Exception as e:
             logger.warning(f"看多场预测历史时顺手存档失败(不影响读历史): {type(e).__name__}: {e}")

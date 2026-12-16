@@ -96,14 +96,23 @@ class Page:
 INJECT = """
 (() => {
   const p = {
-    issue: "26185", total_count: 1, detail_locked: true, detail_lock: "guest",
+    issue: "26185", total_count: 2, detail_locked: true, detail_lock: "guest",
     matches: [{
       no: 12, league: "测试联赛", home: "主队", away: "客队",
       kickoff: "2026-12-17 03:30:00", fixture_id: null,
       had: {h: 1.9, d: 3.1, a: 3.45, p_h: .46, p_d: .28, p_a: .25},
+      eu: {h: 1.7, d: 3.5, a: 4.2, p_h: .54, p_d: .26, p_a: .20,
+           bookmaker: "平均欧赔", snapshot: "2026-12-15 17:00:00"},
       book: {h: 1.85, d: 3.2, a: 3.6, bookmaker: "Pinnacle",
              devig: [.52, .28, .20], snapshot: "2026-12-15"},
       pred: {prob: [.5, .3, .2]}, llm: {win: "主胜"}
+    }, {
+      no: 13, league: "测试联赛", home: "主二", away: "客二",
+      kickoff: "2026-12-17 04:00:00", fixture_id: null,
+      had: {h: 2.1, d: 3.2, a: 3.1, p_h: .43, p_d: .28, p_a: .29},
+      book: {h: 2.0, d: 3.25, a: 3.15, bookmaker: "Pinnacle",
+             devig: [.45, .28, .27], snapshot: "2026-12-15"},
+      pred: {prob: [.45, .28, .27]}, llm: {win: "主胜"}
     }]
   };
   sfc.payload = p;
@@ -116,23 +125,28 @@ INJECT = """
 
 READ = """
 (() => {
-  const tr = document.querySelector('#sfc-out table.rtable tbody tr');
-  const cell = name => tr.querySelector(`td[data-label="${name}"]`);
-  const had = cell("胜平负"), book = cell("欧赔对照"), pd = cell("模型分析");
+  const rows = [...document.querySelectorAll('#sfc-out table.rtable tbody tr')];
+  const tr = rows[0], tr2 = rows[1];
+  const cell = (row, name) => row.querySelector(`td[data-label="${name}"]`);
+  const had = cell(tr, "胜平负"), book = cell(tr, "欧赔对照"), pd = cell(tr, "模型分析");
+  const book2 = tr2 ? cell(tr2, "欧赔对照") : null;
   const odd = sel => [...sel.querySelectorAll('.odds-jc .o-odds')];
   return {
     headers: [...document.querySelectorAll('#sfc-out thead th')].map(x => x.innerText),
     hadText: had.innerText.trim(),
     bookText: book.innerText.trim(),
     pdText: pd.innerText.trim(),
+    fallbackText: book2 ? book2.innerText.trim() : "",
     hadOdds: odd(had).map(x => x.innerText),
     bookOdds: odd(book).map(x => x.innerText),
+    fallbackOdds: book2 ? odd(book2).map(x => x.innerText) : null,
     hadFont: odd(had)[0] ? getComputedStyle(odd(had)[0]).fontSize + '/'
       + getComputedStyle(odd(had)[0]).fontWeight : null,
     bookFont: odd(book)[0] ? getComputedStyle(odd(book)[0]).fontSize + '/'
       + getComputedStyle(odd(book)[0]).fontWeight : null,
     hadAt: (had.innerText.match(/@/g) || []).length,
     bookAt: (book.innerText.match(/@/g) || []).length,
+    fallbackAt: book2 ? (book2.innerText.match(/@/g) || []).length : 0,
     bookLocked: !!book.querySelector('.sfc-locked'),
     pdLocked: !!pd.querySelector('.sfc-locked'),
     locks: [...document.querySelectorAll('#sfc-out [data-lock]')].length,
@@ -160,13 +174,19 @@ def run(mobile=False, port=9351, width=1440, height=1000):
                                       "胜平负", "欧赔对照", "模型分析"],
           d.get("headers"))
     check(f"{tag} 游客能看胜平负赔率", d.get("hadOdds") == ["1.9", "3.1", "3.45"], d.get("hadOdds"))
-    check(f"{tag} 游客能看欧赔对照、不被锁", not d.get("bookLocked")
-          and d.get("bookOdds") == ["1.85", "3.2", "3.6"], d.get("bookOdds"))
+    check(f"{tag} 游客能看 500 平均欧赔、不被锁", not d.get("bookLocked")
+          and d.get("bookOdds") == ["1.70", "3.50", "4.20"]
+          and "平均欧赔" in (d.get("bookText") or ""), d.get("bookOdds"))
+    check(f"{tag} 没有 eu 时退回 Pinnacle 市场盘",
+          d.get("fallbackOdds") == ["2", "3.25", "3.15"]
+          and "Pinnacle" in (d.get("fallbackText") or ""),
+          (d.get("fallbackOdds"), d.get("fallbackText")))
     check(f"{tag} 只锁模型分析列（锁文字写明“分析”）",
-          d.get("pdLocked") and d.get("locks") == 1
+          d.get("pdLocked") and d.get("locks") == 2
           and "分析" in (d.get("pdText") or "")
           and "注册后查看" in (d.get("pdText") or ""), d.get("pdText"))
-    check(f"{tag} 两个赔率列都没有 @", d.get("hadAt") == 0 and d.get("bookAt") == 0, d)
+    check(f"{tag} 两个赔率列都没有 @", d.get("hadAt") == 0 and d.get("bookAt") == 0
+          and d.get("fallbackAt") == 0, d)
     check(f"{tag} 赔率 16px/600", d.get("hadFont") == "16px/600"
           and d.get("bookFont") == "16px/600",
           (d.get("hadFont"), d.get("bookFont")))
