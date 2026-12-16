@@ -325,10 +325,14 @@ class ApiSmokeTest(unittest.TestCase):
             self.assertIn(x["result"], ("3", "1", "0"))
             self.assertTrue(x["home"] and x["away"])
             self.assertIsInstance(x["match_id"], int)
+            self.assertEqual(x["status"], "finished")
+            self.assertFalse(x["postponed"])
         s = d["summary"]
         self.assertAlmostEqual(s["home_pct"] + s["draw_pct"] + s["away_pct"], 1.0, places=3)
         self.assertGreater(s["market_fav_n"], 0)
         self.assertIn("market_fav_pct", s)
+        self.assertIn("postponed", s)
+        self.assertIn("pending", s)
         # 每行市场块来自真实收盘赔率；模型块没有真实记录就是 null
         for x in d["data"]:
             if x["odds"]["h"] is not None:
@@ -402,6 +406,10 @@ class ApiSmokeTest(unittest.TestCase):
         self.assertEqual(ds["date"], latest["date"])
         self.assertTrue(ds["latest"])
         self.assertGreater(ds["total"], 0)
+        self.assertIn("postponed", ds)
+        self.assertIn("pending", ds)
+        self.assertLessEqual(ds["settled"] + ds["postponed"] + ds["pending"],
+                             ds["total"])
 
     def test_jc_history_keyword(self):
         r = self.c.get("/api/jc/history", params={"q": "阿森纳", "page_size": 5})
@@ -511,7 +519,8 @@ class ApiSmokeTest(unittest.TestCase):
             self.assertEqual(len(latest["matches"]), 14)
             self.assertIn(t.get("odds_src"), ("jc", "mkt", "pinnacle"))
             for m in latest["matches"]:
-                self.assertIn(m["review_type"], ("miss", "saved", "ok", "data_gap"))
+                self.assertIn(m["review_type"],
+                              ("miss", "saved", "ok", "data_gap", "postponed"))
                 if m["review_type"] != "ok":
                     self.assertTrue((m.get("summary") or "").strip())
 

@@ -29,8 +29,15 @@ from sqlalchemy import bindparam, text
 from app.services import jc_eu_store_service
 from app.services.jc_play_service import evaluate_plays
 
-# 比分形如 "2:1"；体彩对取消/延期场次会给空或非数字，一律当 NULL，不猜。
+# 比分形如 "2:1"；体彩对取消/延期场次会给空或非数字。
+# 非数字彩果保留原文（历史页标注延期/取消），但不推导 3/1/0。
 _SCORE_RE = re.compile(r"^\s*(\d+)\s*:\s*(\d+)\s*$")
+
+# 体彩官方已经裁定「取消/无效」的文字彩果：票面按退票处理，不会再补赛。
+# 其他文字（延期/推迟…）和过去的空比分都可能补赛，同步任务会回头重抓。
+CANCEL_SCORE_TEXTS = frozenset({"取消", "无效场次"})
+_STATUS_LABELS = {"finished": "已完赛", "postponed": "延期",
+                  "cancelled": "取消", "pending": "未完赛"}
 
 _SIDE_KEYS = ("h", "d", "a")
 _SIDE_LABELS = {"h": "主胜", "d": "平局", "a": "客胜"}
@@ -448,6 +455,41 @@ def _result_from_win_flag(v) -> str | None:
     return {"H": "3", "D": "1", "A": "0"}.get(str(v or "").strip().upper())
 
 
+def _date_of(v) -> date | None:
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v or "")[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def status_of(score, result=None, match_date=None) -> str:
+    """竞彩场次状态：finished / postponed / cancelled / pending。
+
+    判定只看落库字段，不额外抓上游：
+      · 有 3/1/0 或合法比分 -> finished
+      · 官方文字彩果「取消/无效场次」 -> cancelled（退票，不会补赛）
+      · 其他文字彩果 -> postponed（如「延期」，补赛后上游给回比分）
+      · 过去日期仍无比分 -> postponed（多为延期或抓取延迟，同步任务会回头补）
+      · 今天/未来仍无比分 -> pending（未完赛）
+
+    🔴 历史页的「延期」只是显示状态，不参与命中统计；补赛结果同步回来后，
+    score/result 会被 upsert 覆盖成真实赛果，状态自然变回 finished。
+    """
+    s = str(score or "").strip()
+    if result in _SIDE_OF_RESULT or _SCORE_RE.match(s):
+        return "finished"
+    if s:
+        return "cancelled" if s in CANCEL_SCORE_TEXTS else "postponed"
+    d = _date_of(match_date)
+    if d is not None and d < date.today():
+        return "postponed"
+    return "pending"
+
+
 def normalize(raw: dict) -> dict | None:
     """把缓存行或上游 matchResult 行统一成 jc_history_matches 的列。
 
@@ -603,6 +645,7 @@ def day_summary(db=None, day: str | None = None) -> dict | None:
 
         total = len(rows)
         settled = predicted = hits = misses = 0
+        postponed = pending = 0
         conf_sum = 0.0
         expected_misses = 0.0   # Σ(1 - 收盘热门概率) = 按收盘赔率「预期会冷」的场次数
         by_side = {k: {"n": 0, "hits": 0} for k in _SIDE_KEYS}
@@ -611,7 +654,12 @@ def day_summary(db=None, day: str | None = None) -> dict | None:
 
         for r in rows:
             result = r["result"]
-            if result not in _SIDE_OF_RESULT:
+            status = status_of(r["score"], result, target)
+            if status in ("postponed", "cancelled"):
+                postponed += 1
+                continue
+            if status != "finished" or result not in _SIDE_OF_RESULT:
+                pending += 1
                 continue
             settled += 1
             result_dist[{"h": "home", "d": "draw", "a": "away"}[
@@ -660,6 +708,8 @@ def day_summary(db=None, day: str | None = None) -> dict | None:
             "latest": bool(latest_str) and target_str == latest_str[:10],
             "total": total,
             "settled": settled,
+            "postponed": postponed,
+            "pending": pending,
             "predicted": predicted,
             "hits": hits,
             "misses": misses,
@@ -718,7 +768,9 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                          WHEN LEAST(odds_home, odds_draw, odds_away) = odds_away
                               AND result = '0' THEN 1
                          ELSE 0 END) AS market_fav_hits,
-                   SUM(CASE WHEN odds_home IS NOT NULL AND odds_draw IS NOT NULL
+                   -- 热门命中率的分母只能算有赛果的场次；延期/未完赛不能稀释它。
+                   SUM(CASE WHEN result IN ('3', '1', '0')
+                                 AND odds_home IS NOT NULL AND odds_draw IS NOT NULL
                                  AND odds_away IS NOT NULL
                             THEN 1 ELSE 0 END) AS market_fav_n,
                    AVG(CASE WHEN score REGEXP '^[0-9]+:[0-9]+$' THEN
@@ -732,6 +784,22 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                    END) AS over25
             FROM jc_history_matches{where}
               {"AND" if where else "WHERE"} result IS NOT NULL
+        """), params).mappings().first() or {}
+
+        # 延期/取消不在「有赛果」聚合里；单独汇总给页面标注，不计入命中率。
+        # 过去的空比分算延期（同步任务会回头补），今天/未来空比分算未完赛。
+        status_agg = db.execute(text(f"""
+            SELECT
+              SUM(CASE WHEN result IS NULL AND (
+                    (score IS NOT NULL AND TRIM(score) <> ''
+                     AND score NOT REGEXP '^[0-9]+:[0-9]+$')
+                    OR (match_date < CURDATE()
+                        AND (score IS NULL OR TRIM(score) = ''))
+                  ) THEN 1 ELSE 0 END) AS postponed,
+              SUM(CASE WHEN result IS NULL AND match_date >= CURDATE()
+                        AND (score IS NULL OR TRIM(score) = '')
+                       THEN 1 ELSE 0 END) AS pending
+            FROM jc_history_matches{where}
         """), params).mappings().first() or {}
 
         offset = (page - 1) * page_size
@@ -764,6 +832,10 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
         summary = {
             "matches": total,
             "settled": settled,
+            # 延期/取消 = 官方没给正常赛果；未完赛 = 今天/未来还没踢。
+            # 两者都不进胜平负百分比和热门命中率的分母。
+            "postponed": int(status_agg.get("postponed") or 0),
+            "pending": int(status_agg.get("pending") or 0),
             "home_win": home_win,
             "draw": draw,
             "away_win": away_win,
@@ -787,6 +859,7 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
 
         data = []
         for r in rows:
+            status = status_of(r["score"], r["result"], r["match_date"])
             data.append({
                 "match_id": r["match_id"],
                 "date": r["match_date"].isoformat() if isinstance(r["match_date"], (date, datetime)) else str(r["match_date"]),
@@ -801,6 +874,11 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                 "score": r["score"],
                 "half_score": r["half_score"],
                 "result": r["result"],
+                # 延期/取消/未完赛的场次不判命中；status 是页面唯一的状态口径，
+                # 不要靠 score 原文猜。postponed 同时覆盖官方「取消/无效场次」。
+                "status": status,
+                "status_label": _STATUS_LABELS[status],
+                "postponed": status in ("postponed", "cancelled"),
                 "market": market_block(r["odds_home"], r["odds_draw"], r["odds_away"],
                                        r["result"]),
                 # 欧赔存档（500 平均欧赔，赛前最后一次抓到的值）；没有为 None。

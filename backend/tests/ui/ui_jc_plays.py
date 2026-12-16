@@ -348,8 +348,9 @@ def run(port, profile, width, mobile):
               "T-30 定版" in fz["text"] and "停售前 30 分钟" in fz["text"]
               and "2026-12-09 17:30" in fz["text"], fz["text"][-220:])
 
-        stats_txt = pg.js("""(() => {
+        stats = pg.js("""(() => {
           const host = document.createElement('div');
+          host.style.width = '%dpx';
           host.innerHTML = jcPlaysStatsHtml({
             // 收盘回放即使有数据也不能出现在「昨日」卡里：历史预测按 T-30 定版来。
             plays: {basis: 'closing_replay', n: 100,
@@ -366,17 +367,28 @@ def run(port, profile, width, mobile):
                              // 8 场有定版里只有 6 场五项都能核；缺项不算输。
                              full: {n: 6, hits: 0, rate: 0}}
           });
-          return host.textContent.replace(/\\s+/g,' ').trim();
-        })()""")
+          document.body.appendChild(host);
+          const over = host.scrollWidth - host.clientWidth;
+          const text = host.textContent.replace(/\\s+/g,' ').trim();
+          host.remove();
+          return {text, over};
+        })()""" % width)
+        stats_txt = stats["text"]
+        # 用户口径 2026-12-16：样本写成「8 场中 4 场」，不出现 n= 这类统计符号。
         check(f"{width}px 昨日五项统计只展示定版",
               all(k in stats_txt for k in
-                  ("昨日五项玩法历史统计", "12-09",
-                   "胜平负 50.0%", "让球胜平负 62.5%", "总进球 37.5%",
-                   "波胆 12.5%", "半全场 25.0%", "五项全中 0.0%n=6",
+                  ("昨日五项玩法命中情况", "12-09", "已结算 8 场",
+                   "胜平负 50%（8 场中 4 场）",
+                   "让球胜平负 63%（8 场中 5 场）", "总进球 38%（8 场中 3 场）",
+                   "波胆 13%（8 场中 1 场）", "半全场 25%（8 场中 2 场）",
+                   "五项全中 0%（6 场中 0 场）",
                    "待结算 1 场", "昨日 9 场有赛前定版",
-                   "不用收盘回放补数"))
+                   "事后按收盘赔率补算的不算"))
+              and "n=" not in stats_txt
               and "75.0%" not in stats_txt and "旧历史 · 非定版" not in stats_txt,
               stats_txt[:300])
+        check(f"{width}px 昨日五项统计不横向溢出",
+              stats["over"] <= 1, stats["over"])
 
         stats_empty = pg.js("""(() => {
           const host = document.createElement('div');
@@ -387,8 +399,9 @@ def run(port, profile, width, mobile):
           return host.textContent.replace(/\\s+/g,' ').trim();
         })()""")
         check(f"{width}px 昨日没有定版时明确写无",
-              "昨日五项玩法历史统计" in stats_empty
-              and "昨日没有可统计的赛前定版记录" in stats_empty
+              "昨日五项玩法命中情况" in stats_empty
+              and "昨天没有可统计的场次" in stats_empty
+              and "事后按收盘赔率补算的不算" in stats_empty
               and "待结算 2 场" in stats_empty
               and "旧历史 · 非定版" not in stats_empty,
               stats_empty[:200])
@@ -403,8 +416,8 @@ def run(port, profile, width, mobile):
           return host.textContent.replace(/\\s+/g,' ').trim();
         })()""")
         check(f"{width}px 有定版但未结算时说明待结算",
-              "昨日 3 场有赛前定版" in stats_pending
-              and "还没有已结算的赛果" in stats_pending
+              "昨天有 3 场赛前定版" in stats_pending
+              and "比赛还没结算" in stats_pending
               and "待结算 3 场" in stats_pending,
               stats_pending[:220])
 

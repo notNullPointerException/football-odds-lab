@@ -21,6 +21,7 @@ from app.services.sfc_publish_service import sfc_publish_job
 from app.services.sfc_review_service import sfc_review_job, review_watch_job
 from app.services.history_job_service import history_daily_job, history_retry_job
 from app.services.jc_play_snapshot_service import job as jc_play_freeze_job
+from app.services.draw_result_service import draw_result_job
 from app.services.audit_service import audit_cleanup_job
 
 LIVE_INTERVAL_SECONDS = 2 * 60
@@ -141,6 +142,17 @@ _DEFAULT_TASKS = {
     # 不调 DeepSeek/API-Football；已有预测就直接用，没预测才拿竞彩盘口兜底。
     "jc_play_freeze":  {"name": "竞彩五项定版(赛前30分钟)", "start_hour": None,
                         "fn": jc_play_freeze_job, "interval_seconds": 60},
+    # ── 每期「倒计时开奖」结果快照 —— 2026-12-16 加 ─────────────────
+    # 用户口径：每期竞彩（按业务日）和胜负14场（按期号）开奖后，把
+    #   ①逐场比分 + 3/1/0 ②赛前公布内容 ③公布内容对赛果的命中
+    # 落进 draw_results 一行。先只落库，不做页面/API。
+    # 只读本机 DB（sfc_issue_matches / sfc_publications / jc_history_matches /
+    # jc_play_snapshots），不调 DeepSeek / API-Football / 体彩上游。
+    # 10 分钟扫一次：开奖结果是一批批到的，后到的覆盖同一行；同一 (kind, period)
+    # 永远只有一行。实际落库时机：SFC 官方开奖号出现后；JC 一个业务日赛果
+    # 齐了或已过 2 天（取消/延期场次永远没有比分）就定稿。
+    "draw_result_sync": {"name": "竞彩/胜负14开奖结果落库", "start_hour": None,
+                         "fn": draw_result_job, "interval_seconds": 600},
     # ── 用户操作日志清理 —— 2026-11-25 加 ──────────────────────────
     # 保留 30 天。写日志时本来就有一次「每天最多一回」的兜底清理，这条是
     # 明确的每日定时任务（03:30），保证没流量时也照常清。避开 02:00/02:30/03:00/04:00。

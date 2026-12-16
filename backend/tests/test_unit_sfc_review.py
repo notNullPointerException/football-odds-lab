@@ -622,6 +622,119 @@ class UndrawnPublicationsTest(unittest.TestCase):
         self.assertEqual(len(self._run(limit=0)), 3)  # 0 走默认值 3，不返回空
 
 
+class GenerateReviewOfficialTest(unittest.TestCase):
+    """有停售前原票时，复盘必须基于原票，不能赛后另算一张收盘赔率票。
+
+    26184 实锤：原票 216 注中 7，收盘赔率票 243 注中 9，旧逻辑写“错5场”，
+    而历史页头/明细票面是“错8场”，同一期出现两套答案。
+    """
+
+    def setUp(self):
+        self.actual = "3"
+        self.rows = [{
+            "no": i + 1, "fixture_id": 1000 + i,
+            "home": f"主{i + 1}", "away": f"客{i + 1}",
+            "cz_result": self.actual, "cz_score": "2:1", "cz_half_score": "1:0",
+        } for i in range(14)]
+
+        # 1-5 单挑3（ok）、6-8 双选3/1（saved）、9-11 单挑0（miss）、
+        # 12-14 三选3/1/0（saved）。
+        per_match = []
+        for i in range(14):
+            if i < 5:
+                sel, k = ["3"], 1
+            elif i < 8:
+                sel, k = ["3", "1"], 2
+            elif i < 11:
+                sel, k = ["0"], 1
+            else:
+                sel, k = ["3", "1", "0"], 3
+            per_match.append({
+                "match_no": i + 1, "k": k, "selection": sel,
+                "top": "3", "top_prob": 0.55,
+                "probs": [0.55, 0.28, 0.17], "cover_prob": 0.55,
+            })
+        self.ticket = {
+            "face": "/".join("".join(pm["selection"]) for pm in per_match),
+            "notes": 16, "cost": 32,
+            "n_double": 3, "n_triple": 3, "n_single": 8,
+            "expected_hits": 11.4, "per_match": per_match,
+        }
+        self.pub = {"status": "ready", "version": 2, "source": "auto",
+                    "published_at": "2026-12-10 20:00:00",
+                    "payload": {"ticket": self.ticket, "late": False}}
+        self.official = {"version": 2, "source": "auto",
+                         "published_at": "2026-12-10 20:00:00", "late": False,
+                         "ticket": self.ticket, "settle": {}}
+
+    def _run(self):
+        saved = {}
+        with mock.patch.object(svc, "_ensure_once"), \
+                mock.patch.object(svc, "SessionLocal", lambda: _FakeDB([])), \
+                mock.patch.object(svc, "_issue_meta", return_value={"issue": "26184"}), \
+                mock.patch.object(svc, "_match_rows", return_value=self.rows), \
+                mock.patch.object(svc, "_publication_row", return_value=self.pub), \
+                mock.patch.object(svc, "official_ticket", return_value=self.official), \
+                mock.patch.object(svc, "_prize_amounts", return_value=(None, None)), \
+                mock.patch.object(svc, "_save_ticket") as save_ticket, \
+                mock.patch.object(svc, "_save_review") as save_review, \
+                mock.patch.object(svc, "_build_facts", return_value={
+                    "data_quality": {"events": True}, "events": []}), \
+                mock.patch.object(svc, "sync_fixture_facts", return_value={}), \
+                mock.patch.object(svc, "get_latest_review",
+                                  return_value={"status": "mock"}), \
+                mock.patch.object(svc, "load_closing_odds",
+                                  side_effect=AssertionError("有原票时不应重算收盘赔率")):
+            r = svc.generate_review(issue="26184", force=True,
+                                    fetch_facts=False, use_llm=False)
+        saved["ticket_row"] = save_ticket.call_args.args[0]
+        saved["reviews"] = [c.args[1] for c in save_review.call_args_list]
+        return r, saved
+
+    def test_review_uses_official_ticket_and_marks_basis(self):
+        r, saved = self._run()
+        self.assertEqual(r, {"status": "mock"})
+        row = saved["ticket_row"]
+        self.assertEqual(row["notes"], 16)
+        self.assertEqual(row["cost"], 32)
+        self.assertEqual(row["actual_hits"], 11)
+        payload = json.loads(row["payload_json"])
+        self.assertEqual(payload["review_basis"], "official")
+        self.assertEqual(payload["official_version"], 2)
+        self.assertEqual(payload["odds_src"], "official")
+
+    def test_review_types_follow_ticket_selection(self):
+        _, saved = self._run()
+        types = [m["review_type"] for m in saved["reviews"]]
+        self.assertEqual(types.count(svc.TYPE_OK), 5)
+        self.assertEqual(types.count(svc.TYPE_SAVED), 6)
+        self.assertEqual(types.count(svc.TYPE_MISS), 3)
+        # 原票第 12 场是三选：旧逻辑因赛事盘缺盘口会在明细里显示「–」，
+        # 现在必须把 310 完整写进复盘的选择列。
+        m12 = next(m for m in saved["reviews"] if m["match_no"] == 12)
+        self.assertEqual(m12["selection"], ["3", "1", "0"])
+        self.assertEqual(m12["review_type"], svc.TYPE_SAVED)
+
+    def test_review_allows_official_postponed_match(self):
+        """官方彩果=*：不再卡“赛果未齐”，但该场不判对错、不拉事实、不调 LLM。"""
+        self.rows[9]["cz_result"] = "*"
+        self.rows[9]["cz_score"] = "*"
+        _, saved = self._run()
+        row = saved["ticket_row"]
+        payload = json.loads(row["payload_json"])
+        self.assertIsNone(row["actual_hits"])
+        self.assertFalse(payload["settle"]["settled"])
+        self.assertEqual(payload["settle"]["reason"], "含延期场次，未结算")
+        self.assertIn("延期", payload["review_note"])
+        self.assertEqual(len(saved["reviews"]), 14)
+        types = [m["review_type"] for m in saved["reviews"]]
+        self.assertEqual(types.count(svc.TYPE_POSTPONED), 1)
+        m10 = next(m for m in saved["reviews"] if m["match_no"] == 10)
+        self.assertIsNone(m10["actual_result"])
+        self.assertIsNone(m10["actual_score"])
+        self.assertIn("postponed", m10["facts"].get("missing") or [])
+
+
 class ReviewTriggerTest(unittest.TestCase):
     """复盘主触发：彩果齐才开跑，ready/error 冷却时不重复调用。"""
 
@@ -659,12 +772,20 @@ class ReviewTriggerTest(unittest.TestCase):
                     issue VARCHAR(16) NOT NULL,
                     kind VARCHAR(16) NOT NULL,
                     status VARCHAR(16),
-                    generated_at DATETIME
+                    generated_at DATETIME,
+                    payload_json TEXT
+                )
+            """))
+            c.execute(text("""
+                CREATE TABLE sfc_publications (
+                    issue VARCHAR(16) PRIMARY KEY,
+                    status VARCHAR(16)
                 )
             """))
 
     def _seed(self, issue="26181", results=14, ticket=None,
-              ticket_at=None, sale_end=None):
+              ticket_at=None, sale_end=None, basis=None, publication=False,
+              postponed_no=None):
         sale_end = sale_end or datetime.now()
         with self.engine.begin() as c:
             c.execute(text("""
@@ -672,17 +793,25 @@ class ReviewTriggerTest(unittest.TestCase):
                 VALUES (:i, '1 1 1 1 1 1 1 1 1 1 1 1 1 1', :now, :now)
             """), {"i": issue, "now": sale_end})
             for no in range(1, 15):
+                cz = "*" if no == postponed_no else ("3" if no <= results else None)
                 c.execute(text("""
                     INSERT INTO sfc_issue_matches
                         (issue, no, league, home, away, cz_result)
                     VALUES (:i, :n, '测试', :h, :a, :r)
                 """), {"i": issue, "n": no, "h": f"主{no}", "a": f"客{no}",
-                       "r": "3" if no <= results else None})
+                       "r": cz})
             if ticket:
                 c.execute(text("""
-                    INSERT INTO sfc_tickets (issue, kind, status, generated_at)
-                    VALUES (:i, 'review', :s, :at)
-                """), {"i": issue, "s": ticket, "at": ticket_at})
+                    INSERT INTO sfc_tickets
+                        (issue, kind, status, generated_at, payload_json)
+                    VALUES (:i, 'review', :s, :at, :p)
+                """), {"i": issue, "s": ticket, "at": ticket_at,
+                       "p": json.dumps({"review_basis": basis}) if basis else None})
+            if publication:
+                c.execute(text("""
+                    INSERT INTO sfc_publications (issue, status)
+                    VALUES (:i, 'ready')
+                """), {"i": issue})
 
     def _run(self, cooldown=0):
         with mock.patch.object(svc, "_ensure_once"), \
@@ -695,6 +824,13 @@ class ReviewTriggerTest(unittest.TestCase):
 
     def test_starts_when_results_complete_and_no_ticket(self):
         self._seed()
+        r, start = self._run()
+        self.assertEqual(r["status"], "started")
+        start.assert_called_once_with("26181")
+
+    def test_starts_when_latest_has_official_postponed_match(self):
+        # 官方彩果 * 是最终裁定，不能把整期复盘永远卡住。
+        self._seed(results=14, postponed_no=14)
         r, start = self._run()
         self.assertEqual(r["status"], "started")
         start.assert_called_once_with("26181")
@@ -736,6 +872,22 @@ class ReviewTriggerTest(unittest.TestCase):
     def test_error_retried_after_cooldown(self):
         self._seed(ticket="error", ticket_at=datetime.now() - timedelta(hours=2))
         r, start = self._run(cooldown=60)
+        self.assertEqual(r["status"], "started")
+        start.assert_called_once_with("26181")
+
+    def test_ready_review_with_official_basis_is_complete(self):
+        # 有原票 + 复盘基于原票 → 完成，不再重跑。
+        self._seed(ticket="ready", ticket_at=datetime.now(),
+                   basis="official", publication=True)
+        r, start = self._run()
+        self.assertEqual(r["reason"], "no_reviewable_issue")
+        start.assert_not_called()
+
+    def test_old_review_on_official_issue_is_regenerated(self):
+        # 有原票却还是旧的收盘赔率复盘（无 review_basis）→ 必须重生成一次，
+        # 修 26184 “页头错8、复盘错5”的分裂。
+        self._seed(ticket="ready", ticket_at=datetime.now(), publication=True)
+        r, start = self._run()
         self.assertEqual(r["status"], "started")
         start.assert_called_once_with("26181")
 

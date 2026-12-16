@@ -47,27 +47,71 @@ class FetchRangeTest(unittest.TestCase):
         sleep.assert_called_once_with(0.5)
 
 
+def _pending_none():
+    return {"days": sync.PENDING_LOOKBACK_DAYS, "dates": 0, "ranges": 0,
+            "upstream": 0, "written": 0, "errors": 0}
+
+
 class SyncRecentTest(unittest.TestCase):
     def test_range_store_and_bump(self):
+        begin, end = sync.recent_range(3)
         with patch.object(sync, "fetch_range", return_value=[{"matchId": 1}]) as fetch, \
                 patch.object(sync, "_store", return_value=1) as store, \
+                patch.object(sync, "sync_pending", return_value=_pending_none()) as pending, \
                 patch.object(sync, "bump_cache") as bump:
             r = sync.sync_recent(days=3)
         self.assertEqual(r["written"], 1)
         self.assertEqual(r["upstream"], 1)
-        begin, end = sync.recent_range(3)
         fetch.assert_called_once_with(begin, end, sleep=sync.DEFAULT_SLEEP)
         store.assert_called_once()
+        pending.assert_called_once_with(sleep=sync.DEFAULT_SLEEP,
+                                        exclude=(begin, end), bump=False)
         bump.assert_called_once()
 
     def test_no_rows_does_not_bump(self):
         with patch.object(sync, "fetch_range", return_value=[]), \
                 patch.object(sync, "_store", return_value=0) as store, \
+                patch.object(sync, "sync_pending", return_value=_pending_none()), \
                 patch.object(sync, "bump_cache") as bump:
             r = sync.sync_recent(days=2, bump=False)
         self.assertEqual(r["written"], 0)
         store.assert_not_called()
         bump.assert_not_called()
+
+    def test_pending_backfill_writes_and_bumps(self):
+        # 最近 3 天没有新赛果，但窗口外的延期补赛写入了 2 行，也要让历史页缓存失效。
+        with patch.object(sync, "fetch_range", return_value=[]), \
+                patch.object(sync, "_store") as store, \
+                patch.object(sync, "sync_pending", return_value={
+                    **_pending_none(), "dates": 1, "ranges": 1,
+                    "upstream": 20, "written": 2}), \
+                patch.object(sync, "bump_cache") as bump:
+            r = sync.sync_recent(days=3)
+        self.assertEqual(r["written"], 0)
+        self.assertEqual(r["pending"]["written"], 2)
+        store.assert_not_called()
+        bump.assert_called_once()
+
+
+class PendingDateRunsTest(unittest.TestCase):
+    def test_consecutive_dates_merge(self):
+        runs = sync._date_runs([
+            datetime.date(2026, 12, 1),
+            datetime.date(2026, 12, 2),
+            datetime.date(2026, 12, 5),
+        ])
+        self.assertEqual(runs, [("2026-12-01", "2026-12-02"),
+                                ("2026-12-05", "2026-12-05")])
+
+    def test_long_run_is_split_into_chunks(self):
+        days = [datetime.date(2026, 11, 1) + datetime.timedelta(days=i)
+                for i in range(9)]
+        runs = sync._date_runs(days, chunk=7)
+        self.assertEqual(runs, [("2026-11-01", "2026-11-06"),
+                                ("2026-11-07", "2026-11-09")])
+
+    def test_empty(self):
+        self.assertEqual(sync._date_runs([]), [])
 
 
 class SyncMonthsTest(unittest.TestCase):

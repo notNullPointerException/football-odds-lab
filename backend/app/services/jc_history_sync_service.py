@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 
 from loguru import logger
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from app.core.config import settings
 from app.db.session import SessionLocal
@@ -42,6 +42,12 @@ _URL = ("https://webapi.sporttery.cn/gateway/uniform/football/getUniformMatchRes
 
 FIRST_YEAR, FIRST_MONTH = 2014, 12
 DEFAULT_SLEEP = 0.5
+
+# 最近 N 天里「还没出结果」的日期回头补抓。只抓这些日期，不整月重跑：
+# 延期/补赛、上游晚到的赛果通常在几周内出结果；45 天覆盖绝大多数情况。
+PENDING_LOOKBACK_DAYS = 45
+# 连续日期合并成一次抓取，但一次最多覆盖 7 天，避免一个长区间翻很多页。
+PENDING_CHUNK_DAYS = 7
 
 
 def _opener():
@@ -142,20 +148,120 @@ def _store(rows: list) -> int:
         db.close()
 
 
+def _pending_dates(db, days: int = PENDING_LOOKBACK_DAYS) -> list[datetime.date]:
+    """最近 N 天仍未出结果、且不是官方取消/无效的日期。
+
+    🔴 `score NOT IN (...)` 对 NULL 会返回 NULL（三值逻辑），必须显式
+    `score IS NULL OR ...`，否则延期/未开赛的空比分场次会被漏掉。
+    官方「取消/无效场次」是退票终态，不再反复重抓；其他文字（延期…）
+    和空比分都可能补赛，要回头补。
+    """
+    stmt = text("""
+        SELECT DISTINCT match_date
+        FROM jc_history_matches
+        WHERE result IS NULL
+          AND match_date BETWEEN DATE_SUB(CURDATE(), INTERVAL :days DAY) AND CURDATE()
+          AND (score IS NULL OR score NOT IN :cancel)
+        ORDER BY match_date
+    """).bindparams(bindparam("cancel", expanding=True))
+    rows = db.execute(stmt, {
+        "days": max(1, int(days)),
+        "cancel": sorted(jc_history_service.CANCEL_SCORE_TEXTS),
+    }).scalars().all()
+    out = []
+    for v in rows:
+        if isinstance(v, datetime.datetime):
+            out.append(v.date())
+        elif isinstance(v, datetime.date):
+            out.append(v)
+        else:
+            try:
+                out.append(datetime.date.fromisoformat(str(v)[:10]))
+            except ValueError:
+                continue
+    return out
+
+
+def _date_runs(dates: list[datetime.date],
+               chunk: int = PENDING_CHUNK_DAYS) -> list[tuple[str, str]]:
+    """把有序日期合并为连续区间（每段最多 chunk 天），给 fetch_range 用。"""
+    runs: list[tuple[datetime.date, datetime.date]] = []
+    start = prev = None
+    for d in dates:
+        if start is None:
+            start = prev = d
+        elif (d - prev).days == 1 and (d - start).days < max(1, chunk) - 1:
+            prev = d
+        else:
+            runs.append((start, prev))
+            start = prev = d
+    if start is not None:
+        runs.append((start, prev))
+    return [(a.isoformat(), b.isoformat()) for a, b in runs]
+
+
+def sync_pending(days: int = PENDING_LOOKBACK_DAYS, sleep: float = DEFAULT_SLEEP,
+                 exclude: tuple[str, str] | None = None,
+                 bump: bool = False) -> dict:
+    """回头补最近 N 天里没出结果的场次（延期补赛/晚到赛果）。
+
+    只抓有未决场次的日期，不重跑整月；失败按区间隔离，已抓到的照常落库。
+    补赛后的真实比分会被 COALESCE upsert 覆盖掉原来的 NULL/文字彩果，
+    历史页状态自动从「延期」变回「已完赛」。
+    """
+    db = SessionLocal()
+    try:
+        jc_history_service.ensure_table(db)
+        dates = _pending_dates(db, days)
+    finally:
+        db.close()
+
+    if exclude:
+        lo, hi = exclude
+        dates = [d for d in dates if not (lo <= d.isoformat() <= hi)]
+    runs = _date_runs(dates)
+    upstream = written = errors = 0
+    for begin, end in runs:
+        try:
+            rows = fetch_range(begin, end, sleep=sleep)
+        except RuntimeError as e:
+            errors += 1
+            logger.warning(f"竞彩历史未决回补 {begin}~{end} 抓取失败，下次重跑会补: {e}")
+            continue
+        upstream += len(rows)
+        if rows:
+            written += _store(rows)
+        time.sleep(sleep)
+    if written and bump:
+        bump_cache()
+    if dates:
+        logger.info(f"竞彩历史未决回补: {len(dates)} 天 / {len(runs)} 段, "
+                    f"上游 {upstream} 场, 写入 {written} 行, 失败 {errors} 段")
+    return {"days": days, "dates": len(dates), "ranges": len(runs),
+            "upstream": upstream, "written": written, "errors": errors}
+
+
 def sync_recent(days: int = 3, sleep: float = DEFAULT_SLEEP,
                 bump: bool = True) -> dict:
     """抓最近 N 天（含今天）并落库。定时任务的每日增量入口。
 
     不看月度覆盖率：本月已有数据也照抓最近几天，晚场/延迟赛果下一轮自然补上。
     上游返回的未结束场次也会落库（result=NULL），下一轮 upsert 会补赛果。
+
+    🔴 最近几天之外还有未决场次（延期补赛、晚到赛果）时，再按日期回头补抓；
+    只在 3 天窗口里等，12-05 这种超过窗口后才出结果的场次会永远停在 NULL。
     """
     begin, end = recent_range(days)
     rows = fetch_range(begin, end, sleep=sleep)
     written = _store(rows) if rows else 0
-    if written and bump:
+    pending = sync_pending(sleep=sleep, exclude=(begin, end), bump=False)
+    total_written = written + pending["written"]
+    if total_written and bump:
         bump_cache()
-    logger.info(f"竞彩历史 recent {begin}~{end}: 上游 {len(rows)} 场, 写入 {written} 行")
-    return {"begin": begin, "end": end, "upstream": len(rows), "written": written}
+    logger.info(f"竞彩历史 recent {begin}~{end}: 上游 {len(rows)} 场, 写入 {written} 行; "
+                f"未决回补 {pending['dates']} 天, 写入 {pending['written']} 行")
+    return {"begin": begin, "end": end, "upstream": len(rows), "written": written,
+            "pending": pending}
 
 
 def sync_months(since: str, until: str | None = None, force: bool = False,

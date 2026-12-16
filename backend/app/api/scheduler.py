@@ -22,6 +22,7 @@ from app.services.sfc_history_service import sfc_result_sync_job
 from app.services.sfc_predict_service import sfc_predict_job
 from app.services.sfc_review_service import sfc_review_job, review_watch_job
 from app.services.history_job_service import history_daily_job, history_retry_job
+from app.services.draw_result_service import draw_result_job
 from app.services.audit_service import audit_cleanup_job
 
 router = APIRouter()
@@ -49,6 +50,7 @@ TASK_MAP = {
     "sfc_review_watch": ("胜负彩复盘巡检", review_watch_job),
     "history_daily":   ("历史数据同步/回放(午间)", history_daily_job),
     "history_retry":   ("历史数据同步/回放(补跑)", history_retry_job),
+    "draw_result_sync": ("竞彩/胜负14开奖结果落库", draw_result_job),
     "audit_cleanup":   ("操作日志清理", audit_cleanup_job),
 }
 

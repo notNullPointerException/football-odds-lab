@@ -586,11 +586,14 @@ def _archive_best_effort(payload: dict, force: bool = False) -> dict | None:
         return None
 
 
-def _start_refresh() -> None:
-    """后台重建 SFC payload；同一时刻只允许一个，失败继续用上一次结果。"""
+def _start_refresh() -> bool:
+    """后台重建 SFC payload；同一时刻只允许一个，失败继续用上一次结果。
+
+    返回是否真的启动了新线程（已在跑就返回 False）。
+    """
     with _bg_lock:
         if _bg["running"]:
-            return
+            return False
         _bg["running"] = True
 
     def run():
@@ -598,7 +601,11 @@ def _start_refresh() -> None:
             payload = _build_payload(live_issues=True, with_eu=True)
             _cache.update(at=time.time(), payload=payload)
             _bg["last_error"] = None
-            _archive_best_effort(payload)
+            archived = _archive_best_effort(payload)
+            # 后台刚把新一期落库：历史列表的 300s 缓存必须作废，
+            # 否则用户开历史页会看不到这期（首包是 DB 快照）。
+            if archived and archived.get("matches"):
+                history_cache_service.bump("sfc:issues")
             try:
                 live_cache_service.save("sfc", payload)
             except Exception as e:
@@ -614,9 +621,11 @@ def _start_refresh() -> None:
 
     try:
         threading.Thread(target=run, daemon=True, name="sfc-refresh").start()
+        return True
     except Exception:
         with _bg_lock:
             _bg["running"] = False
+        return False
 
 
 def _payload_from_archive() -> dict | None:
@@ -895,8 +904,9 @@ async def sfc_issues(request: Request, response: Response,
                      _user=Depends(require_login_or_local)):
     """归档过的每期多场预测 + 每期复盘（每个头错几场 / 错在哪）。给「历史」页的分类下拉用。
 
-    顺带存档当前期：能看到历史页的这一刻，当前期的数据还在手上 —— 存档的成本是
-    一次 14 行 upsert，比"下期开始这期就没了"便宜太多。拉不到只警告，不影响读历史。
+    历史页只读本地库：当前期存档改在【后台】做，绝不等上游（实测 _build_payload
+    含欧赔要 11.5s，而 DB 列表只要 ~0.1s）。内存缓存新鲜时顺手 upsert 一次
+    （0.013s）；过期/为空就起后台刷新，本次先返回 DB 已有数据。
 
     🔴 2026-11-24 起要求登录（免费注册即可）：复盘卡里含五个头的逐场对错和预测值，
     和 /api/predictions 一样属于分析内容，不再让匿名全量拉取。
@@ -917,16 +927,12 @@ async def sfc_issues(request: Request, response: Response,
         return cached
 
     now = time.time()
+    warming = bool(_bg["running"])
     if _cache["payload"] is None or now - _cache["at"] >= _CACHE_TTL:
-        try:
-            payload = await asyncio.to_thread(_build_payload, with_eu=True)
-            _cache.update(at=now, payload=payload)
-        except Exception as e:
-            logger.warning(f"看多场预测历史时顺手存档失败(不影响读历史): {type(e).__name__}: {e}")
-        else:
-            archived = await asyncio.to_thread(_archive_best_effort, payload)
-            if archived and archived.get("matches"):
-                history_cache_service.bump("sfc:issues")
+        # 🔴 不能同步 _build_payload：上游 + 欧赔 ~11.5s，会把历史首屏一起拖死。
+        # 后台刷新完成后会存档并 bump 历史缓存，下次打开就能看到新一期。
+        _start_refresh()
+        warming = True
     else:
         archived = await asyncio.to_thread(_archive_best_effort, _cache["payload"])
         if archived and archived.get("matches"):
@@ -946,7 +952,9 @@ async def sfc_issues(request: Request, response: Response,
         return out
 
     out = await asyncio.to_thread(_load)
-    history_cache_service.set_json("sfc:issues", filters, out, ttl=300)
+    # 后台正在刷新/存档时只缓存一小会儿：否则刚存档的新一期会被 300s 缓存挡住。
+    history_cache_service.set_json("sfc:issues", filters, out,
+                                   ttl=15 if warming else 300)
     response.headers["X-History-Cache"] = "MISS"
     return out
 

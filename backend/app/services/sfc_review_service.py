@@ -58,6 +58,9 @@ TYPE_MISS = "miss"
 TYPE_SAVED = "saved"
 TYPE_OK = "ok"
 TYPE_GAP = "data_gap"
+# 官方彩果为取消/延期（*）：票面不判对错，但必须占一行，
+# 否则 review 永远凑不齐 14 行，会被定时任务反复重生成。
+TYPE_POSTPONED = "postponed"
 
 # 事实标签（确定性）
 FACT_TAGS = {
@@ -751,6 +754,20 @@ def _actual_results(rows: list[dict]) -> list[str | None]:
     return out
 
 
+def _postponed_flags(rows: list[dict]) -> list[bool]:
+    """官方彩果为 * 的场次。延时/取消由体彩裁定，不判 3/1/0。"""
+    return [str(r.get("cz_result") or "").strip() == "*" for r in rows]
+
+
+def _rules_final(rows: list[dict]) -> bool:
+    """14 场是否都已有最终裁定：3/1/0 或官方延期取消(*)。"""
+    for r in rows:
+        v = str(r.get("cz_result") or "").strip()
+        if v not in SYM and v != "*":
+            return False
+    return True
+
+
 def _prize_amounts(db, issue: str) -> tuple[float | None, float | None]:
     row = db.execute(text("SELECT lottery_prize_json FROM sfc_issues WHERE issue=:i"),
                      {"i": issue}).first()
@@ -772,7 +789,8 @@ def _prize_amounts(db, issue: str) -> tuple[float | None, float | None]:
 
 
 def _settle(ticket: dict, actual: list[str | None],
-            first_amount: float | None, second_amount: float | None) -> dict:
+            first_amount: float | None, second_amount: float | None,
+            postponed_count: int = 0) -> dict:
     """复式中奖注数（按展开后的单注精确计数）。
 
     - 14 场全在票面内：一等奖 1 注；二等奖 = Σ(k_i-1)。
@@ -789,7 +807,8 @@ def _settle(ticket: dict, actual: list[str | None],
     if any(x is None for x in actual):
         return {"actual_hits": None, "first_notes": None, "second_notes": None,
                 "prize_level": None, "prize_amount": None,
-                "settled": False, "reason": "赛果未齐"}
+                "settled": False,
+                "reason": ("含延期场次，未结算" if postponed_count else "赛果未齐")}
 
     hits = 0
     miss_no = None
@@ -841,29 +860,40 @@ def _settle(ticket: dict, actual: list[str | None],
     }
 
 
-def _coverage_note(ticket: dict, actual: list[str | None]) -> str:
+def _coverage_note(ticket: dict, actual: list[str | None],
+                   postponed: list[bool] | None = None) -> str:
     """把“复式钱花在哪、漏在哪”写成一句可统计的事实，供以后调算法。"""
-    triples, misses = [], []
-    for pm, act in zip(ticket["per_match"], actual):
+    triples, misses, postponed_nos = [], [], []
+    for i, (pm, act) in enumerate(zip(ticket["per_match"], actual)):
         if pm["k"] == 3:
             triples.append(pm["match_no"])
-        if act and act not in pm["selection"]:
+        if postponed and i < len(postponed) and postponed[i]:
+            postponed_nos.append(pm["match_no"])
+        elif act and act not in pm["selection"]:
             misses.append(pm["match_no"])
+    post_note = (f"第 {'、'.join(map(str, postponed_nos))} 场官方彩果为延期/取消，"
+                 "票面不判对错。" if postponed_nos else "")
     if not misses:
-        return "本期票面 14 场全部覆盖，复式没有漏场。"
+        return f"本期票面 14 场全部覆盖，复式没有漏场。{post_note}"
     miss_desc = "、".join(str(x) for x in misses)
     if triples:
         return (f"票面把三选放在第 {'、'.join(map(str, triples))} 场；"
                 f"真正漏掉的是第 {miss_desc} 场。"
-                f"预计命中是按赛前概率算的，不是按赛果；这期说明复式没选到冷门方向。")
-    return f"票面没有三选，漏掉第 {miss_desc} 场；复式没兜住。"
+                f"预计命中是按赛前概率算的，不是按赛果；这期说明复式没选到冷门方向。"
+                f"{post_note}")
+    return f"票面没有三选，漏掉第 {miss_desc} 场；复式没兜住。{post_note}"
 
 
 def _ticket_row(issue: str, kind: str, ticket: dict, odds: dict,
                 actual: list[str | None], first_amount, second_amount,
-                status: str = "ready", error: str | None = None) -> dict:
+                status: str = "ready", error: str | None = None,
+                review_basis: str | None = None,
+                extra: dict | None = None,
+                postponed: list[bool] | None = None) -> dict:
+    postponed_count = sum(1 for x in (postponed or []) if x)
     # review 与 backtest 都要对彩果结算；current 是本期未开奖票，不算。
-    settle = (_settle(ticket, actual, first_amount, second_amount)
+    settle = (_settle(ticket, actual, first_amount, second_amount,
+                      postponed_count=postponed_count)
               if kind in ("review", "backtest") else {
                   "actual_hits": None, "first_notes": None, "second_notes": None,
                   "prize_level": None, "prize_amount": None,
@@ -883,7 +913,13 @@ def _ticket_row(issue: str, kind: str, ticket: dict, odds: dict,
         "settle": settle,
     }
     if kind in ("review", "backtest"):
-        payload["review_note"] = _coverage_note(ticket, actual)
+        payload["review_note"] = _coverage_note(ticket, actual, postponed)
+    # 复盘对象的口径：有 publicaton 时是“停售前公布的原票”，没有才是收盘赔率回算。
+    # 存在 payload 里，读取端 _ticket_from_db 会原样带给前端。
+    if review_basis:
+        payload["review_basis"] = review_basis
+    if extra:
+        payload.update(_jsonable(extra))
     if kind == "backtest":
         payload["backtest"] = True
         payload["label"] = "回测复算（非当时公布）"
@@ -1206,7 +1242,8 @@ def official_ticket(issue: str, rows: list[dict] | None = None) -> dict | None:
     ticket = (row["payload"] or {}).get("ticket")
     if not isinstance(ticket, dict) or not ticket.get("per_match"):
         return None
-    settle = _settle(ticket, _actual_results(rows), first, second)
+    settle = _settle(ticket, _actual_results(rows), first, second,
+                     postponed_count=sum(_postponed_flags(rows)))
     return {
         "version": row["version"],
         "source": row["source"],
@@ -1673,88 +1710,163 @@ def generate_review(issue: str | None = None, force: bool = False,
         rows = _match_rows(db, issue)
         if not meta:
             return {"status": "error", "issue": issue, "error": "期号不存在"}
+        pub = _publication_row(db, issue)
+        has_official = bool(
+            pub and pub.get("status") == "ready"
+            and len(((pub.get("payload") or {}).get("ticket") or {})
+                    .get("per_match") or []) == 14)
         if not force:
             # 只有“票面 ready + 14 场复盘齐全”才算完成；
             # error 票（赔率不齐）或中途崩溃留下的半成品，下次任务要能重试。
             existing = db.execute(text("""
-                SELECT t.id FROM sfc_tickets t
+                SELECT t.id, t.payload_json FROM sfc_tickets t
                 WHERE t.issue=:i AND t.kind='review' AND t.status='ready'
                   AND (SELECT COUNT(*) FROM sfc_match_reviews r WHERE r.issue=:i) >= 14
                 LIMIT 1
-            """), {"i": issue}).first()
+            """), {"i": issue}).mappings().first()
             if existing:
-                return get_latest_review(issue=issue, _skip_running=True)
+                try:
+                    old_basis = (json.loads(existing["payload_json"] or "{}")
+                                 .get("review_basis"))
+                except (TypeError, ValueError):
+                    old_basis = None
+                # 复盘口径必须跟着原票走：已有 publication 却还是旧的
+                # 收盘赔率复盘（或反之），就重生成一次，否则历史卡的票面、
+                # 复盘场数和页头计数会各说各话。
+                if (old_basis == "official") == has_official:
+                    return get_latest_review(issue=issue, _skip_running=True)
 
     actual = _actual_results(rows)
-    if any(x is None for x in actual):
+    postponed = _postponed_flags(rows)
+    # 延期/取消(*) 是最终裁定，不挡复盘；只有“彩果还没出”的场次才挡。
+    if any(x is None and not post for x, post in zip(actual, postponed)):
         return {"status": "error", "issue": issue, "error": "赛果未齐，暂不能复盘"}
 
-    odds = load_closing_odds(issue, rows, allow_api=allow_odds_api)
-    if not odds.get("probs"):
-        # 期号存在但赔率不齐：也落一条 error 票，页面能如实显示
-        with SessionLocal() as db:
-            first, second = _prize_amounts(db, issue)
-        err = odds.get("error") or "赔率不齐"
-        with SessionLocal() as db:
-            db.execute(text("""
-                INSERT INTO sfc_tickets
-                    (issue, kind, budget_min, budget_max, notes, cost, face,
-                     n_double, n_triple, n_single, expected_hits, actual_hits,
-                     prize_level, prize_amount, odds_src, odds_coverage, status,
-                     error, payload_json, generated_at)
-                VALUES (:issue, 'review', :bmin, :bmax, 0, 0, '', 0,0,0, NULL, NULL,
-                        NULL, NULL, NULL, :cov, 'error', :err, :payload, :at)
-                ON DUPLICATE KEY UPDATE status=VALUES(status), error=VALUES(error),
-                    odds_coverage=VALUES(odds_coverage), payload_json=VALUES(payload_json),
-                    generated_at=VALUES(generated_at)
-            """), {"issue": issue, "bmin": BUDGET_MIN, "bmax": BUDGET_MAX,
-                   "cov": odds.get("coverage") or 0, "err": err[:255],
-                   "payload": json.dumps({"missing_nos": odds.get("missing_nos") or [],
-                                          "error": err}, ensure_ascii=False),
-                   "at": datetime.now()})
-            db.commit()
-        return {"status": "missing", "issue": issue, "error": err,
-                "missing_nos": odds.get("missing_nos") or []}
+    official = None
+    if has_official:
+        try:
+            official = official_ticket(issue, rows=rows)
+        except Exception as e:
+            logger.warning(f"读取胜负14原票失败，退回收盘赔率复盘 issue={issue}: "
+                           f"{type(e).__name__}: {e}")
+        if official and len((official.get("ticket") or {}).get("per_match") or []) != 14:
+            official = None
 
-    ticket = build_ticket(odds["probs"])
+    if official:
+        # 🔴 复盘对象 = 停售前公布给会员的那张票，不是赛后用收盘赔率另算的票。
+        # 26184 实锤：另算票 243 注/中9，原票 216 注/中7，复盘写“错5场”而
+        # 页头票面是“错8场”。票面/复盘必须同源，否则会员对不上。
+        ticket = official["ticket"]
+        basis = "official"
+        odds = {"src": "official", "coverage": 14,
+                "pred_coverage": 14, "pred_at": None}
+    else:
+        basis = None
+        odds = load_closing_odds(issue, rows, allow_api=allow_odds_api)
+        if not odds.get("probs"):
+            # 期号存在但赔率不齐：也落一条 error 票，页面能如实显示
+            with SessionLocal() as db:
+                first, second = _prize_amounts(db, issue)
+            err = odds.get("error") or "赔率不齐"
+            with SessionLocal() as db:
+                db.execute(text("""
+                    INSERT INTO sfc_tickets
+                        (issue, kind, budget_min, budget_max, notes, cost, face,
+                         n_double, n_triple, n_single, expected_hits, actual_hits,
+                         prize_level, prize_amount, odds_src, odds_coverage, status,
+                         error, payload_json, generated_at)
+                    VALUES (:issue, 'review', :bmin, :bmax, 0, 0, '', 0,0,0, NULL, NULL,
+                            NULL, NULL, NULL, :cov, 'error', :err, :payload, :at)
+                    ON DUPLICATE KEY UPDATE status=VALUES(status), error=VALUES(error),
+                        odds_coverage=VALUES(odds_coverage), payload_json=VALUES(payload_json),
+                        generated_at=VALUES(generated_at)
+                """), {"issue": issue, "bmin": BUDGET_MIN, "bmax": BUDGET_MAX,
+                       "cov": odds.get("coverage") or 0, "err": err[:255],
+                       "payload": json.dumps({"missing_nos": odds.get("missing_nos") or [],
+                                              "error": err}, ensure_ascii=False),
+                       "at": datetime.now()})
+                db.commit()
+            return {"status": "missing", "issue": issue, "error": err,
+                    "missing_nos": odds.get("missing_nos") or []}
+
+        ticket = build_ticket(odds["probs"])
+
     with SessionLocal() as db:
         first, second = _prize_amounts(db, issue)
-    row = _ticket_row(issue, "review", ticket, odds, actual, first, second)
+    row = _ticket_row(
+        issue, "review", ticket, odds, actual, first, second,
+        review_basis=basis,
+        postponed=postponed,
+        extra=({"official_version": official.get("version"),
+                "official_published_at": official.get("published_at"),
+                "official_late": official.get("late")} if official else None))
     _save_ticket(row)
 
     # 逐场基础信息 + 票面选择
     matches = []
-    for i, (r, q, pm) in enumerate(zip(rows, odds["probs"], ticket["per_match"])):
-        top = _top_index(q)
+    for i, (r, pm) in enumerate(zip(rows, ticket["per_match"])):
         act = actual[i]
-        if act is None:
+        is_post = bool(postponed[i]) if i < len(postponed) else False
+        if act is None and not is_post:
             continue
-        if act == SYM[top]:
-            rtype = TYPE_OK
-        elif act in pm["selection"]:
-            rtype = TYPE_SAVED
+        sel = [str(x) for x in (pm.get("selection") or [])]
+        if is_post:
+            # 官方彩果=延期/取消：占一行以凑齐 14 行，但不进入 miss/ok/saved，
+            # 不拉赛后事实、不调 LLM、不计对错。
+            rtype = TYPE_POSTPONED
+            top_pick = pm.get("top") if pm.get("top") in SYM else (sel[0] if sel else None)
+            top_prob = pm.get("top_prob")
+            q = pm.get("probs")
+            if not (isinstance(q, list) and len(q) == 3):
+                q = None
+        elif basis == "official":
+            # 原票口径：单挑命中=ok，复式覆盖=saved，票面没覆盖=miss。
+            k = int(pm.get("k") or len(sel))
+            if act not in sel:
+                rtype = TYPE_MISS
+            elif k == 1:
+                rtype = TYPE_OK
+            else:
+                rtype = TYPE_SAVED
+            top_pick = pm.get("top") if pm.get("top") in SYM else (sel[0] if sel else None)
+            top_prob = pm.get("top_prob")
+            q = pm.get("probs")
+            if not (isinstance(q, list) and len(q) == 3):
+                q = None
         else:
-            rtype = TYPE_MISS
+            q = odds["probs"][i]
+            top = _top_index(q)
+            top_pick = SYM[top]
+            top_prob = q[top]
+            if act == top_pick:
+                rtype = TYPE_OK
+            elif act in sel:
+                rtype = TYPE_SAVED
+            else:
+                rtype = TYPE_MISS
         matches.append({
             "match_no": int(r["no"]),
             "fixture_id": int(r["fixture_id"]) if r.get("fixture_id") else None,
             "home": r.get("home") or "",
             "away": r.get("away") or "",
             "actual_result": act,
-            "actual_result_label": LABEL.get(act),
-            "actual_score": r.get("cz_score"),
-            "actual_half_score": r.get("cz_half_score"),
-            "top_pick": SYM[top],
-            "top_label": LABEL.get(SYM[top]),
-            "top_prob": q[top],
-            "selection": pm["selection"],
-            "selection_labels": _sel_label(pm["selection"]),
+            "actual_result_label": "延期" if is_post else LABEL.get(act),
+            # 延期行的 cz_score 是 "*"，不能当比分写进复盘。
+            "actual_score": None if is_post else r.get("cz_score"),
+            "actual_half_score": None if is_post else r.get("cz_half_score"),
+            "top_pick": top_pick,
+            "top_label": LABEL.get(top_pick),
+            "top_prob": float(top_prob) if top_prob is not None else 0.0,
+            "selection": sel,
+            "selection_labels": _sel_label(sel),
             "review_type": rtype,
+            "postponed": is_post,
             "probs": q,
         })
 
-    # 补事实
-    fid_map = {m["match_no"]: m["fixture_id"] for m in matches if m.get("fixture_id")}
+    # 补事实。延期场次不拉：比赛没踢（或补赛另算），拉了也只是空数据。
+    fid_map = {m["match_no"]: m["fixture_id"] for m in matches
+               if m.get("fixture_id") and not m.get("postponed")}
     fact_ok: dict[int, bool] = {}
     if fetch_facts:
         fact_ok = sync_fixture_facts(list(fid_map.values()))
@@ -1762,6 +1874,13 @@ def generate_review(issue: str | None = None, force: bool = False,
     with SessionLocal() as db:
         for m in matches:
             q = m.pop("probs")
+            if m.get("postponed"):
+                m["facts"] = {"missing": ["postponed"], "data_quality": {},
+                              "note": "官方彩果为取消/延期，没有赛后复盘"}
+                m["seed_summary"] = (
+                    "该场官方彩果为取消/延期（*），票面不判对错；"
+                    "补赛若已进行，可在历史明细查看比分。")
+                continue
             fid = m.get("fixture_id")
             if fid:
                 m["facts"] = _build_facts(db, fid, {
@@ -1788,14 +1907,17 @@ def generate_review(issue: str | None = None, force: bool = False,
             llm_by_no.update(got)
 
     for m in matches:
-        # ok 场不产生错因标签：否则红牌/点球会把“没错”的场次也算进错因统计
-        if m["review_type"] == TYPE_OK:
+        # ok / 延期场不产生错因标签：否则红牌/点球/数据不足会把“没错”的场次
+        # 也算进错因统计。
+        if m["review_type"] in (TYPE_OK, TYPE_POSTPONED):
             fact_tags, llm_tags = [], []
         else:
             fact_tags = _deterministic_tags(m)
             llm_tags = (llm_by_no.get(m["match_no"]) or {}).get("tags") or []
         if m["review_type"] in (TYPE_MISS, TYPE_SAVED, TYPE_GAP):
             summary = (llm_by_no.get(m["match_no"]) or {}).get("summary") or m["seed_summary"]
+        elif m["review_type"] == TYPE_POSTPONED:
+            summary = m["seed_summary"]
         else:
             summary = None
         m["summary"] = summary
@@ -1878,7 +2000,9 @@ def get_latest_review(issue: str | None = None, _skip_running: bool = False) -> 
                 "home": r.get("home"),
                 "away": r.get("away"),
                 "actual_result": actual[i] if i < len(actual) else None,
-                "actual_score": r.get("cz_score"),
+                "actual_score": (None if str(r.get("cz_result") or "").strip() == "*"
+                                 else r.get("cz_score")),
+                "postponed": str(r.get("cz_result") or "").strip() == "*",
             } for i, r in enumerate(rows)]
             return {"issue": issue, "status": "running" if running else "missing",
                     "sale_end": _iso((meta or {}).get("sale_end")),
@@ -2059,9 +2183,36 @@ REVIEW_LOOKBACK_DAYS = 7
 REVIEW_CANDIDATE_LIMIT = 5
 
 
+def _review_complete(db, issue: str) -> bool:
+    """ready 复盘存在且口径正确：有原票 → official；无原票 → 收盘赔率回算。
+
+    口径检查放在 Python 里做，不写 MySQL JSON 函数 —— 单测跑的是 SQLite，
+    JSON_UNQUOTE/JSON_EXTRACT 在那边不存在，整个巡检会因为查不到表而挂掉。
+    """
+    t = db.execute(text(
+        "SELECT payload_json FROM sfc_tickets "
+        "WHERE issue=:i AND kind='review' AND status='ready' LIMIT 1"
+    ), {"i": issue}).mappings().first()
+    if not t:
+        return False
+    try:
+        basis = (json.loads(t["payload_json"] or "{}")).get("review_basis")
+    except (TypeError, ValueError):
+        basis = None
+    has_official = bool(db.execute(text(
+        "SELECT 1 FROM sfc_publications WHERE issue=:i AND status='ready' LIMIT 1"
+    ), {"i": issue}).first())
+    return (basis == "official") == has_official
+
+
 def latest_reviewable_issue(limit: int = REVIEW_CANDIDATE_LIMIT,
                             lookback_days: int = REVIEW_LOOKBACK_DAYS) -> str | None:
-    """最近可复盘的期：已开奖、14 场彩果齐、还没有 ready 复盘。
+    """最近可复盘的期：已开奖、14 场彩果有最终裁定（3/1/0 或官方延期*）、
+    还没有“口径正确”的 ready 复盘。
+
+    “口径正确”= 有原票时复盘必须基于原票（payload.review_basis=official），
+    没有原票时必须是收盘赔率回算。旧版复盘票（无 review_basis）在有原票
+    的期次上会被重生成一次，修复 26184 那种“页头错8、复盘错5”的分裂。
 
     不只看 latest_drawn_issue：如果最新一期有一场延期 1~2 天，它会暂时
     “开奖了但彩果不齐”；等它补齐的同时，更早一期仍然可以复盘。
@@ -2074,15 +2225,14 @@ def latest_reviewable_issue(limit: int = REVIEW_CANDIDATE_LIMIT,
             SELECT i.issue FROM sfc_issues i
             WHERE COALESCE(i.lottery_draw_result, '') <> ''
               AND i.sale_end IS NOT NULL AND i.sale_end >= :cutoff
-              AND NOT EXISTS (
-                  SELECT 1 FROM sfc_tickets t
-                  WHERE t.issue = i.issue AND t.kind='review' AND t.status='ready')
             ORDER BY i.sale_end DESC, i.issue DESC
             LIMIT :n
         """), {"cutoff": cutoff, "n": max(1, int(limit))}).fetchall()]
         for issue in issues:
+            if _review_complete(db, issue):
+                continue
             rows = _match_rows(db, issue)
-            if len(rows) == 14 and all(x is not None for x in _actual_results(rows)):
+            if len(rows) == 14 and _rules_final(rows):
                 return issue
     return None
 
@@ -2102,11 +2252,20 @@ def maybe_start_review_async(issue: str | None = None,
         return {"status": "skipped", "reason": "no_reviewable_issue"}
     with SessionLocal() as db:
         row = db.execute(text(
-            "SELECT status, generated_at FROM sfc_tickets "
+            "SELECT status, generated_at, payload_json FROM sfc_tickets "
             "WHERE issue=:i AND kind='review' LIMIT 1"), {"i": issue}).mappings().first()
+        has_official = bool(db.execute(text(
+            "SELECT 1 FROM sfc_publications WHERE issue=:i AND status='ready' LIMIT 1"
+        ), {"i": issue}).first())
         if row:
             if row["status"] == "ready":
-                return {"status": "skipped", "reason": "ready", "issue": issue}
+                try:
+                    basis = (json.loads(row.get("payload_json") or "{}")
+                             .get("review_basis"))
+                except (TypeError, ValueError):
+                    basis = None
+                if (basis == "official") == has_official:
+                    return {"status": "skipped", "reason": "ready", "issue": issue}
             created = _dt(row.get("generated_at"))
             if (row["status"] == "error" and error_cooldown_minutes > 0
                     and created):
@@ -2115,7 +2274,7 @@ def maybe_start_review_async(issue: str | None = None,
                     return {"status": "skipped", "reason": "error_cooldown",
                             "issue": issue}
         rows = _match_rows(db, issue)
-    if len(rows) != 14 or any(x is None for x in _actual_results(rows)):
+    if len(rows) != 14 or not _rules_final(rows):
         return {"status": "skipped", "reason": "results_incomplete", "issue": issue}
     return start_review_async(issue)
 
@@ -2153,10 +2312,9 @@ def sfc_review_job(db=None):
         if own:
             db = SessionLocal()
         try:
-            # 只把 ready 当完成；missing 允许隔天再试一次（赔率可能后来才补齐）
-            has = db.execute(text(
-                "SELECT id FROM sfc_tickets WHERE issue=:i AND kind='review' "
-                "AND status='ready' LIMIT 1"), {"i": issue}).first()
+            # 只把「ready 且口径正确」当完成；missing 允许隔天再试一次
+            # （赔率可能后来才补齐），旧口径复盘也交给 generate_review 重生成。
+            has = _review_complete(db, issue)
         finally:
             if own:
                 db.close()

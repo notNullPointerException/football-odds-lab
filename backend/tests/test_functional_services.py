@@ -94,6 +94,23 @@ class HistoryServiceTest(unittest.TestCase):
         self.assertIsNone(empty["expected_misses"])
         self.assertEqual(empty["miss_list"], [])
 
+    def test_postponed_rows_labeled_and_excluded(self):
+        # 2026-11-28 有一场官方「无效场次」（芬洛 vs 瓦尔韦克）。
+        r = h.list_matches(page=1, page_size=50,
+                           start="2026-11-28", end="2026-11-28")
+        post = [x for x in r["data"] if x["postponed"]]
+        self.assertTrue(post, "本地库应有官方取消/延期场次")
+        for x in post:
+            self.assertIn(x["status"], ("postponed", "cancelled"))
+            self.assertIsNone(x["result"])
+            self.assertEqual(x["market"]["hit"], None)
+        self.assertGreaterEqual(r["summary"]["postponed"], len(post))
+        d = h.day_summary(day="2026-11-28")
+        self.assertGreaterEqual(d["postponed"], 1)
+        self.assertEqual(d["hits"] + d["misses"], d["predicted"])
+        self.assertLessEqual(d["settled"] + d["postponed"] + d["pending"],
+                             d["total"])
+
     def test_market_favorite_summary(self):
         r = h.list_matches(page=1, page_size=20, settled=True)
         s = r["summary"]

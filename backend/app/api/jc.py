@@ -448,8 +448,9 @@ async def jc_history(request: Request, response: Response,
     filters = {"page": page, "page_size": page_size,
                "start": start, "end": end, "league": league, "q": q,
                "settled": bool(settled), "model_only": bool(model_only),
-               # 排序口径变化时改这个版本号，让旧缓存立即失效
-               "sort": "league_v1"}
+               # 排序/字段口径变化时改这个版本号，让旧缓存立即失效。
+               # v2: 加 status/postponed + day_summary.postponed/pending。
+               "sort": "league_v2_status"}
     # 关键词搜索基数高、复用低，不写缓存，避免把正常的翻页缓存挤掉。
     cached = None if q else history_cache_service.get_json("jc:page", filters)
     if cached is not None:

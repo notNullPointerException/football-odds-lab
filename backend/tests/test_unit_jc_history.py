@@ -2,6 +2,7 @@
 """jc_history_service 纯函数单测（不碰 DB）。"""
 import json
 import unittest
+from datetime import date, timedelta
 from unittest.mock import patch
 
 from app.services import jc_history_service as h
@@ -17,6 +18,33 @@ class ResultOfTest(unittest.TestCase):
     def test_bad_scores_are_null(self):
         for v in ("", None, "推迟", "*", "1-0", "2:", ":1", "1:2:3"):
             self.assertIsNone(h.result_of(v), v)
+
+
+class StatusOfTest(unittest.TestCase):
+    """竞彩延期/取消的状态口径：不判命中，补赛后能自然变回 finished。"""
+
+    def test_finished_by_result_or_score(self):
+        self.assertEqual(h.status_of("2:1", "3", "2026-12-01"), "finished")
+        # result 已经回填但比分暂缺，也算完赛
+        self.assertEqual(h.status_of(None, "1", "2026-12-01"), "finished")
+
+    def test_official_cancel_sentinels(self):
+        for v in h.CANCEL_SCORE_TEXTS:
+            self.assertEqual(h.status_of(v, None, "2026-12-01"), "cancelled", v)
+            self.assertFalse(h.result_of(v))
+
+    def test_postponed_text_and_past_empty(self):
+        self.assertEqual(h.status_of("延期", None, "2026-12-01"), "postponed")
+        self.assertEqual(h.status_of("推迟", None, "2026-12-01"), "postponed")
+        # 过去日期空比分：多为延期/晚到赛果，展示延期但同步任务会回头补
+        self.assertEqual(h.status_of(None, None, "2026-12-01"), "postponed")
+        self.assertEqual(h.status_of("", None, "2026-12-01"), "postponed")
+
+    def test_today_or_future_empty_is_pending(self):
+        today = date.today()
+        self.assertEqual(h.status_of(None, None, today.isoformat()), "pending")
+        self.assertEqual(
+            h.status_of(None, None, (today + timedelta(days=1)).isoformat()), "pending")
 
 
 class NormalizeTest(unittest.TestCase):

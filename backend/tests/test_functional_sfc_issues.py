@@ -194,7 +194,8 @@ class SfcIssueReviewsTest(unittest.TestCase):
         self.assertEqual(len(nos), len(set(nos)), f"{self.issue} 复盘场次重复")
         for r in reviews:
             self.assertIn("review_type", r)
-            self.assertIn(r["review_type"], ("miss", "saved", "ok", "data_gap"))
+            self.assertIn(r["review_type"],
+                          ("miss", "saved", "ok", "data_gap", "postponed"))
             self.assertIn("actual_result", r)
             self.assertIn("ticket_selection", r)
         miss = [r for r in reviews if r["review_type"] == "miss"]

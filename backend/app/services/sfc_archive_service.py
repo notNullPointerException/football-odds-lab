@@ -517,6 +517,11 @@ def _row_outcome(r) -> dict:
     这时才用 fixtures 推，让复盘照样能算出来。
     比分口径：胜负彩猜的是 90 分钟含伤停补时，所以 fulltime 优先于 goals
     （api-football 的 goals 含加时；全库 FT 场次里两者只有 2 场不同，但口径必须对）。
+
+    🔴 cz_result="*"（官方取消/延期）原样保留为 "*"，绝不把它当 3/1/0：
+    票面胜负、复盘命中都按体彩裁定，不判对错。补赛若使用同一 fixture_id
+    并已被 fixture_live/fixture_daily 更新为完赛，额外返回 makeup（仅供页面
+    展示补赛比分），不再参与任何对错统计。
     """
     cz = (r["cz_result"] or "").strip() or None
     fh, fa = r["fulltime_home"], r["fulltime_away"]
@@ -526,14 +531,27 @@ def _row_outcome(r) -> dict:
     # goals_home 有值不代表结束（进行中就有值）
     ft_ok = (r["status_short"] in FINISHED) and fh is not None and fa is not None
 
+    if cz == "*":
+        # 官方彩果「取消/延期」：票面不判对错，也不拿补赛改写体彩的裁定。
+        # 但补赛真踢完后，fixtures 里会更新成 FT/比分 —— 把它作为「补赛信息」
+        # 带给页面，用户能看到这场比赛后来踢完了；对错仍按官方 * 不计。
+        makeup = None
+        if ft_ok:
+            res = "3" if fh > fa else ("1" if fh == fa else "0")
+            makeup = {"result": res, "score": f"{fh}-{fa}"}
+        return {"result": "*", "src": "sporttery", "score": None, "ft": None,
+                "postponed": True, "makeup": makeup}
     if cz:
         return {"result": cz, "src": "sporttery",
                 "score": r["cz_score"] or (f"{fh}-{fa}" if ft_ok else None),
-                "ft": (fh, fa) if ft_ok else None}
+                "ft": (fh, fa) if ft_ok else None,
+                "postponed": False, "makeup": None}
     if ft_ok:
         res = "3" if fh > fa else ("1" if fh == fa else "0")
-        return {"result": res, "src": "fixtures", "score": f"{fh}-{fa}", "ft": (fh, fa)}
-    return {"result": None, "src": None, "score": None, "ft": None}
+        return {"result": res, "src": "fixtures", "score": f"{fh}-{fa}", "ft": (fh, fa),
+                "postponed": False, "makeup": None}
+    return {"result": None, "src": None, "score": None, "ft": None,
+            "postponed": False, "makeup": None}
 
 
 def _picks(r) -> dict:
@@ -584,6 +602,10 @@ def _bullets(rows: list, heads: dict, meta: dict) -> list:
             out.append(f"✗ 场次：第 {nos} 场。")
     else:
         out.append("赛事盘暂时没有数据。")
+    postponed = [r for r in rows if r["_picks"]["_outcome"].get("postponed")]
+    if postponed:
+        nos = "、".join(str(r["no"]) for r in postponed)
+        out.append(f"第 {nos} 场官方彩果为延期/取消，票面不判对错；补赛后可在明细查看比分。")
     return out
 
 
@@ -597,6 +619,9 @@ def _match_out(r) -> dict:
         "match_date": r["match_date"],
         "result": o["result"], "result_src": o["src"], "score": o["score"],
         "cz_result": r["cz_result"],
+        # 官方彩果=延期/取消。补赛信息单独给，前端可显示比分但不计对错。
+        "postponed": bool(o.get("postponed")),
+        "makeup": o.get("makeup"),
         "predict_at": r["predict_at"].strftime("%Y-%m-%d %H:%M") if r["predict_at"] else None,
         "kickoff_at": r["kickoff_at"].strftime("%Y-%m-%d %H:%M") if r["kickoff_at"] else None,
         "late": bool(r["predict_at"] and r["kickoff_at"]
@@ -665,9 +690,12 @@ def _prizes(meta) -> list:
 
 
 def _issue_out(meta, rows, backtest: dict | None = None,
-               reviews: list | None = None) -> dict:
+               reviews: list | None = None,
+               official: dict | None = None) -> dict:
     heads = _tally(rows)
     scored = [r for r in rows if r["_picks"]["_dir"] is not None]
+    postponed = [r for r in rows
+                 if r["_picks"]["_outcome"].get("postponed")]
     return {
         "issue": meta["issue"],
         "drawn": bool(str(meta.get("lottery_draw_result") or "").strip()),
@@ -677,6 +705,8 @@ def _issue_out(meta, rows, backtest: dict | None = None,
         "archived_at": meta["archived_at"].strftime("%Y-%m-%d %H:%M") if meta["archived_at"] else None,
         "total_count": meta["total_count"],
         "scored_count": len(scored),
+        # 官方彩果为延期/取消的场次：既不算“已出赛果”，也不算“错”。
+        "postponed_count": len(postponed),
         "sale_amount": _money(meta["total_sale_amount"]),
         "rj_sale_amount": _money(meta["rj_sale_amount"]),
         "prizes": _prizes(meta),
@@ -687,6 +717,9 @@ def _issue_out(meta, rows, backtest: dict | None = None,
         # 不在历史 GET 里现抓 14 场赔率。官方 publication 优先，回测自动隐藏。
         "backtest": backtest or sfc_backtest_service.summary_for_issue(
             str(meta["issue"]), rows, dict(meta)),
+        # 停售前公布给会员的原票（ready 才有）。历史卡的「赛前」列和票面
+        # ✓/✗ 必须用它 —— 体彩盘 had_* 缺失的场次不能拿回测票去补。
+        "official": official,
         # 逐场复盘：2026-12-11 用户口径，历史期卡里直接写清“输的比赛为什么输”。
         # 只回已生成的行；没生成就是空数组，前端退回旧要点，不现场跑 LLM。
         "reviews": reviews or [],
@@ -694,14 +727,54 @@ def _issue_out(meta, rows, backtest: dict | None = None,
     }
 
 
-def _backtest_map(db, issues: list, by_issue: dict, meta_by_issue: dict) -> dict:
-    """批量取回测票 + 官方 publication 状态，避免每期一次查询。
+def _official_out(pub: dict) -> dict | None:
+    """把 sfc_publications 的原票整理成历史卡能直接用的一张票。
 
-    回测只读 sfc_tickets；官方原票 ready 的期次直接标 official，前端隐藏回测，
-    不让同一期出现两张“票”。
+    只回选号/注数/金额/版本，不判命中 —— 前端拿同一份 matches 赛果逐场判，
+    保证票面 ✓/✗、明细「赛前」列、页头计数三者永远同源。
+    """
+    payload = pub.get("payload") or {}
+    ticket = payload.get("ticket") or {}
+    pms = ticket.get("per_match") or []
+    if not isinstance(ticket, dict) or len(pms) != 14:
+        return None
+    sels: list[list[str]] = []
+    for pm in pms:
+        sel = [str(x) for x in (pm.get("selection") or []) if str(x) in ("3", "1", "0")]
+        if not sel:
+            return None
+        sels.append(sel)
+    published_at = pub.get("published_at")
+    if published_at is not None and hasattr(published_at, "strftime"):
+        published_at = published_at.strftime("%Y-%m-%d %H:%M:%S")
+    return {
+        "version": pub.get("version"),
+        "source": pub.get("source"),
+        "published_at": published_at,
+        "late": bool(payload.get("late")),
+        "notes": int(ticket.get("notes") or 0),
+        "cost": int(ticket.get("cost") or 0),
+        "n_double": int(ticket.get("n_double") or 0),
+        "n_triple": int(ticket.get("n_triple") or 0),
+        "n_single": int(ticket.get("n_single") or 0),
+        "face": "/".join("".join(s) for s in sels),
+        "per_match": [
+            {"match_no": int(pm.get("match_no") or i + 1),
+             "k": len(sel), "selection": sel}
+            for i, (pm, sel) in enumerate(zip(pms, sels))
+        ],
+    }
+
+
+def _backtest_map(db, issues: list, by_issue: dict, meta_by_issue: dict) -> tuple[dict, dict]:
+    """批量取回测票 + 官方原票，避免每期一次查询。
+
+    返回 (回测摘要, 官方原票)。回测只读 sfc_tickets；官方原票 ready 的期次
+    回测摘要标 official（前端隐藏回测），同时把原票选号一并带出去，
+    让历史卡不再退回体彩盘 had_*（缺盘口的场次会显示「–」）。
     """
     if not issues:
-        return {}
+        return {}, {}
     ph = ",".join(f":i{i}" for i in range(len(issues)))
     params = {f"i{i}": v for i, v in enumerate(issues)}
 
@@ -718,22 +791,35 @@ def _backtest_map(db, issues: list, by_issue: dict, meta_by_issue: dict) -> dict
         logger.warning(f"读取胜负14回测票失败: {type(e).__name__}: {e}")
         db.rollback()
 
-    official: set[str] = set()
+    official_issues: set[str] = set()
+    official_out: dict[str, dict] = {}
     try:
         rows = db.execute(text(
-            f"""SELECT issue FROM sfc_publications
-                WHERE status='ready' AND issue IN ({ph})"""), params).fetchall()
-        official = {str(r[0]) for r in rows}
+            f"""SELECT issue, version, source, published_at, payload_json
+                FROM sfc_publications
+                WHERE status='ready' AND issue IN ({ph})"""), params).mappings().all()
+        for r in rows:
+            issue = str(r["issue"])
+            official_issues.add(issue)
+            d = dict(r)
+            try:
+                d["payload"] = json.loads(d.pop("payload_json") or "{}")
+            except (TypeError, ValueError):
+                d["payload"] = {}
+            o = _official_out(d)
+            if o:
+                official_out[issue] = o
     except Exception as e:
         logger.debug(f"读取胜负14 publication 状态跳过: {e}")
         db.rollback()
 
-    return {
+    bt = {
         i: sfc_backtest_service.summary_for_issue(
             i, by_issue.get(i) or [], dict(meta_by_issue.get(i) or {}),
-            tickets.get(i), i in official)
+            tickets.get(i), i in official_issues)
         for i in issues
     }
+    return bt, official_out
 
 
 def _review_map(db, issues: list) -> dict:
@@ -794,14 +880,15 @@ def _load(db, issues: list) -> dict:
         r["_picks"] = _picks(r)
         by_issue.setdefault(r["issue"], []).append(r)
 
-    bt = _backtest_map(db, issues, by_issue, meta_by_issue)
+    bt, official = _backtest_map(db, issues, by_issue, meta_by_issue)
     rv = _review_map(db, issues)
     out = {}
     for i in issues:
         m = meta_by_issue.get(i)
         if m is None:
             continue
-        out[i] = _issue_out(m, by_issue.get(i) or [], bt.get(i), rv.get(i))
+        out[i] = _issue_out(m, by_issue.get(i) or [], bt.get(i), rv.get(i),
+                            official.get(i))
     return out
 
 

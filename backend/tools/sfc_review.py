@@ -9,7 +9,9 @@
 
 注意：
   · latest 默认会补抓 14 场赛后事实（约 56 次 API-Football）并调 DeepSeek；
-    --no-facts/--no-llm 只用于本地联调。复盘固定用收盘赔率口径。
+    --no-facts/--no-llm 只用于本地联调。
+  · 复盘口径跟着原票走：有 sfc_publications 时复盘的正是停售前公布的那张票
+    （review_basis=official），没有才退回赛前收盘赔率回算。
   · ticket 不再有 9 点锁：它读的是“分析 14 场赛事”按钮写下的 predictions；
     没有预测时只打印缺哪几场，不会拿赔率伪造一张预测票。
 """

@@ -1,9 +1,9 @@
 """竞彩历史（历史分析）UI 冒烟：菜单/分类命名、卡片布局、市场/模型块、汇总、筛选、手机布局。"""
-import base64, json, re, subprocess, sys, time, urllib.request
+import base64, json, os, re, subprocess, sys, time, urllib.request
 import websocket
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-BASE = "http://127.0.0.1:8000"
+BASE = os.environ.get("UI_BASE", "http://127.0.0.1:8000")
 results = []
 
 
@@ -125,13 +125,63 @@ def desktop_test():
 
         # 五项统计：只展示昨日 T-30 定版，不用收盘回放补数
         stats = pg.js("document.querySelector('#history-out .five-stats')?.textContent || ''")
-        check("昨日五项玩法统计卡存在", "昨日五项玩法历史统计" in stats, stats[:160])
+        check("昨日五项玩法统计卡存在", "昨日五项玩法命中情况" in stats, stats[:160])
         check("五项统计只用昨日定版",
               "旧历史 · 非定版" not in stats and "T-30 定版" not in stats
-              and "不用收盘回放补数" in stats, stats[:260])
-        check("五项统计有样本或明确写无",
-              ("n=" in stats and "胜平负" in stats)
-              or "昨日没有可统计的赛前定版记录" in stats, stats[:220])
+              and "事后按收盘赔率补算的不算" in stats, stats[:260])
+        # 2026-12-16 用户口径：不出现 n= 这类统计符号，样本直接写「8 场中 4 场」。
+        check("五项统计不出现 n= 且说清样本",
+              "n=" not in stats
+              and (("场中" in stats and "胜平负" in stats)
+                   or "昨天没有可统计的场次" in stats), stats[:220])
+        # 竞彩延期/取消：不能显示「未完赛/待定」，不判命中；补赛后接口状态自动变回 finished。
+        jc_post = pg.js("""(() => {
+          const r = {
+            date: "2026-12-05", num: "周六005", league: "英超",
+            home: "测试主队", away: "测试客队",
+            odds: {h: 2.1, d: 3.3, a: 3.4}, line: -1,
+            score: null, half_score: null, result: null,
+            status: "postponed", status_label: "延期", postponed: true,
+            market: {odds: {h: 2.1, d: 3.3, a: 3.4},
+                     prob: {h: 0.45, d: 0.30, a: 0.25}, payback: 0.9,
+                     fav: "h", fav_label: "主胜", fav_odds: 2.1, hit: null},
+            eu: null, model: null, prediction: null
+          };
+          const w = document.createElement('div');
+          w.id = 'jc-post-test';
+          w.innerHTML = renderJcHistoryGroups([r], {});
+          document.body.appendChild(w);
+          const d = w.querySelector('details.card');
+          const sum = d.querySelector('summary').textContent.replace(/\\s+/g, ' ').trim();
+          d.open = true;
+          return {
+            sum, status: d.dataset.status,
+            body: d.querySelector('.bd').textContent.replace(/\\s+/g, ' ').trim(),
+            hasScore: /\\d+:\\d+/.test(sum)
+          };
+        })()""")
+        check("延期场卡片标延期且不写未完赛/待定",
+              "延期" in jc_post["sum"] and "未完赛" not in jc_post["sum"]
+              and "待定" not in jc_post["sum"] and "未中" not in jc_post["sum"],
+              jc_post["sum"])
+        check("延期场卡片不显示比分/不做命中判定",
+              jc_post["status"] == "postponed" and not jc_post["hasScore"]
+              and "不判" in jc_post["body"]
+              and "不计入命中统计" in jc_post["body"], jc_post)
+        jc_post_stats = pg.js("""(() => {
+          const mk = (n, pending, postponed) => jcPlaysStatsHtml({
+            official_plays: {date: "2026-12-15", n, pending, postponed,
+              with_snapshot: 3, plays: [], covered: {},
+              full: {n: 0, hits: 0, rate: null}}
+          }).replace(/\\s+/g, ' ').trim();
+          return {empty: mk(0, 0, 2), mixed: mk(5, 1, 2)};
+        })()""")
+        check("五项统计把延期/取消单列，不混进待结算",
+              "延期/取消 2 场" in jc_post_stats["empty"]
+              and "待结算 0 场" not in jc_post_stats["empty"]
+              and "延期/取消 2 场" in jc_post_stats["mixed"]
+              and "待结算 1 场" in jc_post_stats["mixed"], jc_post_stats)
+        pg.js("document.querySelector('#jc-post-test')?.remove(); 1")
         # 默认首屏是最新几天；新日期可能还没有五项记录。筛到有回放的比赛日取样本，
         # 再清掉筛选继续后面的默认列表检查。
         pg.set_value("#h-date", "2026-12-09")
@@ -616,6 +666,49 @@ def desktop_test():
               and pg.js("document.querySelectorAll('#review-missing-test .sfc-official .sfc-ticket-chip.hit').length") == 14)
         pg.js("document.querySelector('#review-missing-test')?.remove(); 1")
 
+        # 复盘已生成、其中一场官方彩果为 *：标注延期，不能算错，也不能打 ✗。
+        post_matches = [{"match_no": i, "home": "主队%d" % i, "away": "客队%d" % i,
+                         "actual_result": "3", "actual_score": "2:1",
+                         "review_type": "ok", "ticket_selection_labels": "3",
+                         "top_pick_label": "主胜"} for i in range(1, 15)]
+        post_matches[9].update({"actual_result": None, "actual_score": None,
+                                "review_type": "postponed"})
+        post_ticket = {
+            "notes": 14, "cost": 28, "n_double": 0, "n_triple": 0, "n_single": 14,
+            "expected_hits": 9, "review_basis": "official", "actual_hits": None,
+            "odds_src": "official", "official_version": 3,
+            "per_match": [{"match_no": i, "k": 1, "selection": ["3"]}
+                          for i in range(1, 15)],
+            "review_note": "第 10 场官方彩果为延期/取消，票面不判对错。",
+            "settle": {"actual_hits": None, "prize_level": None,
+                       "prize_amount": None, "settled": False,
+                       "reason": "含延期场次，未结算"},
+        }
+        post_fake = {"latest": {
+            "issue": "26181", "status": "ready", "official": off_fake,
+            "sale_end": "2026-12-10 22:00:00", "draw_time": "2026-12-11 20:00:00",
+            "ticket": post_ticket, "matches": post_matches,
+            "stats": {}, "facts_coverage": {}}}
+        pg.js("""(() => {
+            const w = document.createElement('div');
+            w.id = 'review-post-test';
+            w.innerHTML = renderSfcLatest(%s);
+            document.body.appendChild(w);
+            return 1;
+        })()""" % json.dumps(post_fake, ensure_ascii=False))
+        post_rev_txt = pg.js("document.querySelector('#review-post-test')?.textContent || ''")
+        check("复盘里的延期场标成延期且不计对错",
+              "第 10 场官方彩果为延期/取消" in post_rev_txt
+              and "延期 1" in post_rev_txt, post_rev_txt[:260])
+        check("复盘延期场的票面 chip 不打勾叉",
+              pg.js("""(() => {
+                const c = document.querySelectorAll(
+                  '#review-post-test .sfc-ticket-chips .sfc-ticket-chip')[9];
+                return !!c && !c.classList.contains('hit')
+                  && !c.classList.contains('miss') && !c.querySelector('.mark');
+              })()"""))
+        pg.js("document.querySelector('#review-post-test')?.remove(); 1")
+
         # 本期复式在胜负14 tab（不是历史页）：读按钮 predictions 组合票面，没有 9 点锁
         cur = {}
         try:
@@ -696,7 +789,7 @@ def desktop_test():
                   const tags=x.querySelectorAll('.sfc-hheads .tag');
                   if (tags.length !== 1) return false;
                   const t=tags[0].textContent;
-                  return /赛事盘/.test(t) && t.includes('✓') && t.includes('✗')
+                  return /(赛事盘|票面)/.test(t) && t.includes('✓') && t.includes('✗')
                     && !t.includes('已判') && !t.includes('对 ') && !t.includes('错 ');
                 });
                 return !!d && d.tagName === 'DETAILS' && d.open === false;
@@ -718,19 +811,19 @@ def desktop_test():
                        % json.dumps(ref_card))
         check("展开后复盘/明细可见且赛事盘不重复",
               "赛事盘" not in opened and "复盘" in opened and "明细" in opened, opened[:200])
-        check("明细列顺序=比分/赛前/赛后/欧赔",
+        check("明细列顺序=场次/对阵/比分/赛前/赛后（历史不显示欧赔）",
               pg.js("""(() => {
                 const d = document.querySelector(%s);
                 const ths = d ? [...d.querySelectorAll('.rtable thead th')].map(x => x.textContent.trim()) : [];
-                return ths.length === 6 && ths[2] === '比分' && ths[3] === '赛前'
-                  && ths[4] === '赛后' && ths[5] === '欧赔';
+                return ths.length === 5 && ths[0] === '场次' && ths[1] === '对阵'
+                  && ths[2] === '比分' && ths[3] === '赛前' && ths[4] === '赛后'
+                  && !ths.some(x => x.includes('欧赔'));
               })()""" % json.dumps(ref_card)))
-        check("明细每场都有欧赔列（无存档显示–，不拿体彩盘冒充）",
+        check("明细不再显示欧赔列",
               pg.js("""(() => {
                 const d = document.querySelector(%s);
-                const v = d ? [...d.querySelectorAll('.rtable tbody tr')].map(tr =>
-                  (tr.querySelector('td[data-label="欧赔"]')?.textContent || '').replace(/\\s+/g, '')) : [];
-                return v.length === 14 && v.every(x => x === '–' || /^\\d+(?:\\.\\d+)?\\/\\d+(?:\\.\\d+)?\\/\\d+(?:\\.\\d+)?$/.test(x));
+                return !!d && !d.querySelector('td[data-label="欧赔"]')
+                  && !d.textContent.includes('欧赔');
               })()""" % json.dumps(ref_card)))
         # 2026-12-11 用户口径：对错按 14 场复式票面算，✓+✗ 必须等于 14；
         # 选号/赛果一律用官方 310，明细每场都要带比分。
@@ -771,6 +864,71 @@ def desktop_test():
                 const txt = d ? d.textContent : '';
                 return !['prob头', 'λ头', 'LLM头', '庄家盘', 'Pinnacle', '已判', '✅', '❌'].some(w => txt.includes(w));
               })()""" % json.dumps(ref_card)))
+        # 有停售前原票的期：页头 ✓/✗、明细「赛前」、复盘必须同源。
+        # 26184 曾出现页头“对3错8未出3”、复盘“错5场”、赛前 3 个「–」，
+        # 根因是历史卡退回体彩盘 + 复盘另算收盘赔率票。
+        sfc_off = next((x for x in sfc_data
+                        if (x.get("official") or {}).get("face")), None)
+        if sfc_off:
+            off_card = "#history-out details.sfc-issue[data-issue=%s]" % json.dumps(
+                str(sfc_off["issue"]))
+            off_tag = pg.js(
+                "document.querySelector(%s)?.querySelector('.sfc-hheads .tag')?.textContent || ''"
+                % json.dumps(off_card))
+            off_nums = [int(x) for x in re.findall(r'[✓✗]\s*(\d+)', off_tag or '')]
+            check("原票期页头按票面计对错",
+                  "票面" in off_tag and len(off_nums) == 2 and sum(off_nums) == 14,
+                  off_tag)
+            pg.js("document.querySelector(%s).open = true; 1" % json.dumps(off_card))
+            off_ok = pg.js("""(() => {
+                const d = document.querySelector(%s);
+                if (!d) return false;
+                const bd = d.querySelector('.bd');
+                const pk = [...d.querySelectorAll(
+                  '.rtable tbody tr td[data-label="赛前"] .pk')];
+                return !!bd && bd.textContent.includes('当时公布给会员的票')
+                  && pk.length === 14 && pk.every(x =>
+                    /^[310]+$/.test(x.textContent.trim())
+                    && (x.classList.contains('hit') || x.classList.contains('miss')));
+              })()""" % json.dumps(off_card))
+            check("原票期明细14场赛前全部有选号", off_ok)
+            check("原票期不显示回测复式",
+                  pg.js("document.querySelector(%s)?.querySelector('.sfc-backtest') === null"
+                        % json.dumps(off_card)))
+        # 官方彩果 *（取消/延期）：标注延期，不能算已出赛果，也不能标成 ✗。
+        sfc_post = next((x for x in sfc_data
+                         if any(m.get("postponed") for m in (x.get("matches") or []))), None)
+        if sfc_post:
+            post_card = "#history-out details.sfc-issue[data-issue=%s]" % json.dumps(
+                str(sfc_post["issue"]))
+            post_sum = pg.js("document.querySelector(%s)?.querySelector('summary')?.textContent || ''"
+                             % json.dumps(post_card))
+            check("延期期页头标出延期场数",
+                  f"延期 {sfc_post.get('postponed_count') or len(sfc_post['matches'])}" in post_sum
+                  and f"{sfc_post['scored_count']}/{sfc_post['total_count']}" in post_sum,
+                  post_sum[:200])
+            pg.js("document.querySelector(%s).open = true; 1" % json.dumps(post_card))
+            post_row = pg.js("""(() => {
+                const d = document.querySelector(%s);
+                const nos = %s;
+                if (!d) return null;
+                const tr = d.querySelectorAll('.rtable tbody tr')[nos - 1];
+                if (!tr) return null;
+                return {
+                  after: tr.querySelector('td[data-label="赛后"]')?.textContent.trim() || '',
+                  score: tr.querySelector('td[data-label="比分"]')?.textContent.trim() || '',
+                  hit: [...tr.querySelectorAll('td[data-label="赛前"] .pk')].some(x =>
+                    x.classList.contains('hit') || x.classList.contains('miss')),
+                  text: tr.textContent || '',
+                };
+              })()""" % (json.dumps(post_card),
+                         json.dumps(next(m["no"] for m in sfc_post["matches"]
+                                         if m.get("postponed")))))
+            check("延期场赛后写延期、比分不冒充官方彩果",
+                  bool(post_row) and "延期" in post_row["after"]
+                  and post_row["score"] == "–", post_row)
+            check("延期场赛前不判对错", bool(post_row) and not post_row["hit"]
+                  and "✗" not in post_row["text"], post_row)
         pg.shot("/tmp/sfc-history.png")
     finally:
         pg.close()
@@ -803,7 +961,7 @@ def mobile_test():
         check("手机端不再显示最近比赛日卡",
               not pg.js("!!document.querySelector('#history-out .daysum')"))
         check("手机端五项统计可见",
-              "昨日五项玩法历史统计" in
+              "昨日五项玩法命中情况" in
               (pg.js("document.querySelector('#history-out .five-stats')?.textContent") or ""))
         check("手机端日期分组是大字",
               pg.js("""(() => {
@@ -878,6 +1036,20 @@ def mobile_test():
         check("手机端胜负14场展开明细无横向溢出",
               pg.js("document.documentElement.scrollWidth <= window.innerWidth + 1"),
               pg.js("[document.documentElement.scrollWidth, window.innerWidth]"))
+        # 2026-12-16 用户口径：历史明细不显示欧赔；比分/赛前/赛后必须不横滚就在首屏。
+        check("手机端胜负14场明细不横滚且比分/赛果在首屏",
+              pg.js("""(() => {
+                const d = document.querySelector('#history-out details.sfc-issue[open]');
+                const t = d && d.querySelector('.tscroll');
+                const tr = t && t.querySelector('tbody tr');
+                const last = tr && tr.querySelector('td[data-label="赛后"]');
+                const score = tr && tr.querySelector('td[data-label="比分"]');
+                if (!t || !tr || !last || !score) return false;
+                const tb = t.getBoundingClientRect();
+                return t.scrollWidth <= t.clientWidth + 1
+                  && score.getBoundingClientRect().right <= tb.right + 1
+                  && last.getBoundingClientRect().right <= tb.right + 1;
+              })()"""))
         pg.shot("/tmp/sfc-history-mobile.png")
     finally:
         pg.close()

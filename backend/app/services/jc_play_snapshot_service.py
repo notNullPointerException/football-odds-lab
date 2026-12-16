@@ -27,6 +27,7 @@ from typing import Any
 from loguru import logger
 from sqlalchemy import text
 
+from app.services.jc_history_service import status_of
 from app.services.jc_play_service import (PLAY_EVAL_VERSION, build_plays,
                                           evaluate_plays, play_eval_columns,
                                           _f)
@@ -367,7 +368,7 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
         "basis": "t30_frozen",
         "version": PLAY_EVAL_VERSION,
         "date": day.isoformat(),
-        "n": 0, "pending": 0, "with_snapshot": 0,
+        "n": 0, "pending": 0, "postponed": 0, "with_snapshot": 0,
         "plays": [], "covered": {}, "full": {"n": 0, "hits": 0, "rate": None},
         "source": {"model": 0, "market": 0},
     }
@@ -396,7 +397,7 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
     hits = {k: 0 for k, _ in keys}
     ns = {k: 0 for k, _ in keys}
     covered = {str(i): 0 for i in range(6)}
-    n = pending = full_n = full_hits = 0
+    n = pending = postponed = full_n = full_hits = 0
     source_count = {"model": 0, "market": 0}
     seen = set()
     for r in rows:
@@ -412,7 +413,11 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
         if not isinstance(plays, dict) or not plays.get("had"):
             continue
         source_count[r["source"]] = source_count.get(r["source"], 0) + 1
-        if r["actual_result"] is None:
+        status = status_of(r["actual_score"], r["actual_result"], r["hist_date"])
+        if status in ("postponed", "cancelled"):
+            postponed += 1
+            continue
+        if status != "finished":
             pending += 1
             continue
         ev = _eval_snapshot(plays, r["actual_score"], r["actual_half"],
@@ -454,6 +459,7 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
         "date": day.isoformat(),
         "n": n,
         "pending": pending,
+        "postponed": postponed,
         "with_snapshot": len(seen),
         "plays": out,
         "covered": covered,
@@ -462,6 +468,7 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
         "source": source_count,
         "note": ("只统计比赛截止前 30 分钟落库的赛前定版卡；"
                  "昨天没有定版的场次不计入，不用收盘回放补数。"
+                 "延期/取消的场次不计入分母，补赛出结果后自动补算。"
                  "打勾=实际结果落在定版卡给出的复式覆盖内。"),
     }
 
