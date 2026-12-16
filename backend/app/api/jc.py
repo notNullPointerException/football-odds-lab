@@ -390,9 +390,12 @@ def _valid_date(name: str, v: str | None) -> str | None:
 
 def _history_stats(db, source: str) -> dict:
     """全库命中/高置信分桶（10 分钟缓存；和历史页一起失效）。"""
-    # 「昨日」= 昨天的竞彩业务日（含次日凌晨开球）；进缓存键，跨零点立即换日。
+    # 「昨日」= 昨天的比赛日（按开球日，与历史列表一致）；进缓存键，跨零点立即换日。
     day = datetime.date.today() - datetime.timedelta(days=1)
-    parts = {"source": source, "kind": "forecast_stats", "day": day.isoformat()}
+    # basis=kickoff：定版统计从业务日改按开球日，旧缓存必须立即失效。
+    # v2: 加首选命中 top_hits/full_top，避免旧缓存继续把复式覆盖当命中。
+    parts = {"source": source, "kind": "forecast_stats", "day": day.isoformat(),
+             "basis": "kickoff", "v": 2}
     cached = history_cache_service.get_json("stats", parts)
     if cached is not None:
         return cached
@@ -450,7 +453,9 @@ async def jc_history(request: Request, response: Response,
                "settled": bool(settled), "model_only": bool(model_only),
                # 排序/字段口径变化时改这个版本号，让旧缓存立即失效。
                # v2: 加 status/postponed + day_summary.postponed/pending。
-               "sort": "league_v2_status"}
+               # v3: official_plays 改按开球日统计（含 jc:page 里的旧统计）。
+               # v4: official_plays 加首选命中 top_hits/full_top。
+               "sort": "league_v4_top_hits"}
     # 关键词搜索基数高、复用低，不写缓存，避免把正常的翻页缓存挤掉。
     cached = None if q else history_cache_service.get_json("jc:page", filters)
     if cached is not None:

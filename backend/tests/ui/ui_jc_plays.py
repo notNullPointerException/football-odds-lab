@@ -320,11 +320,12 @@ def run(port, profile, width, mobile):
               and "上游没有返回胜平负赔率" not in frozen_hist,
               frozen_hist[:200])
 
-        # 赛后打勾：实际结果落在哪一项就标哪一项；覆盖统计单独给。
+        # 赛后打勾：标签只按首选（概率最高的一项）判；复式覆盖单独给。
         evd = render(pg, HARD_PLAYS, ev=EVAL)
-        check(f"{width}px 赛后打勾显示五项覆盖",
-              "五项覆盖 2/5" in evd["text"] and "胜平负 ✓" in evd["text"]
-              and "让球 ✗" in evd["text"], evd["text"][-220:])
+        check(f"{width}px 赛后打勾显示五项复式覆盖",
+              "五项复式覆盖 2/5" in evd["text"] and "胜平负 ✓" in evd["text"]
+              and "让球 ✗" in evd["text"]
+              and "标签=首选命中" in evd["text"], evd["text"][-220:])
         check(f"{width}px 实际选项带命中样式",
               bool(pg.js("""(() => {
                 const host = document.getElementById('plays-test');
@@ -358,14 +359,20 @@ def run(port, profile, width, mobile):
                     covered: {'5': 10}, pending: 0},
             official_plays: {basis: 't30_frozen', date: '2026-12-09',
                              n: 8, pending: 1, with_snapshot: 9,
-                             plays: [{label: '胜平负', rate: 0.5, n: 8},
-                                     {label: '让球胜平负', rate: 0.625, n: 8},
-                                     {label: '总进球', rate: 0.375, n: 8},
-                                     {label: '波胆', rate: 0.125, n: 8},
-                                     {label: '半全场', rate: 0.25, n: 8}],
+                             plays: [{label: '胜平负', rate: 0.5, n: 8,
+                                      hits: 4, top_hits: 2, top_rate: 0.25},
+                                     {label: '让球胜平负', rate: 0.625, n: 8,
+                                      hits: 5, top_hits: 3, top_rate: 0.375},
+                                     {label: '总进球', rate: 0.375, n: 8,
+                                      hits: 3, top_hits: 1, top_rate: 0.125},
+                                     {label: '波胆', rate: 0.125, n: 8,
+                                      hits: 1, top_hits: 0, top_rate: 0},
+                                     {label: '半全场', rate: 0.25, n: 8,
+                                      hits: 2, top_hits: 1, top_rate: 0.125}],
                              covered: {'5': 0},
                              // 8 场有定版里只有 6 场五项都能核；缺项不算输。
-                             full: {n: 6, hits: 0, rate: 0}}
+                             full: {n: 6, hits: 0, rate: 0},
+                             full_top: {n: 6, hits: 0, rate: 0}}
           });
           document.body.appendChild(host);
           const over = host.scrollWidth - host.clientWidth;
@@ -374,19 +381,22 @@ def run(port, profile, width, mobile):
           return {text, over};
         })()""" % width)
         stats_txt = stats["text"]
-        # 用户口径 2026-12-16：样本写成「8 场中 4 场」，不出现 n= 这类统计符号。
+        # 2026-12-16 用户口径：复式覆盖不能冒充首选命中；两个数分开写。
         check(f"{width}px 昨日五项统计只展示定版",
               all(k in stats_txt for k in
                   ("昨日五项玩法命中情况", "12-09", "已结算 8 场",
-                   "胜平负 50%（8 场中 4 场）",
-                   "让球胜平负 63%（8 场中 5 场）", "总进球 38%（8 场中 3 场）",
-                   "波胆 13%（8 场中 1 场）", "半全场 25%（8 场中 2 场）",
-                   "五项全中 0%（6 场中 0 场）",
+                   "胜平负 25%（首选 8 场中 2 场 · 复式覆盖 4 场）",
+                   "让球胜平负 38%（首选 8 场中 3 场 · 复式覆盖 5 场）",
+                   "总进球 13%（首选 8 场中 1 场 · 复式覆盖 3 场）",
+                   "波胆 0%（首选 8 场中 0 场 · 复式覆盖 1 场）",
+                   "半全场 13%（首选 8 场中 1 场 · 复式覆盖 2 场）",
+                   "五项首选全中 0%（6 场中 0 场）",
+                   "五项复式全覆盖 0%（6 场中 0 场）",
                    "待结算 1 场", "昨日 9 场有赛前定版",
                    "事后按收盘赔率补算的不算"))
               and "n=" not in stats_txt
               and "75.0%" not in stats_txt and "旧历史 · 非定版" not in stats_txt,
-              stats_txt[:300])
+              stats_txt[:400])
         check(f"{width}px 昨日五项统计不横向溢出",
               stats["over"] <= 1, stats["over"])
 
@@ -417,7 +427,7 @@ def run(port, profile, width, mobile):
         })()""")
         check(f"{width}px 有定版但未结算时说明待结算",
               "昨天有 3 场赛前定版" in stats_pending
-              and "比赛还没结算" in stats_pending
+              and "暂时没有可计分的赛果" in stats_pending
               and "待结算 3 场" in stats_pending,
               stats_pending[:220])
 

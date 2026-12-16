@@ -1570,6 +1570,7 @@ function renderPlays(p, l, ev) {
   ev = ev || p.eval || null;
   const actual = (ev && ev.actual) || {};
   const hits = (ev && ev.hits) || {};
+  const topHits = (ev && ev.top_hits) || {};
   const isHit = (play, key) => !!ev && actual[play] === key;
   const mark = (play, key) =>
     isHit(play, key) ? `<span class="five-hit">✓</span>` : "";
@@ -1630,16 +1631,18 @@ function renderPlays(p, l, ev) {
 
   const evalOrder = [["had", "胜平负"], ["hhad", "让球"], ["ttg", "总进球"],
                      ["crs", "波胆"], ["hafu", "半全场"]];
+  // 标签只核「首选」（概率最高的一项）；复式覆盖单独在下方组合行展示，
+  // 不能把 2 选兜住当成首选命中。
   const evalTags = ev ? evalOrder.map(([k, label]) => {
-    const v = hits[k];
+    const v = topHits[k];
     if (v === null || v === undefined) return "";
     return `<span class="five-eval-tag ${v ? "ok" : "bad"}">${label}${v ? " ✓" : " ✗"}</span>`;
   }).join("") : "";
   // 缺项不占分母：上游没返回的玩法显示「无」，不按「未覆盖」算。
   const evalN = Object.values(hits).filter(v => v !== null && v !== undefined).length;
   const evalSummary = ev && ev.covered !== null && ev.covered !== undefined && evalN
-    ? `<div class="five-eval"><b>${evalN === 5 ? "五项覆盖" : "覆盖"} ${ev.covered}/${evalN}</b>${evalTags}
-         <span class="hint">打勾=实际结果落在复式覆盖内；不是回头改概率。</span></div>`
+    ? `<div class="five-eval"><b>${evalN === 5 ? "五项复式覆盖" : "复式覆盖"} ${ev.covered}/${evalN}</b>${evalTags}
+         <span class="hint">标签=首选命中；复式覆盖=实际结果落在组合内，两者分开看。</span></div>`
     : "";
 
   // 历史卡必须把「这不是当时的定版」说清楚；定版卡则说明已锁死。
@@ -3913,12 +3916,21 @@ function jcPlaysStatsHtml(st) {
     const dt = new Date(+m[1], +m[2] - 1, +m[3]);
     return `${m[2]}-${m[3]} ${JC_WEEK[dt.getDay()] || ""}`.trim();
   })();
-  // 旧缓存可能没有 hits 字段：用「命中率 x 场次」兜底，页面绝不写 n=。
+  // 旧缓存可能没有 hits/top_hits 字段：复式覆盖用「命中率 x 场次」兜底，
+  // 首选缺失时只写复式覆盖，绝不把复式覆盖冒充成首选命中。
   const hitOf = p => typeof p.hits === "number" ? p.hits
     : Math.round((p.rate || 0) * (p.n || 0));
-  const tags = (block.plays || []).filter(p => p.n).map(p =>
-    `<span class="five-stat">${esc(p.label)} <b>${pct(p.rate, 0)}</b>`
-    + `<i>（${p.n} 场中 ${hitOf(p)} 场）</i></span>`).join("");
+  const topOf = p => typeof p.top_hits === "number" ? p.top_hits : null;
+  const topRateOf = p => typeof p.top_rate === "number" ? p.top_rate : null;
+  const tags = (block.plays || []).filter(p => p.n).map(p => {
+    if (topOf(p) === null) {
+      return `<span class="five-stat">${esc(p.label)} <b>${pct(p.rate, 0)}</b>`
+        + `<i>（复式覆盖 ${p.n} 场中 ${hitOf(p)} 场）</i></span>`;
+    }
+    return `<span class="five-stat">${esc(p.label)} <b>${pct(topRateOf(p) === null
+      ? topOf(p) / p.n : topRateOf(p), 0)}</b>`
+      + `<i>（首选 ${p.n} 场中 ${topOf(p)} 场 · 复式覆盖 ${hitOf(p)} 场）</i></span>`;
+  }).join("");
   // 五项全中只在五项都能核的场次里算；缺项显示「无」，不算输。
   const hasFull = block.full && typeof block.full.n === "number";
   const fullN = hasFull ? block.full.n : (block.n || 0);
@@ -3926,8 +3938,12 @@ function jcPlaysStatsHtml(st) {
     : ((block.covered || {})["5"] || 0);
   const fullRate = fullN ? pct(fullHits / fullN, 0) : null;
   const fullText = fullN
-    ? `五项全中 <b>${fullRate}</b><i>（${fullN} 场中 ${fullHits} 场）</i>`
-    : "五项全中 <i>昨天没有五项都能核对的场次</i>";
+    ? `五项复式全覆盖 <b>${fullRate}</b><i>（${fullN} 场中 ${fullHits} 场）</i>`
+    : "五项复式全覆盖 <i>昨天没有五项都能核对的场次</i>";
+  const ft = block.full_top;
+  const fullTopText = ft && typeof ft.n === "number" && ft.n
+    ? `五项首选全中 <b>${pct(ft.hits / ft.n, 0)}</b><i>（${ft.n} 场中 ${ft.hits} 场）</i>`
+    : "";
   const coverage = block.with_snapshot
     ? `昨日 ${block.with_snapshot} 场有赛前定版` : "";
   // 延期/取消没有正常赛果，单独标出，不能混进「待结算」或分母。
@@ -3950,13 +3966,15 @@ function jcPlaysStatsHtml(st) {
       <span class="hint">${esc(dayText)} · 已结算 ${block.n} 场${postTxt ? ` · ${postTxt}` : ""}${
         pendingTxt ? ` · ${pendingTxt}` : ""}</span></div>
     <div class="five-stats-row">${tags}
+      ${fullTopText ? `<span class="five-stat">${fullTopText}</span>` : ""}
       <span class="five-stat">${fullText}</span>
       ${coverage ? `<span class="hint">${esc(coverage)}</span>` : ""}</div>
-    <div class="five-stats-note">例：「8 场中 4 场」= 一共核对 8 场，命中 4 场。
-      复式只要包含实际结果就算命中；「五项全中」= 同一场五项玩法都命中。
-      只算开赛前 30 分钟已经定稿的预测，事后按收盘赔率补算的不算；
-      延期/取消的场次不计入分母，补赛出结果后自动补算。
-      场次越少，百分比越容易大起大落；历史成绩不代表以后，也不构成投注建议。</div>
+    <div class="five-stats-note">「首选 8 场中 4 场」= 概率最高的一项命中 4 场；
+      「复式覆盖 5 场」= 实际结果落在复式组合内的场次。两个数分开看，
+      不能把复式覆盖当成首选命中。只算开赛前 30 分钟已经定稿的预测，
+      事后按收盘赔率补算的不算；延期/取消的场次不计入分母，
+      补赛出结果后自动补算。场次越少，百分比越容易大起大落；
+      历史成绩不代表以后，也不构成投注建议。</div>
   </section>`;
 }
 

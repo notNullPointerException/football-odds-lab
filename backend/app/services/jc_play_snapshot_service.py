@@ -350,18 +350,19 @@ def _eval_snapshot(plays: dict, score, half_score,
 
 
 def stats_day(now: datetime.datetime | None = None) -> datetime.date:
-    """统计日 = 昨天的竞彩业务日（服务器本地时区，香港/本机都是北京时间）。"""
+    """统计日 = 昨天的比赛日（按开球日，与历史列表一致；北京时间）。"""
     now = now or datetime.datetime.now()
     return now.date() - datetime.timedelta(days=1)
 
 
 def plays_stats(db, day: datetime.date | None = None) -> dict:
-    """昨日 T-30 定版五项统计（按竞彩业务日）。
+    """昨日 T-30 定版五项统计（按开球日，与历史列表对齐）。
 
     🔴 只用比赛截止前 30 分钟落库的定版快照，不用收盘回放补数；
     没有定版的场次不计入分母。打勾 = 实际结果落在定版卡的复式覆盖内。
-    快照落键是业务日，赛果表是开球日，join 用 kickoff 回推；跨午夜场次才不会
-    被当成「待结算」。
+    快照落键是业务日（周一001 可能是周二凌晨开球），但页面历史卡和
+    jc_history_matches 都按开球日展示/查询，所以统计也按 kickoff 回推的
+    比赛日取数；否则「12-15 开球 7 场」和「12-15 业务日 1 场」会打架。
     """
     day = day or stats_day()
     empty = {
@@ -369,7 +370,9 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
         "version": PLAY_EVAL_VERSION,
         "date": day.isoformat(),
         "n": 0, "pending": 0, "postponed": 0, "with_snapshot": 0,
-        "plays": [], "covered": {}, "full": {"n": 0, "hits": 0, "rate": None},
+        "plays": [], "covered": {},
+        "full": {"n": 0, "hits": 0, "rate": None},
+        "full_top": {"n": 0, "hits": 0, "rate": None},
         "source": {"model": 0, "market": 0},
     }
     try:
@@ -385,7 +388,7 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
               -- 赛果表 match_date=开球日；必须用 kickoff 回推才能对上。
               ON j.match_date = COALESCE(DATE(s.kickoff), s.match_date)
              AND j.match_num = s.match_num
-            WHERE s.match_date = :day
+            WHERE COALESCE(DATE(s.kickoff), s.match_date) = :day
             ORDER BY s.id
         """), {"day": day}).mappings().all()
     except Exception as e:
@@ -394,10 +397,12 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
         return empty
     keys = (("had", "胜平负"), ("hhad", "让球胜平负"), ("ttg", "总进球"),
             ("crs", "波胆"), ("hafu", "半全场"))
-    hits = {k: 0 for k, _ in keys}
+    hits = {k: 0 for k, _ in keys}       # 复式覆盖（实际结果落在组合内）
+    top_hits = {k: 0 for k, _ in keys}   # 首选命中（概率最高的一项）
     ns = {k: 0 for k, _ in keys}
     covered = {str(i): 0 for i in range(6)}
     n = pending = postponed = full_n = full_hits = 0
+    full_top_n = full_top_hits = 0
     source_count = {"model": 0, "market": 0}
     seen = set()
     for r in rows:
@@ -431,14 +436,19 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
             if v is not None:
                 ns[k] += 1
                 hits[k] += int(v)
+                top_hits[k] += int((ev.get("top_hits") or {}).get(k) or 0)
         # 「五项全中」只在五项都能核的场次里算分母；缺项显示「无」，不算输。
         if ev.get("evaluated") == len(keys):
             full_n += 1
             if ev.get("covered") == len(keys):
                 full_hits += 1
+            full_top_n += 1
+            if all((ev.get("top_hits") or {}).get(k) == 1
+                   for k, _ in keys):
+                full_top_hits += 1
     out = []
     for k, label in keys:
-        cnt, hit = ns[k], hits[k]
+        cnt, hit, thit = ns[k], hits[k], top_hits[k]
         lo = hi = None
         if cnt:
             # 与 history_prediction_service._wilson 同口径；这里不 import 私有函数
@@ -449,8 +459,10 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
             c = p + z * z / (2 * cnt)
             m = z * math.sqrt((p * (1 - p) / cnt + z * z / (4 * cnt * cnt)))
             lo, hi = (c - m) / d, (c + m) / d
-        out.append({"key": k, "label": label, "n": cnt, "hits": hit,
+        out.append({"key": k, "label": label, "n": cnt,
+                    "hits": hit, "top_hits": thit,
                     "rate": round(hit / cnt, 4) if cnt else None,
+                    "top_rate": round(thit / cnt, 4) if cnt else None,
                     "ci_low": round(lo, 4) if lo is not None else None,
                     "ci_high": round(hi, 4) if hi is not None else None})
     return {
@@ -465,11 +477,15 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
         "covered": covered,
         "full": {"n": full_n, "hits": full_hits,
                  "rate": round(full_hits / full_n, 4) if full_n else None},
+        "full_top": {"n": full_top_n, "hits": full_top_hits,
+                     "rate": round(full_top_hits / full_top_n, 4)
+                     if full_top_n else None},
         "source": source_count,
         "note": ("只统计比赛截止前 30 分钟落库的赛前定版卡；"
                  "昨天没有定版的场次不计入，不用收盘回放补数。"
                  "延期/取消的场次不计入分母，补赛出结果后自动补算。"
-                 "打勾=实际结果落在定版卡给出的复式覆盖内。"),
+                 "首选命中=概率最高的一项命中；"
+                 "复式覆盖=实际结果落在复式组合内，两者不能混着当命中率。"),
     }
 
 

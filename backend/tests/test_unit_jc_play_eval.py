@@ -228,9 +228,9 @@ class PlaysStatsJoinTest(unittest.TestCase):
             db.commit()
 
             with patch.object(s, "ensure_table", return_value=None):
-                out = s.plays_stats(db, datetime.date(2026, 12, 9))
+                out = s.plays_stats(db, datetime.date(2026, 12, 10))
 
-        self.assertEqual(out["date"], "2026-12-09")
+        self.assertEqual(out["date"], "2026-12-10")
         self.assertEqual(out["n"], 1)
         self.assertEqual(out["pending"], 0)
         self.assertEqual(out["with_snapshot"], 1)
@@ -238,6 +238,55 @@ class PlaysStatsJoinTest(unittest.TestCase):
         self.assertEqual([p["n"] for p in out["plays"]], [1, 1, 1, 1, 1])
         self.assertEqual(out["full"]["n"], 1)
         self.assertEqual(out["full"]["hits"], 0)
+
+    def test_combo_cover_is_not_counted_as_top_pick_hit(self):
+        """复式兜住平局不能算首选命中：首选主胜没中，统计必须分开报。"""
+        combo = {"label": "胜平复式", "keys": ["home", "draw"],
+                 "labels": ["主胜", "平局"], "probability": 0.8}
+        engine = create_engine("sqlite://")
+        with Session(engine) as db:
+            db.execute(text("""
+                CREATE TABLE jc_play_snapshots (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  match_date DATE NOT NULL,
+                  match_num VARCHAR(32) NOT NULL,
+                  source VARCHAR(16) NOT NULL,
+                  kickoff DATETIME NULL,
+                  plays_json TEXT NOT NULL
+                )
+            """))
+            db.execute(text("""
+                CREATE TABLE jc_history_matches (
+                  match_num VARCHAR(16) DEFAULT NULL,
+                  match_date DATE NOT NULL,
+                  score VARCHAR(16) DEFAULT NULL,
+                  half_score VARCHAR(16) DEFAULT NULL,
+                  result CHAR(1) DEFAULT NULL
+                )
+            """))
+            db.execute(text("""
+                INSERT INTO jc_play_snapshots
+                  (match_date, match_num, source, kickoff, plays_json)
+                VALUES ('2026-12-09', '周三001', 'model',
+                        '2026-12-10 01:00:00', :p)
+            """), {"p": json.dumps(_plays(had_combo=combo), ensure_ascii=False)})
+            db.execute(text("""
+                INSERT INTO jc_history_matches
+                  (match_num, match_date, score, half_score, result)
+                VALUES ('周三001', '2026-12-10', '1:1', '1:0', '1')
+            """))
+            db.commit()
+
+            with patch.object(s, "ensure_table", return_value=None):
+                out = s.plays_stats(db, datetime.date(2026, 12, 10))
+
+        had = out["plays"][0]
+        self.assertEqual(had["hits"], 1)        # 复式覆盖到了平局
+        self.assertEqual(had["top_hits"], 0)    # 首选主胜没中
+        self.assertEqual(had["top_rate"], 0.0)
+        self.assertEqual(out["full"]["n"], 1)
+        self.assertEqual(out["full_top"]["n"], 1)
+        self.assertEqual(out["full_top"]["hits"], 0)
 
     def test_only_the_selected_day_is_counted(self):
         engine = create_engine("sqlite://")
@@ -282,11 +331,63 @@ class PlaysStatsJoinTest(unittest.TestCase):
             db.commit()
 
             with patch.object(s, "ensure_table", return_value=None):
-                out = s.plays_stats(db, datetime.date(2026, 12, 9))
+                # 按开球日统计：12-09 业务日的场次在 12-10 凌晨开球，
+                # 应归 12-10 比赛日；12-11 开球的那场不能混进来。
+                before = s.plays_stats(db, datetime.date(2026, 12, 9))
+                out = s.plays_stats(db, datetime.date(2026, 12, 10))
 
-        self.assertEqual(out["date"], "2026-12-09")
+        self.assertEqual(before["n"], 0)
+        self.assertEqual(before["with_snapshot"], 0)
+        self.assertEqual(out["date"], "2026-12-10")
         self.assertEqual(out["n"], 1)
         self.assertEqual(out["with_snapshot"], 1)
+
+    def test_cross_midnight_slates_count_on_kickoff_day(self):
+        """周一凌晨场（业务日 12-14）和周二场都开球于 12-15，统计日应合并。"""
+        engine = create_engine("sqlite://")
+        with Session(engine) as db:
+            db.execute(text("""
+                CREATE TABLE jc_play_snapshots (
+                  id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  match_date DATE NOT NULL,
+                  match_num VARCHAR(32) NOT NULL,
+                  source VARCHAR(16) NOT NULL,
+                  kickoff DATETIME NULL,
+                  plays_json TEXT NOT NULL
+                )
+            """))
+            db.execute(text("""
+                CREATE TABLE jc_history_matches (
+                  match_num VARCHAR(16) DEFAULT NULL,
+                  match_date DATE NOT NULL,
+                  score VARCHAR(16) DEFAULT NULL,
+                  half_score VARCHAR(16) DEFAULT NULL,
+                  result CHAR(1) DEFAULT NULL
+                )
+            """))
+            rows = [
+                ("2026-12-14", "周一001", "2026-12-15 03:00:00"),
+                ("2026-12-15", "周二001", "2026-12-15 16:30:00"),
+            ]
+            for snap_day, num, kick in rows:
+                db.execute(text("""
+                    INSERT INTO jc_play_snapshots
+                      (match_date, match_num, source, kickoff, plays_json)
+                    VALUES (:d, :n, 'model', :k, :p)
+                """), {"d": snap_day, "n": num, "k": kick,
+                       "p": json.dumps(_plays(), ensure_ascii=False)})
+                db.execute(text("""
+                    INSERT INTO jc_history_matches
+                      (match_num, match_date, score, half_score, result)
+                    VALUES (:n, '2026-12-15', '2:1', '1:0', '3')
+                """), {"n": num})
+            db.commit()
+
+            with patch.object(s, "ensure_table", return_value=None):
+                out = s.plays_stats(db, datetime.date(2026, 12, 15))
+
+        self.assertEqual(out["n"], 2)
+        self.assertEqual(out["with_snapshot"], 2)
 
     def test_empty_day_stays_explicit(self):
         engine = create_engine("sqlite://")
@@ -359,7 +460,7 @@ class PlaysStatsJoinTest(unittest.TestCase):
             db.commit()
 
             with patch.object(s, "ensure_table", return_value=None):
-                out = s.plays_stats(db, datetime.date(2026, 12, 9))
+                out = s.plays_stats(db, datetime.date(2026, 12, 10))
 
         # 这场仍计入 n（4 项能核），只是不进「五项全中」的分母。
         self.assertEqual(out["n"], 1)

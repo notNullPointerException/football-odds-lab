@@ -198,7 +198,7 @@ def desktop_test():
         check("历史卡显示五项回放与打勾口径",
               "五项玩法概率" in five
               and ("收盘回放" in five or "赛前定版" in five)
-              and "五项覆盖" in five, five[-220:])
+              and "复式覆盖" in five, five[-220:])
         pg.set_value("#h-date", "")
         pg.wait("document.querySelectorAll('#history-out details.card').length === 20", 20)
 
