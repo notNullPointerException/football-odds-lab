@@ -5,6 +5,9 @@
 `/api/sfc/matches` 只返回第一期，第二期必须用 `&lotteryDrawNum=26181` 单独拉。
 这里只验证拼装/降级逻辑，真实上游由 HTTP 冒烟测。
 """
+import asyncio
+import copy
+import time
 import unittest
 from datetime import datetime
 from unittest.mock import patch
@@ -165,6 +168,57 @@ class SfcLiveIssuesUnitTest(unittest.TestCase):
         self.assertEqual(entries[0]["kickoff"], "2026-12-11 04:00:00")
         self.assertEqual(entries[1]["kickoff"], "2026-12-12 01:45:00")
 
+    def test_day_fallback_retries_short_name_when_full_name_fails(self):
+        """全称判不出时用简称再走一遍：26185 第 9/10 场就是全称对不上、简称能对上。"""
+        raw = [
+            {"matchNum": 9,
+             "masterTeamAllName": "北西兰足球俱乐部", "guestTeamAllName": "库奥皮奥足球俱乐部",
+             "masterTeamName": "北西兰", "guestTeamName": "库奥皮",
+             "startTime": "2026-12-18", "infohubMatchId": None},
+        ]
+        with patch.object(sfc, "_fetch_raw_cached",
+                          return_value={"value": {"matchInfoList": []}}), \
+             patch.object(sfc, "SessionLocal"), \
+             patch.object(sfc.jc_match_service, "load_overrides", return_value={}), \
+             patch.object(sfc.jc_match_service, "load_team_aliases", return_value={}), \
+             patch.object(sfc.jc_match_service, "preload_day_candidates",
+                          return_value={}), \
+             patch.object(sfc.jc_match_service, "resolve_by_day",
+                          side_effect=[
+                              {"fixture_id": None, "how": "全称没判出"},
+                              {"fixture_id": 1636458, "how": "简称判出"},
+                          ]) as rbd, \
+             patch.object(sfc.sfc_archive_service, "kickoff_map", return_value={}):
+            entries = sfc._jc_link_map(raw)
+
+        self.assertEqual(rbd.call_count, 2)
+        self.assertEqual(rbd.call_args_list[1].args[1:3], ("北西兰", "库奥皮"))
+        self.assertEqual(entries[0]["fixture_id"], 1636458)
+        self.assertIn("简称判出", entries[0]["fixture_match"])
+        self.assertIn("全称没判出", entries[0]["fixture_match"])
+
+    def test_day_fallback_does_not_retry_when_full_name_succeeds(self):
+        raw = [
+            {"matchNum": 1,
+             "masterTeamAllName": "拜仁慕尼黑", "guestTeamAllName": "云达不来梅",
+             "masterTeamName": "拜仁", "guestTeamName": "不来梅",
+             "startTime": "2026-12-18", "infohubMatchId": None},
+        ]
+        with patch.object(sfc, "_fetch_raw_cached",
+                          return_value={"value": {"matchInfoList": []}}), \
+             patch.object(sfc, "SessionLocal"), \
+             patch.object(sfc.jc_match_service, "load_overrides", return_value={}), \
+             patch.object(sfc.jc_match_service, "load_team_aliases", return_value={}), \
+             patch.object(sfc.jc_match_service, "preload_day_candidates",
+                          return_value={}), \
+             patch.object(sfc.jc_match_service, "resolve_by_day",
+                          return_value={"fixture_id": 1575257, "how": "当日唯一"}) as rbd, \
+             patch.object(sfc.sfc_archive_service, "kickoff_map", return_value={}):
+            entries = sfc._jc_link_map(raw)
+
+        self.assertEqual(rbd.call_count, 1)
+        self.assertTrue(entries[0]["fixture_id"] == 1575257)
+
     def test_build_payload_with_eu_attaches_sfc_odds(self):
         payload = {"issue": "26185", "matches": [
             {"no": 1, "home": "主", "away": "客"}]}
@@ -200,6 +254,112 @@ class SfcLiveIssuesUnitTest(unittest.TestCase):
         self.assertEqual(p["issue"], "26180")
         self.assertEqual([x["issue"] for x in p["live_issues"]], ["26180", "26181"])
         self.assertEqual(p["live_issues"][1]["sale_end"], "2026-12-10 22:00:00")
+
+
+class SfcLivePayloadCacheTest(unittest.TestCase):
+    """2026-12-17：在售另期先出赛事，欧赔二次补；缓存时间按构建完成计。"""
+
+    def setUp(self):
+        sfc._live_cache.clear()
+
+    def tearDown(self):
+        sfc._live_cache.clear()
+
+    @staticmethod
+    def _payload(issue="26187"):
+        return {"issue": issue, "matches": [{"no": 1, "had": {"h": 2.0}}]}
+
+    def test_core_first_then_eu_reuses_cached_core(self):
+        built = []
+
+        def fake_build(issue, with_eu=False):
+            built.append((issue, with_eu))
+            return copy.deepcopy(self._payload(issue))
+
+        def fake_attach(payload):
+            payload["matches"][0]["eu"] = {"h": 1.9, "d": 3.2, "a": 4.1}
+            return 1
+
+        with patch.object(sfc, "_build_payload", side_effect=fake_build), \
+             patch.object(sfc.eu_odds_service, "attach_sfc",
+                          side_effect=fake_attach):
+            core, f1 = asyncio.run(sfc._live_payload("26187"))
+            self.assertFalse(f1["eu_ready"])
+            self.assertNotIn("eu", core["matches"][0])
+            self.assertEqual(built, [("26187", False)])
+
+            full, f2 = asyncio.run(
+                sfc._live_payload("26187", with_eu=True))
+            self.assertTrue(f2["eu_ready"])
+            self.assertEqual(f2["eu_attached"], 1)
+            self.assertEqual(full["matches"][0]["eu"]["h"], 1.9)
+            # 第二次只补欧赔，不再打赛事上游
+            self.assertEqual(built, [("26187", False)])
+
+            with patch.object(sfc.eu_odds_service, "attach_sfc") as attach2:
+                again, f3 = asyncio.run(
+                    sfc._live_payload("26187", with_eu=True))
+            attach2.assert_not_called()
+            self.assertTrue(f3["eu_ready"])
+            self.assertEqual(again["matches"][0]["eu"]["h"], 1.9)
+
+    def test_eu_failure_keeps_core_and_marks_ready(self):
+        with patch.object(sfc, "_build_payload",
+                          return_value=self._payload()), \
+             patch.object(sfc.eu_odds_service, "attach_sfc",
+                          side_effect=RuntimeError("500 down")):
+            payload, flags = asyncio.run(
+                sfc._live_payload("26187", with_eu=True))
+
+        self.assertTrue(flags["eu_ready"])
+        self.assertEqual(flags["eu_attached"], 0)
+        self.assertEqual(payload["issue"], "26187")
+        self.assertNotIn("eu", payload["matches"][0])
+
+    def test_refresh_rebuilds_even_when_eu_ready(self):
+        calls = []
+
+        def fake_build(issue, with_eu=False):
+            calls.append((issue, with_eu))
+            return copy.deepcopy(self._payload(issue))
+
+        def fake_attach(payload):
+            payload["matches"][0]["eu"] = {"h": 1.9, "d": 3.2, "a": 4.1}
+            return 1
+
+        with patch.object(sfc, "_build_payload", side_effect=fake_build), \
+             patch.object(sfc.eu_odds_service, "attach_sfc",
+                          side_effect=fake_attach):
+            asyncio.run(sfc._live_payload("26187", with_eu=True))
+            payload, flags = asyncio.run(
+                sfc._live_payload("26187", refresh=True, with_eu=False))
+
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(flags["cached"])
+        # refresh 重建的是纯赛事，不能把旧缓存的 eu 混进新数据
+        self.assertNotIn("eu", payload["matches"][0])
+
+    def test_cache_time_is_stored_after_build_finishes(self):
+        def slow_build(issue, with_eu=False):
+            time.sleep(0.05)
+            return copy.deepcopy(self._payload(issue))
+
+        with patch.object(sfc, "_build_payload", side_effect=slow_build):
+            t0 = time.time()
+            asyncio.run(sfc._live_payload("26187"))
+
+        self.assertGreaterEqual(sfc._live_cache["26187"]["at"] - t0, 0.04)
+
+    def test_stale_cache_is_returned_when_build_fails(self):
+        old = self._payload()
+        sfc._live_cache["26187"] = {"at": 0, "payload": old,
+                                    "eu_ready": False}
+        with patch.object(sfc, "_build_payload",
+                          side_effect=RuntimeError("upstream down")):
+            payload, flags = asyncio.run(sfc._live_payload("26187"))
+
+        self.assertTrue(flags["stale"])
+        self.assertEqual(payload["issue"], "26187")
 
 
 if __name__ == "__main__":

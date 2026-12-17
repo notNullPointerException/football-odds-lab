@@ -46,7 +46,8 @@ class DistributionTest(unittest.TestCase):
         self.assertFalse(p["had"]["available"])
         self.assertEqual(p["had"]["reason"], "upstream_had_missing")
         self.assertIsNone(p["had"]["combo"])
-        self.assertIn("上游未返回胜平负赔率", p["note"])
+        # 2026-12-17 用户口径：缺胜平负只写「无」，不再解释上游/模型。
+        self.assertEqual(p["note"], "胜平负：无。")
         # 其余四项仍有数据，不能因为胜平负缺失把整张卡丢掉。
         for key in ("hhad", "ttg", "crs", "hafu"):
             self.assertTrue(p[key]["options"], key)

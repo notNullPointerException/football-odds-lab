@@ -56,6 +56,8 @@ async def predict_match(fixture_id: int, request: Request,
     2026-12-08 用户定稿：当前在售胜负14期的 14 场，**只有 admin 能跑**
     （本机调度器/工具的直连请求也放行，它们没有登录态）；普通会员仍可跑
     其它比赛。这样公共结果不会被不同用户各自跑出的预测污染。
+    历史胜负14期（已停售/已存档）的补预测同样只放行本机无登录态工具 ——
+    用于把缺 fixture_id 的场次补跑，见 tools/sfc_backfill_issue.py。
 
     🔴 停售后不再拦运行（用户 2026-12-08：「截止后谁都不能跑，没有任何意义，
        本地跑无所谓」）：admin / 本机仍可跑来做分析，但已公布的公共结果在
@@ -86,6 +88,12 @@ async def predict_match(fixture_id: int, request: Request,
                     detail="胜负14场分析仅管理员可以运行")
         elif not local:
             raise HTTPException(status_code=401, detail="请先登录")
+    elif sfc_state.get("is_sfc") and local and user is None:
+        # 历史胜负14期的补预测：只放行【本机无登录态】工具（26185 第 9/10 场
+        # 停售后补跑）。公网匿名请求 local=False，仍走下面的会员门槛；
+        # 本机浏览器带登录态时也照常按会员判，不能靠 localhost 绕过。
+        logger.info(f"历史胜负14补预测 fixture={fixture_id} "
+                    f"issue={sfc_state.get('issue')} 第{sfc_state.get('match_no')}场")
     else:
         # 普通比赛维持原门槛：登录 + 会员（本机直连也不例外）
         user = require_member(user)

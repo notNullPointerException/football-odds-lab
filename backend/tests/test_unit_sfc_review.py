@@ -165,10 +165,11 @@ class ClosingOddsTest(unittest.TestCase):
         self.assertEqual(out["missing_nos"], [11, 12, 13, 14])
 
 
-def _pred_row(fid, p=(0.5, 0.3, 0.2), lh=1.5, la=1.1, top3=None, updated=None):
+def _pred_row(fid, p=(0.5, 0.3, 0.2), lh=1.5, la=1.1, top3=None, updated=None,
+              created=None):
     return {"fixture_id": fid, "win_home": p[0], "win_draw": p[1],
             "win_away": p[2], "lambda_home": lh, "lambda_away": la,
-            "top3_scores": top3, "updated_at": updated}
+            "top3_scores": top3, "updated_at": updated, "created_at": created}
 
 
 class _FakeResult:
@@ -199,10 +200,10 @@ class _FakeDB:
 class PredictionProbsTest(unittest.TestCase):
     """本期复式只读按钮 predictions；缺预测时最多允许 1 场赛事盘补位。"""
 
-    def _run(self, rows, preds):
+    def _run(self, rows, preds, sale_end=None):
         with mock.patch.object(svc, "_ensure_once"), \
                 mock.patch.object(svc, "SessionLocal", lambda: _FakeDB(preds)):
-            return svc.load_prediction_probs("x", rows=rows)
+            return svc.load_prediction_probs("x", rows=rows, sale_end=sale_end)
 
     def test_all_predictions_used(self):
         rows = _rows("had")
@@ -268,12 +269,39 @@ class PredictionProbsTest(unittest.TestCase):
         self.assertIsNone(out["probs"])
         self.assertEqual(out["missing_nos"], list(range(1, 15)))
         self.assertEqual(out["pred_coverage"], 0)
-        self.assertIn("分析 14 场赛事", out["error"])
+        self.assertIn("预测14", out["error"])
 
     def test_poisson_1x2_normalized(self):
         q = svc._poisson_1x2(1.5, 1.1)
         self.assertAlmostEqual(sum(q), 1.0)
         self.assertGreater(q[0], q[2])
+
+    def test_late_predictions_after_sale_end_flagged(self):
+        """首次预测晚于停售的场次必须单独标出来（26185 第 9/10 场）。"""
+        rows = _rows("had")
+        sale_end = datetime(2026, 12, 16, 22, 0)
+        before = datetime(2026, 12, 16, 11, 45)
+        after = datetime(2026, 12, 17, 10, 0)
+        preds = [_pred_row(r["fixture_id"], created=before) for r in rows]
+        preds[8] = _pred_row(rows[8]["fixture_id"], created=after)
+        preds[9] = _pred_row(rows[9]["fixture_id"], created=after)
+        out = self._run(rows, preds, sale_end=sale_end)
+        self.assertIsNone(out["error"])
+        self.assertEqual(out["late_pred_nos"], [9, 10])
+
+    def test_prediction_exactly_at_sale_end_is_not_late(self):
+        rows = _rows("had")
+        sale_end = datetime(2026, 12, 16, 22, 0)
+        preds = [_pred_row(r["fixture_id"], created=sale_end) for r in rows]
+        out = self._run(rows, preds, sale_end=sale_end)
+        self.assertEqual(out["late_pred_nos"], [])
+
+    def test_late_flag_needs_sale_end(self):
+        rows = _rows("had")
+        preds = [_pred_row(r["fixture_id"],
+                           created=datetime(2027, 1, 1)) for r in rows]
+        out = self._run(rows, preds)
+        self.assertEqual(out["late_pred_nos"], [])
 
 
 class LlmValidationTest(unittest.TestCase):
@@ -387,7 +415,7 @@ class CurrentTicketTest(unittest.TestCase):
         return {"probs": None, "odds": None, "src": None, "coverage": 0,
                 "pred_coverage": 0, "missing_nos": list(range(1, 15)),
                 "fallback_nos": [], "lam_nos": [], "weak_nos": [],
-                "pred_at": None, "error": "请先点『分析 14 场赛事』"}
+                "pred_at": None, "error": "请先点『预测14』"}
 
     def test_missing_without_predictions(self):
         with mock.patch.object(svc, "load_prediction_probs",

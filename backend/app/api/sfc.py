@@ -11,6 +11,7 @@
 不是 bug，也不能靠队名猜（多场预测写「布里斯」而竞彩写「布城」，猜不准）。
 """
 import asyncio
+import copy
 import datetime
 import json
 import re
@@ -56,7 +57,9 @@ _bg_lock = threading.Lock()
 
 # 非当前期的在售期号（2026-12-08 起官网会同时卖两期）：只在用户切过去时按需拉，
 # 不进上面的主缓存，也不写存档 —— 主缓存/公共结果仍只认官网当前期，避免两期串台。
-_LIVE_TTL = 15.0
+# 90s：另一期赛事数据变化不快，用户来回切不重打上游；500 欧赔另行补，见
+# _live_payload 的两段式说明。
+_LIVE_TTL = 90.0
 _live_cache: dict[str, dict] = {}
 
 # 存档防抖：上游【只返回当前期】，翻期之后这 14 场就永远取不回来了，所以每次拿到
@@ -220,6 +223,7 @@ def _jc_link_map(sfc_matches: list) -> list:
         #    逐字段拷过来，两行共用同一 mid 时也只是各自拿到一份副本 —— 上面那种
         #    「第二场继承第一场 fixture_id」在结构上不可能再发生。
         ov = jc_match_service.load_overrides()
+        aliases = jc_match_service.load_team_aliases()
         # 兜底路径「按比赛日全天」的候选一次拉回来，避免每场各查一次全天（一期
         # 最多十几场 × 每次 100~200 行，日期范围还高度重叠）。
         day_cands = jc_match_service.preload_day_candidates(
@@ -237,11 +241,29 @@ def _jc_link_map(sfc_matches: list) -> list:
             # ① 给不出 id 才走 ②（竞彩当期没开售的那几场）
             if not e.get("fixture_id"):
                 dkey = str(m.get("startTime") or "").strip()[:10]
+                full_h = (m.get("masterTeamAllName") or "").strip()
+                full_a = (m.get("guestTeamAllName") or "").strip()
+                short_h = (m.get("masterTeamName") or "").strip()
+                short_a = (m.get("guestTeamName") or "").strip()
+                # 胜负彩同时给全称和简称。全称经常和 teams.name_zh 的简称对不上
+                # （国际米兰 vs 国米），先用全称，判不出再用简称走一遍；两条用
+                # 同一批当日候选，成本很低。2026-12-17 26185 第 9/10 场就是
+                # 全称对不上、简称能对上的情况。
                 r = jc_match_service.resolve_by_day(
-                    db, (m.get("masterTeamAllName") or "").strip(),
-                    (m.get("guestTeamAllName") or "").strip(),
+                    db, full_h or short_h, full_a or short_a,
                     m.get("startTime"), num=str(m.get("matchNum")), overrides=ov,
-                    cands=day_cands.get(dkey))
+                    cands=day_cands.get(dkey), aliases=aliases)
+                if (not r["fixture_id"]
+                        and (short_h, short_a) != (full_h or short_h, full_a or short_a)
+                        and (short_h or short_a)):
+                    r2 = jc_match_service.resolve_by_day(
+                        db, short_h, short_a,
+                        m.get("startTime"), num=str(m.get("matchNum")), overrides=ov,
+                        cands=day_cands.get(dkey), aliases=aliases)
+                    if r2["fixture_id"]:
+                        r = {**r2, "how": f"{r2['how']}；全称路线判词: {r['how']}"}
+                    else:
+                        r = {**r, "how": f"{r['how']}；简称路线判词: {r2['how']}"}
                 e["fixture_id"] = r["fixture_id"]
                 e["fixture_match"] = r["how"]
     except Exception as e:
@@ -530,6 +552,9 @@ def _payload_from_value(val: dict) -> dict:
         "total_count": len(matches),
         # 让前端能如实说明「14 场里有几场拿得到开球时间」
         "kickoff_matched": sum(1 for m in matches if m["kickoff"]),
+        # 没有关联到 fixtures 的场次。预测/公共结果都按 fixture_id 跑，
+        # 缺 2 场以上时 21:00 会直接出不了票，管理员需要提前看到并补别名/overrides。
+        "unlinked_nos": [m.get("no") for m in matches if m.get("no") and not m["fixture_id"]],
         "drawn_count": sum(1 for m in matches if m["result"]),
         "matches": matches,
     }
@@ -817,12 +842,83 @@ async def sfc_matches(request: Request, refresh: bool = False,
     return {**payload, **flags}
 
 
+async def _live_payload(issue: str, *, refresh: bool = False,
+                        with_eu: bool = False) -> tuple[dict, dict]:
+    """在售期号 payload：默认只取赛事，`with_eu=True` 再挂 500 平均欧赔。
+
+    2026-12-17：500 欧赔冷路径要 8~12s（映射 8s / 单场 5s 超时），不能让它
+    阻塞点期号的首屏。前端先拿不带欧赔的赛事画表，随后带 `?eu=1` 来补增强列；
+    本次请求即使 500 超时，也只影响欧赔列，不影响比赛和体彩赔率。
+    """
+    started = time.time()
+    now = time.time()
+    ent = _live_cache.get(issue)
+    fresh = bool(ent and not refresh and now - ent["at"] < _LIVE_TTL)
+    base = ent.get("payload") if ent else None
+
+    if fresh:
+        # 带欧赔时必须深拷贝：attach_sfc 会就地改 matches，不能污染缓存。
+        payload = copy.deepcopy(base) if with_eu else base
+        flags = {"cached": True, "eu_ready": bool(ent.get("eu_ready"))}
+    else:
+        try:
+            payload = await asyncio.to_thread(
+                _build_payload, issue, with_eu=False)
+        except Exception as e:
+            logger.error(f"多场预测在售期号 {issue} 拉取失败: "
+                         f"{type(e).__name__}: {e}")
+            if ent:
+                payload = copy.deepcopy(base) if with_eu else base
+                flags = {"cached": True, "stale": True,
+                         "eu_ready": bool(ent.get("eu_ready")),
+                         "error": "该期数据暂时不可用，显示上次结果"}
+            else:
+                raise HTTPException(
+                    status_code=502,
+                    detail="该期赛事数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
+        else:
+            if str(payload.get("issue") or "") != issue or not payload.get("matches"):
+                _live_cache.pop(issue, None)
+                raise HTTPException(status_code=404, detail=f"第 {issue} 期当前不在售")
+            if len(_live_cache) >= 8:
+                _live_cache.clear()
+            # at 取构建完成后的时间：构建要 3~12s，用开始时间会让缓存刚写入
+            # 就快过期（旧实现 15s TTL 下只剩几秒有效，用户再点又冷加载）。
+            _live_cache[issue] = {"at": time.time(), "payload": payload,
+                                  "eu_ready": False}
+            base = payload
+            flags = {"cached": False, "eu_ready": False}
+
+    if with_eu and not flags["eu_ready"]:
+        try:
+            flags["eu_attached"] = await asyncio.to_thread(
+                eu_odds_service.attach_sfc, payload)
+        except Exception as e:
+            # 欧赔只是增强列：500 挂了/改版了，赛事必须照常显示。
+            logger.warning(f"胜负14欧赔附加失败(忽略): "
+                           f"{type(e).__name__}: {e}")
+            flags["eu_attached"] = 0
+        flags["eu_ready"] = True
+        # 只有基础缓存仍是刚 attach 的那份才回写；如果期间有人 refresh 换掉了
+        # 缓存，不能拿旧 payload 覆盖新的。本次响应仍然带上欧赔。
+        cur = _live_cache.get(issue)
+        if not flags.get("stale") and base is not None \
+                and cur is not None and cur.get("payload") is base:
+            _live_cache[issue] = {"at": time.time(), "payload": payload,
+                                  "eu_ready": True}
+
+    flags["elapsed_ms"] = int((time.time() - started) * 1000)
+    return payload, flags
+
+
 @router.get("/sfc/live/{issue}")
 async def sfc_live_issue(issue: str, request: Request, response: Response,
-                         refresh: bool = False,
+                         refresh: bool = False, eu: bool = False,
                          user=Depends(get_current_user)):
     """某个【在售期号】的实时场次（2026-12-08：官网同时卖两期时切过去看）。
 
+    默认只返回赛事（快）；`?eu=1` 再补 500 平均欧赔。欧赔慢且可能超时，
+    前端在首屏画完后再发第二次请求，避免点期号时等 8~12s。
     只读、不存档：存档和公共结果仍以官网当前期（不带 lotteryDrawNum 的那次）为准。
     上游对已停售/不存在的期号返回空 sfcMatch，这里统一 404，不拿别的期冒充。
     """
@@ -836,31 +932,8 @@ async def sfc_live_issue(issue: str, request: Request, response: Response,
     if not refresh and not hit(f"sfc:live:ip:{client_ip(request)}", 120, 60):
         raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
 
-    now = time.time()
-    ent = _live_cache.get(issue)
-    if not refresh and ent and now - ent["at"] < _LIVE_TTL:
-        payload, flags = ent["payload"], {"cached": True}
-    else:
-        try:
-            payload = await asyncio.to_thread(_build_payload, issue, with_eu=True)
-        except Exception as e:
-            logger.error(f"多场预测在售期号 {issue} 拉取失败: {type(e).__name__}: {e}")
-            if ent:
-                payload, flags = ent["payload"], {
-                    "cached": True, "stale": True,
-                    "error": "该期数据暂时不可用，显示上次结果"}
-            else:
-                raise HTTPException(
-                    status_code=502,
-                    detail="该期赛事数据暂时拉取失败，请稍后重试；如持续失败，请联系客服处理")
-        else:
-            if str(payload.get("issue") or "") != issue or not payload.get("matches"):
-                _live_cache.pop(issue, None)
-                raise HTTPException(status_code=404, detail=f"第 {issue} 期当前不在售")
-            if len(_live_cache) >= 8:
-                _live_cache.clear()
-            _live_cache[issue] = {"at": now, "payload": payload}
-            flags = {"cached": False}
+    payload, flags = await _live_payload(issue, refresh=refresh, with_eu=eu)
+    elapsed_ms = flags.pop("elapsed_ms", 0)
 
     lock = _sfc_detail_lock(request, user)
     if lock:
@@ -868,6 +941,17 @@ async def sfc_live_issue(issue: str, request: Request, response: Response,
         flags = {**flags, "detail_locked": True, "detail_lock": lock}
     else:
         flags = {**flags, "detail_locked": False}
+
+    response.headers["Server-Timing"] = f"sfc;dur={elapsed_ms}"
+    response.headers["X-SFC-Cache"] = "hit" if flags.get("cached") else "miss"
+    response.headers["X-SFC-EU"] = "ready" if flags.get("eu_ready") else "pending"
+    # 只记冷加载/慢请求，正常切回缓存不刷日志。
+    if not flags.get("cached") or elapsed_ms >= 1000:
+        logger.info(f"多场预测在售期号 {issue} live: "
+                    f"cache={'hit' if flags.get('cached') else 'miss'} "
+                    f"with_eu={int(bool(eu))} "
+                    f"eu_ready={int(bool(flags.get('eu_ready')))} "
+                    f"{elapsed_ms}ms")
     return {**payload, **flags}
 
 

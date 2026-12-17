@@ -167,16 +167,14 @@ def run(port, profile, width, mobile):
         check(f"{width}px 说明胜平负以竞彩去水盘为锚",
               "胜平负概率以竞彩去水盘为锚" in easy["text"], easy["text"][-160:])
         model_only = render(pg, MODEL_ONLY_PLAYS)
-        check(f"{width}px 上游没返回胜平负时显示「无」",
-              "上游没有返回胜平负赔率" in model_only["text"]
-              and "上游未返回胜平负赔率" in model_only["text"]
-              and "竞彩盘口不可用，胜平负概率由本场模型计算" not in model_only["text"],
+        check(f"{width}px 上游没返回胜平负时只显示「无」",
+              "数据无" in model_only["text"]
+              and not any(w in model_only["text"] for w in
+                          ("上游", "顶替", "不用模型", "没有返回")),
               model_only["text"][-200:])
         check(f"{width}px 缺胜平负不丢其他四项",
               all(k in model_only["text"] for k in
-                  ("胜平负", "让球胜平负", "总进球", "波胆", "半全场"))
-              and "上游未返回胜平负赔率，胜平负显示无；其余玩法由本场模型计算"
-                  in model_only["text"],
+                  ("胜平负", "让球胜平负", "总进球", "波胆", "半全场")),
               model_only["text"][:160])
         check(f"{width}px 五项概率已渲染百分比",
               easy["text"].count("%") >= 17, easy["text"].count("%"))
@@ -287,7 +285,7 @@ def run(port, profile, width, mobile):
         }})()""")
         check(f"{width}px 历史无回放但有真实预测时展示五项",
               "五项按预测" not in real_hist and "真实预测" in real_hist
-              and "上游没有返回胜平负赔率" in real_hist
+              and "数据无" in real_hist and "上游" not in real_hist
               and "无胜平负赔率" not in real_hist
               and all(k in real_hist for k in
                       ("胜平负", "让球胜平负", "总进球", "波胆", "半全场")),
@@ -379,7 +377,7 @@ def run(port, profile, width, mobile):
         rt = render(pg, replay_times, ev=EVAL)
         check(f"{width}px 回放卡列出比赛日期和停售时间",
               "比赛日期 2026-12-15 · 停售时间 2026-12-14 22:00" in rt["text"]
-              and "上游只提供比赛日期，没有开球时间" in rt["text"]
+              and "历史记录只有比赛日期，没有开球时间" in rt["text"]
               and "比赛时间 2026-12-15 00:00" not in rt["text"],
               rt["text"][-320:])
 

@@ -752,6 +752,10 @@ def _official_out(pub: dict) -> dict | None:
         "source": pub.get("source"),
         "published_at": published_at,
         "late": bool(payload.get("late")),
+        # 首次预测晚于停售的场次（停售后补预测）。历史卡只在票面这几场上
+        # 加「补」标记；late=True 只说明整版是停售后更新，说不清是哪几场。
+        "late_nos": sorted({int(x) for x in (payload.get("late_pred_nos") or [])
+                            if str(x).strip().isdigit()}),
         "notes": int(ticket.get("notes") or 0),
         "cost": int(ticket.get("cost") or 0),
         "n_double": int(ticket.get("n_double") or 0),

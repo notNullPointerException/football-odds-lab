@@ -360,9 +360,11 @@ def desktop_test():
             .find(x => x.querySelector('summary').textContent.includes('拜仁'));
           return c ? c.querySelector('.bd').textContent : '';
         })()""")
-        check("无胜平负赔率卡片说明原因",
-              "胜平负赔率" in no_had_body and "无" in no_had_body
-              and "没有开售胜平负" in no_had_body and "不是抓取遗漏" in no_had_body,
+        # 2026-12-17 用户口径：缺数据只显示「无」，不写上游/抓取这类解释。
+        check("无五项回放时只显示无",
+              "数据" in no_had_body and "无" in no_had_body
+              and all(k not in no_had_body for k in
+                      ("上游", "没有开售胜平负", "不是抓取遗漏", "无法回放")),
               no_had_body[:240])
 
         # 清掉日期筛选，回到默认列表，继续后面的卡片/分页检查
@@ -946,8 +948,10 @@ def desktop_test():
         # 有停售前原票的期：页头 ✓/✗、明细「赛前」、复盘必须同源。
         # 26184 曾出现页头“对3错8未出3”、复盘“错5场”、赛前 3 个「–」，
         # 根因是历史卡退回体彩盘 + 复盘另算收盘赔率票。
+        # 只挑已开奖的原票期：未开奖的期还有「未出」场次，
+        # 页头和明细本来就不会给未出赛果打 ✓/✗，不能拿它验完整票面。
         sfc_off = next((x for x in sfc_data
-                        if (x.get("official") or {}).get("face")), None)
+                        if (x.get("official") or {}).get("face") and x.get("drawn")), None)
         if sfc_off:
             off_card = "#history-out details.sfc-issue[data-issue=%s]" % json.dumps(
                 str(sfc_off["issue"]))

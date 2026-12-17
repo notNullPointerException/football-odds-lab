@@ -21,10 +21,29 @@ teams 表同时有 name（拉丁）和 name_zh（中文）两列。拿体彩中�
 【兜底二】仍判不出的走 overrides 人工表，不猜。人工指定不仅用于「算法判不出」，
 也用于「算法判错了」，所以它排在最前面。
 
+【确定信号】除 overrides（一场一 id）外，还有 `team_aliases.json`（中文队名 -> teams.id）。
+体彩可能给全称而 teams.name_zh 只有简称（西布罗姆维奇 vs 西布朗、国际米兰 vs 国米），
+模糊重合度会卡在 0.5 上下；别名命中后直接按 teams.id 锁场，是人工确认过的确定映射，
+不走 MIN_SCORE/MARGIN，也不猜。
+
+【兜底三 · 自动学名】2026-12-17 起，从库里【已经关联过】的比赛反推中文队名：
+odds_snapshots 的 "主 vs 客"、jc_play_snapshots、history_predictions、
+sfc_issue_matches，加上 teams.name_zh，合成“某队历史上被叫过哪些中文名”。
+候选队名不再只认 teams.name_zh，而是认这组名字；同一名字指向多支队时只保留
+明显多数，并列/接近的一律丢弃（宁可判不出，不能锁错场）。这样 26185 那种
+`teams.name_zh` 为空、全称又对不上的场次，只要这队以前在任意一个中文源里出现过，
+就能自动关联，不必再手写别名。缓存 10 分钟，随关联数据增长自动扩充。
+
+【兜底四 · 青年/女足标记】「荷兰」和「荷兰U17」的中文字集完全一样，原来会打平；
+现在队名里的 U17/U19/U21/U23/女足/B队 等标记不一致时降权，避免把成年队和国家队
+错配到青年队。
+
 只读，不写任何表。
 """
 import json
 import re
+import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -39,6 +58,19 @@ MIN_SCORE = 0.50
 MARGIN = 0.25
 
 _OVERRIDES_FILE = Path(__file__).resolve().parents[2] / "tools" / "jc_overrides.json"
+# 中文队名 -> teams.id 的别名表。和 overrides（一场一 id）不同，这张表按【球队】记，
+# 同一支队以后每次出现都能直接按 id 定位，不用再赌中文简称的重合度。
+_TEAM_ALIASES_FILE = Path(__file__).resolve().parents[2] / "tools" / "team_aliases.json"
+
+# 自动学名的缓存。库里已关联的比赛是不会今天写、明天就没的，10 分钟足够新数据
+# 被看到；单进程一份，重建成本是几条只读查询（结果只有一两千个名字）。
+_LEARNED_TTL = 600.0
+_learned_cache = {"at": 0.0, "map": None}
+_learned_lock = threading.Lock()
+
+# 青年队/女足/预备队标记。中文比中文时「荷兰」和「荷兰U17」的汉字集合完全相同，
+# 不加这条会被判成 1.00 平手；标记不一致就降权，成年队优先。
+_AGE_MARK = re.compile(r"(U1[5-9]|U2[0-3]|女足|女子|女|B队|预备队|青年队)", re.I)
 
 CJK = re.compile(r"[一-鿿]")
 
@@ -59,6 +91,58 @@ def _side_score(jc_name: str, db_name: str):
     if not sa:
         return 0.0
     return len(sa & sb) / max(len(sa), len(sb))
+
+
+def _variant_names(c: dict, side: str, learned: dict) -> set:
+    """某候选某一侧的队名集合：自动学名 + fixtures/teams 给的那一份。"""
+    names = set(learned.get(c.get(f"{side}_id")) or ())
+    base = c.get(f"{side}_zh")
+    if base:
+        names.add(base)
+    return names
+
+
+def _age_marks(name: str) -> set:
+    """把队名里的青年/女足/预备队标记归一成一组可比较的符号。
+
+    `女足`/`女子`/`女` 是同一个意思，必须归一成 W；否则「荷兰女足」和
+    「荷兰女子」会被误判成标记不一致而白降权。
+    """
+    marks = set()
+    for m in _AGE_MARK.findall(name or ""):
+        m = m.upper()
+        if m in ("女足", "女子", "女"):
+            marks.add("W")
+        elif m in ("B队", "预备队"):
+            marks.add("B")
+        elif m == "青年队":
+            marks.add("Y")
+        else:
+            marks.add(m)
+    return marks
+
+
+def _variant_factor(sfc_name: str, db_name: str) -> float:
+    """青年队/女足/预备队标记不一致时降权。
+
+    「荷兰」和「荷兰U17」的汉字集合完全相同，_side_score 会给 1.00；但这是
+    两支队。标记不一致就乘 0.25，让成年队/同名成年队明确胜出；两边标记相同
+    （都是 U17，或都没有）则不动。
+    """
+    return 1.0 if _age_marks(sfc_name) == _age_marks(db_name) else 0.25
+
+
+def _side_best(sfc_name: str, names: set):
+    """在候选一侧的所有中文名里取最高分，返回 (分数, 名字)。"""
+    best_s, best_name = None, None
+    for name in names:
+        s = _side_score(sfc_name, name)
+        if s is None:
+            continue
+        s *= _variant_factor(sfc_name, name)
+        if best_s is None or s > best_s:
+            best_s, best_name = s, name
+    return best_s, best_name
 
 
 def _code_sim(a: str, b: str) -> float:
@@ -100,6 +184,170 @@ def load_overrides() -> dict:
         return {}
 
 
+def _alias_key(name) -> str:
+    """别名键只去掉排版空白；不做模糊归一化 —— 这是『确定信号』，必须精确命中。"""
+    return re.sub(r"\s+", "", str(name or "")).strip()
+
+
+def load_team_aliases() -> dict:
+    """中文队名（全称/简称）-> teams.id 的人工别名表。
+
+    为什么单开一张表：`teams.name_zh` 覆盖率只有约 44%，而且有值时也常是简称
+    （西布朗 / 谢菲联 / 国米），体彩胜负彩却可能给全称（西布罗姆维奇 / 谢菲尔德联 /
+    国际米兰）。中文比不中就只能猜，而猜错比配不上更危险（会把别场的赔率/预测
+    贴到这场上）。别名是人工确认过的确定映射，命中后直接按 teams.id 锁场，
+    完全不参与 MIN_SCORE / MARGIN 的模糊判定。
+
+    文件格式：{"西布罗姆维奇": 60, "谢菲尔德联": 62, ...}，也兼容
+    {"aliases": {...}} 包一层。键值都只去空白；值转不成 int 的行直接跳过。
+    读不到/坏文件 = 空表，自动匹配照常走，绝不影响主流程。
+    """
+    try:
+        raw = json.loads(_TEAM_ALIASES_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("aliases"), dict):
+            raw = raw["aliases"]
+        out = {}
+        for k, v in (raw or {}).items():
+            key = _alias_key(k)
+            try:
+                tid = int(v)
+            except (TypeError, ValueError):
+                continue
+            if key and tid:
+                out[key] = tid
+        return out
+    except Exception as e:
+        logger.debug(f"读取 team_aliases.json 失败(不影响自动匹配): {e}")
+        return {}
+
+
+def _merge_name_rows(rows) -> dict:
+    """(team_id, 中文名) 列表 -> {team_id: {中文名}}，歧义名直接丢掉。
+
+    同一个中文名在库里可能指向两支队（实测「桑德兰」有 1 条错关联指向中日德兰，
+    正确队有 39 条；「罗马」35:1）。规则：
+      · 只指向一支队 -> 收；
+      · 多支队 -> 必须「至少 3 次、且不少于第二名的 3 倍」，否则视为真歧义
+        （例如同一个中文名对应两支不同球队，1:1）不收。
+    宁可少认几个名字，也不能让一个歧义名把比赛锁到错误球队上。
+    """
+    counts: dict = {}
+    for tid, name in rows:
+        try:
+            tid = int(tid)
+        except (TypeError, ValueError):
+            continue
+        key = _alias_key(name)
+        if not tid or not key:
+            continue
+        by_tid = counts.setdefault(key, {})
+        by_tid[tid] = by_tid.get(tid, 0) + 1
+
+    out: dict = {}
+    for name, by_tid in counts.items():
+        ranked = sorted(by_tid.items(), key=lambda x: -x[1])
+        top, n = ranked[0]
+        second = ranked[1][1] if len(ranked) > 1 else 0
+        if len(ranked) == 1 or (n >= 3 and n >= 3 * second):
+            out.setdefault(top, set()).add(name)
+    return out
+
+
+def _query_rows(db, sql: str):
+    """自动学名是附加信号：任何一张表/列不存在都只记 debug，绝不影响主匹配。"""
+    try:
+        return db.execute(text(sql)).all()
+    except Exception as e:
+        logger.debug(f"自动学名查询失败(不影响匹配): {type(e).__name__}: {e}")
+        return []
+
+
+def _learned_team_names(db) -> dict:
+    """team_id -> 这支队历史上出现过的中文名集合（10 分钟缓存）。
+
+    数据源全部是【已经成功关联过 fixture】的行，所以名字和 team id 的对应
+    来自实际比赛，而不是猜出来的；随着新的关联写回，覆盖会自动扩大。
+    """
+    now = time.time()
+    cached = _learned_cache["map"]
+    if cached is not None and now - _learned_cache["at"] < _LEARNED_TTL:
+        return cached
+
+    rows: list = []
+    for r in _query_rows(db, """
+        SELECT id, name_zh FROM teams
+        WHERE name_zh IS NOT NULL AND TRIM(name_zh) <> ''
+    """):
+        rows.append((r[0], r[1]))
+    for r in _query_rows(db, """
+        SELECT DISTINCT f.home_id, f.away_id, o.match_label
+        FROM odds_snapshots o JOIN fixtures f ON f.id = o.fixture_id
+        WHERE o.fixture_id IS NOT NULL AND o.match_label LIKE '% vs %'
+    """):
+        home, _, away = str(r[2] or "").partition(" vs ")
+        rows.append((r[0], home))
+        rows.append((r[1], away))
+    for r in _query_rows(db, """
+        SELECT DISTINCT f.home_id, f.away_id, s.home, s.away
+        FROM jc_play_snapshots s JOIN fixtures f ON f.id = s.fixture_id
+        WHERE s.fixture_id IS NOT NULL
+    """):
+        rows.append((r[0], r[2]))
+        rows.append((r[1], r[3]))
+    for r in _query_rows(db, """
+        SELECT DISTINCT f.home_id, f.away_id, hp.home, hp.away
+        FROM history_predictions hp JOIN fixtures f ON f.id = hp.fixture_id
+        WHERE hp.fixture_id IS NOT NULL
+    """):
+        rows.append((r[0], r[2]))
+        rows.append((r[1], r[3]))
+    for r in _query_rows(db, """
+        SELECT DISTINCT f.home_id, f.away_id, m.home, m.away
+        FROM sfc_issue_matches m JOIN fixtures f ON f.id = m.fixture_id
+        WHERE m.fixture_id IS NOT NULL
+    """):
+        rows.append((r[0], r[2]))
+        rows.append((r[1], r[3]))
+
+    mapping = _merge_name_rows(rows)
+    with _learned_lock:
+        _learned_cache["at"] = time.time()
+        _learned_cache["map"] = mapping
+    return mapping
+
+
+def invalidate_learned_names() -> None:
+    """清掉自动学名缓存。工具/测试写完新关联后调一下，不必等 10 分钟。"""
+    with _learned_lock:
+        _learned_cache["at"] = 0.0
+        _learned_cache["map"] = None
+
+
+def _alias_narrow(cands: list, home_zh: str, away_zh: str, aliases: dict | None):
+    """用人工别名把候选缩到这两支队；返回 (narrowed, 说明) 或 (None, None)。
+
+    · 只有至少一侧命中别名才返回 narrowed，否则返回 None（调用方保持原候选）。
+    · 单侧命中也可以缩：一支队同一天只会踢一场，缩完若只剩一场就是确定答案。
+    · 两侧都命中却缩成空 = 别名和新候选矛盾（别名写错/日期不对）—— 返回 [] 让
+      调用方退回原候选，不能因为一条坏别名把本来能匹配的比赛判死。
+    """
+    if not aliases:
+        return None, None
+    hid = aliases.get(_alias_key(home_zh))
+    aid = aliases.get(_alias_key(away_zh))
+    if not hid and not aid:
+        return None, None
+    out = cands
+    desc = []
+    if hid:
+        out = [c for c in out if c["home_id"] == hid]
+        desc.append(f"主 {home_zh}->#{hid}")
+    if aid:
+        out = [c for c in out if c["away_id"] == aid]
+        desc.append(f"客 {away_zh}->#{aid}")
+    return out, "、".join(desc)
+
+
 def _parse_kickoff(s: str):
     s = (s or "").replace("T", " ")[:19]
     for f in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
@@ -116,7 +364,7 @@ def _candidates_between(db, lo: datetime, hi: datetime):
     名源优先 teams.name_zh，为空才退回 fixtures 上的 home_name/away_name ——
     这一行就是整个修复的核心。
     """
-    return db.execute(text("""
+    rows = db.execute(text("""
         SELECT f.id, f.league_name, f.date, f.home_id, f.away_id,
                f.home_name AS home_raw, f.away_name AS away_raw,
                COALESCE(th.name_zh, f.home_name) AS home_zh,
@@ -128,6 +376,17 @@ def _candidates_between(db, lo: datetime, hi: datetime):
         WHERE f.date >= :lo AND f.date <= :hi
         ORDER BY f.date
     """), {"lo": lo, "hi": hi}).mappings().all()
+
+    # 候选带上「这支队历史上被叫过的所有中文名」：teams.name_zh 为空时，
+    # 仍然可以用别处关联过的中文名做比较（见 _learned_team_names）。
+    learned = _learned_team_names(db)
+    out = []
+    for row in rows:
+        c = dict(row)
+        c["home_zhs"] = _variant_names(c, "home", learned)
+        c["away_zhs"] = _variant_names(c, "away", learned)
+        out.append(c)
+    return out
 
 
 def _candidates(db, kickoff: datetime, tol: int = TIME_TOL):
@@ -171,15 +430,21 @@ def _decide(cands: list, home_zh: str, away_zh: str,
     """
     scored = []
     for c in cands:
-        parts = [p for p in (_side_score(home_zh, c["home_zh"]),
-                             _side_score(away_zh, c["away_zh"])) if p is not None]
+        h_names = c.get("home_zhs") or ({c["home_zh"]} if c.get("home_zh") else set())
+        a_names = c.get("away_zhs") or ({c["away_zh"]} if c.get("away_zh") else set())
+        sh, nh = _side_best(home_zh, h_names)
+        sa, na = _side_best(away_zh, a_names)
+        parts = [p for p in (sh, sa) if p is not None]
         s = sum(parts) / len(parts) if parts else None
-        scored.append((s, c))
+        scored.append((s, c, nh, na))
     # None 排最后（当 -1 处理）
     scored.sort(key=lambda x: -(x[0] if x[0] is not None else -1))
 
-    best_s, best = scored[0]
+    best_s, best, best_h, best_a = scored[0]
     second_s = scored[1][0] if len(scored) > 1 else None
+    # 说明文字优先用真正对上的那个别名（可能来自历史学名，不是 c["home_zh"]）。
+    best_h = best_h or best.get("home_zh")
+    best_a = best_a or best.get("away_zh")
 
     if best_s is None:
         # 两侧的名字都无从比对（name_zh 为空且 fixture 上也是拉丁名）
@@ -193,13 +458,14 @@ def _decide(cands: list, home_zh: str, away_zh: str,
     if best_s < MIN_SCORE:
         return {"fixture_id": None,
                 "how": f"最佳队名重合度仅 {best_s:.2f} < {MIN_SCORE}"
-                       f"（{scope} {len(cands)} 个候选，最佳 {best['home_zh']} vs {best['away_zh']}）"
+                       f"（{scope} {len(cands)} 个候选，最佳 {best_h} vs {best_a}）"
                        f" → 多半是 teams.name_zh 缺失，写 overrides"}
 
     if second_s is not None and (best_s - second_s) < MARGIN:
+        second_h = scored[1][2] or scored[1][1].get("home_zh")
         return {"fixture_id": None,
                 "how": f"平手未拉开：{best_s:.2f} vs {second_s:.2f}"
-                       f"（{best['home_zh']} / {scored[1][1]['home_zh']}）"}
+                       f"（{best_h} / {second_h}）"}
 
     tag = f"队名重合 {best_s:.2f}"
     if len(cands) == 1:
@@ -265,7 +531,7 @@ def _decide_by_code(cands: list, home_code: str, away_code: str,
 def resolve(db, home_zh: str, away_zh: str, kickoff_str: str,
             day: str = None, num: str = None, overrides: dict = None,
             home_code: str = None, away_code: str = None,
-            cands: list = None) -> dict:
+            cands: list = None, aliases: dict = None) -> dict:
     """把一场体彩比赛解析成 fixture_id。
 
     返回 {"fixture_id": int|None, "how": str}。how 是给人看的解析依据，
@@ -295,6 +561,18 @@ def resolve(db, home_zh: str, away_zh: str, kickoff_str: str,
         return {"fixture_id": None,
                 "how": f"库里没有（{kt:%Y-%m-%d %H:%M} 前后 {TIME_TOL}s 内 0 场）→ 是同步问题，重建映射没用"}
 
+    # 人工别名优先于模糊判定：别名是确定映射，命中就不需要再过 MIN_SCORE/MARGIN。
+    # 缩窄后仍有多个候选时继续走 _decide（只缩小范围，不改变判定阈值）。
+    aliases = load_team_aliases() if aliases is None else aliases
+    narrowed, alias_why = _alias_narrow(cands, home_zh, away_zh, aliases)
+    if narrowed is not None:
+        if len(narrowed) == 1:
+            c = narrowed[0]
+            return {"fixture_id": c["id"],
+                    "how": f"队名别名锁定（{alias_why}，±{TIME_TOL}s 窗内唯一）"}
+        if narrowed:
+            cands = narrowed
+
     r = _decide(cands, home_zh, away_zh)
     if r["fixture_id"]:
         return r
@@ -309,7 +587,7 @@ def resolve(db, home_zh: str, away_zh: str, kickoff_str: str,
 
 def resolve_by_day(db, home_zh: str, away_zh: str, day: str,
                    day_key: str = None, num: str = None, overrides: dict = None,
-                   cands: list = None) -> dict:
+                   cands: list = None, aliases: dict = None) -> dict:
     """胜负彩专用：它【只给日期、不给开球时间】，走不了 resolve 的 ±10 分钟时间窗。
 
     实测（2026-09-28，期号 26134）：胜负彩的 startTime 与库里 fixtures.date 是
@@ -343,6 +621,18 @@ def resolve_by_day(db, home_zh: str, away_zh: str, day: str,
     if not cands:
         return {"fixture_id": None,
                 "how": f"库里没有（{d:%Y-%m-%d} 全天 0 场）→ 是同步问题，重建映射没用"}
+
+    # 胜负彩的当日候选有 700+ 场，别名缩窄在这里价值最大：按 teams.id 一锁，
+    # 后面就不必拿全称/简称去和几百个拉丁名拼重合度。
+    aliases = load_team_aliases() if aliases is None else aliases
+    narrowed, alias_why = _alias_narrow(cands, home_zh, away_zh, aliases)
+    if narrowed is not None:
+        if len(narrowed) == 1:
+            c = narrowed[0]
+            return {"fixture_id": c["id"],
+                    "how": f"队名别名锁定（{alias_why}，当日唯一）"}
+        if narrowed:
+            cands = narrowed
 
     return _decide(cands, home_zh, away_zh, scope="当日", scope_long="当日")
 
@@ -383,6 +673,7 @@ def resolve_batch(db, matches: list, day: str) -> None:
     只是把「查询」从 O(场次) 降到 O(1)。
     """
     ov = load_overrides()
+    aliases = load_team_aliases()
     kts = [_parse_kickoff(m.get("kickoff", "")) for m in matches]
     ks = [k for k in kts if k is not None]
     wide = (_candidates_between(db, min(ks) - timedelta(seconds=TIME_TOL),
@@ -392,6 +683,6 @@ def resolve_batch(db, matches: list, day: str) -> None:
         r = resolve(db, m.get("home", ""), m.get("away", ""), m.get("kickoff", ""),
                     day=day, num=m.get("match_num"), overrides=ov,
                     home_code=m.get("home_code"), away_code=m.get("away_code"),
-                    cands=wide)
+                    cands=wide, aliases=aliases)
         m["fixture_id"] = r["fixture_id"]
         m["fixture_match"] = r["how"]

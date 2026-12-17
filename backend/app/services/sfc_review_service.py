@@ -5,7 +5,7 @@
   · 复盘看【最近已开奖】那一期，不是还在售的当前期。
   · 胜负14 必须有复式；不限制复式场数，限制【价格区间】：¥128 ~ ¥512。
     目标始终瞄准 14/14：在 ¥512 上限内把预计命中堆到最高（同命中取更便宜）。
-  · 本期复式【不再是独立赔率票】，而是“分析 14 场赛事”按钮跑出来的
+  · 本期复式【不再是独立赔率票】，而是“预测14”按钮跑出来的
     predictions 组合成的票；不限制复式场数，按每场难度动态选 k∈{1,2,3}。
   · 2026-12-08 用户最终定稿：**只有 admin 能跑本期 14 场分析**；
     公共结果在【实际投注截止前 1 小时】自动生成（截止 21/22/23 点不固定），
@@ -336,26 +336,41 @@ def get_issue_meta(issue: str) -> dict | None:
 
 
 def current_sfc_fixture_state(fixture_id: int) -> dict:
-    """这个 fixture 是否属于【当前未开奖期】的 14 场。
+    """这个 fixture 属于哪一期胜负14，以及是不是【当前未开奖期】。
 
-    只有当前期才需要“仅 admin 可跑”的限制；历史期/普通赛事不受影响。
-    `closed` 表示当前期已停售 —— 停售后连 admin 也不能再改，避免事后改票。
+    `is_current` 只对当前期成立，用来决定“仅 admin 可跑”的限制；
+    `is_sfc` 覆盖所有已存档期 —— 历史期补预测（26185 第 9/10 场）需要它
+    放行本机工具，但公网用户不能凭这个绕过会员门槛。
+
+    `closed` 表示当前期已停售 —— 停售后公开结果已锁定，重跑只用于 admin
+    用收盘赔率覆盖最终版（见 publish_current）。
     """
     _ensure_once()
     issue = latest_current_issue()
-    if not issue:
-        return {"is_current": False, "issue": None, "sale_end": None, "closed": False}
     with SessionLocal() as db:
-        meta = _issue_meta(db, issue)
-        hit = db.execute(text("""
-            SELECT no FROM sfc_issue_matches
-            WHERE issue=:i AND fixture_id=:f LIMIT 1
-        """), {"i": issue, "f": int(fixture_id)}).first()
+        meta = _issue_meta(db, issue) if issue else None
+        hit = None
+        if issue:
+            hit = db.execute(text("""
+                SELECT no FROM sfc_issue_matches
+                WHERE issue=:i AND fixture_id=:f LIMIT 1
+            """), {"i": issue, "f": int(fixture_id)}).first()
+        archived = None
+        if not hit:
+            # 历史期：同一场 fixture 只可能在同一期出现（体彩不重复开同一场）。
+            archived = db.execute(text("""
+                SELECT issue, no FROM sfc_issue_matches
+                WHERE fixture_id=:f
+                ORDER BY CAST(issue AS UNSIGNED) DESC
+                LIMIT 1
+            """), {"f": int(fixture_id)}).first()
     sale_end = _dt((meta or {}).get("sale_end"))
+    matched_issue = issue if hit else (str(archived[0]) if archived else None)
     return {
         "is_current": bool(hit),
-        "issue": issue,
-        "match_no": int(hit[0]) if hit else None,
+        "is_sfc": bool(matched_issue),
+        "issue": matched_issue,
+        "match_no": int(hit[0]) if hit else (int(archived[1]) if archived else None),
         "sale_end": _iso(sale_end),
         "closed": bool(sale_end and datetime.now() >= sale_end),
     }
@@ -463,7 +478,7 @@ def load_closing_odds(issue: str, rows: list[dict] | None = None,
             "error": f"赔率不齐：缺第 {','.join(map(str, missing_nos))} 场"}
 
 
-# ── 本期复式：只读“分析 14 场赛事”的 predictions ──────────────────────
+# ── 本期复式：只读“预测14”的 predictions ──────────────────────
 def _poisson_1x2(lh, la, max_goals: int = 18) -> list[float] | None:
     """独立泊松推胜平负；只用于按钮预测里的 λ 头兜底。"""
     if lh is None or la is None:
@@ -541,15 +556,21 @@ def _pred_distribution(pred: dict | None) -> tuple[list[float] | None, str | Non
     return None, None, False
 
 
-def load_prediction_probs(issue: str, rows: list[dict] | None = None) -> dict:
+def load_prediction_probs(issue: str, rows: list[dict] | None = None,
+                          sale_end=None) -> dict:
     """本期复式专用：只读按钮写下的 predictions，不补 Pinnacle、不读收盘价。
 
     每场优先 prob 头；平局异常用同一份预测的 λ 推 1x2。没有预测的场次最多允许
     1 场用赛事盘 had_* 补位（26180 第 8 场没有 fixture_id 就是这种），≥2 场缺
     就不出票，避免拿赔率把一整张预测票糊弄出来。
 
+    `sale_end` 传了才计算 late_pred_nos：**首次预测时刻晚于停售**的场次。
+    这类预测不是停售前定版时跑出来的（26185 第 9/10 场是停售后补的），
+    票面必须能单独标出来；用 created_at（首次）而不是 updated_at（重跑会变）。
+
     返回 {probs, odds, src, coverage, pred_coverage, missing_nos,
-          fallback_nos, lam_nos, weak_nos, match_srcs, pred_at, error}。
+          fallback_nos, lam_nos, weak_nos, late_pred_nos, match_srcs,
+          pred_at, error}。
     """
     _ensure_once()
     if rows is None:
@@ -561,6 +582,7 @@ def load_prediction_probs(issue: str, rows: list[dict] | None = None) -> dict:
                 "pred_coverage": len(rows),
                 "missing_nos": [i for i in range(1, 15) if i not in nos],
                 "fallback_nos": [], "lam_nos": [], "weak_nos": [],
+                "late_pred_nos": [],
                 "match_srcs": [], "pred_at": None,
                 "error": f"本期只有 {len(rows)} 场数据"}
 
@@ -571,7 +593,8 @@ def load_prediction_probs(issue: str, rows: list[dict] | None = None) -> dict:
         with SessionLocal() as db:
             rs = db.execute(text(f"""
                 SELECT fixture_id, win_home, win_draw, win_away,
-                       lambda_home, lambda_away, top3_scores, updated_at
+                       lambda_home, lambda_away, top3_scores, updated_at,
+                       created_at
                 FROM predictions WHERE fixture_id IN ({ph})
             """), {f"f{i}": v for i, v in enumerate(fids)}).mappings().all()
         preds = {int(r["fixture_id"]): dict(r) for r in rs}
@@ -583,12 +606,20 @@ def load_prediction_probs(issue: str, rows: list[dict] | None = None) -> dict:
     fallback_nos: list[int] = []
     lam_nos: list[int] = []
     weak_nos: list[int] = []
+    late_pred_nos: list[int] = []    # 首次预测晚于停售（停售后补预测）
+    sale_end_dt = _dt(sale_end)
     pred_at = None
 
     for r in rows:
         no = int(r["no"])
         fid = int(r["fixture_id"]) if r.get("fixture_id") else None
         pred = preds.get(fid) if fid else None
+        # 首次预测晚于停售 = 停售后补的，不是当时定版口径。用 created_at；
+        # updated_at 重跑就会刷新，停售后重跑会把「当时就预测过」的场次误标成补。
+        if pred and sale_end_dt:
+            first_at = _dt(pred.get("created_at"))
+            if first_at and first_at > sale_end_dt:
+                late_pred_nos.append(no)
         q, src, weak = _pred_distribution(pred)
         if q is None:
             no_pred_nos.append(no)
@@ -621,16 +652,17 @@ def load_prediction_probs(issue: str, rows: list[dict] | None = None) -> dict:
             "coverage": pred_coverage, "pred_coverage": pred_coverage,
             "missing_nos": no_pred_nos, "fallback_nos": fallback_nos,
             "lam_nos": lam_nos, "weak_nos": weak_nos,
+            "late_pred_nos": late_pred_nos,
             "match_srcs": match_srcs, "pred_at": _iso(pred_at)}
     if len(no_pred_nos) > 1:
         return {**base,
                 "error": f"还差第 {','.join(map(str, no_pred_nos))} 场没有预测"
                          f"（已有 {pred_coverage}/14）；"
-                         f"最多只允许 1 场用赛事盘补位，请先点『分析 14 场赛事』"}
+                         f"最多只允许 1 场用赛事盘补位，请先点『预测14』"}
     if missing_nos:
         return {**base,
                 "error": f"第 {','.join(map(str, missing_nos))} 场还没有预测，"
-                         f"请先点『分析 14 场赛事』"}
+                         f"请先点『预测14』"}
 
     src = "pred"
     if lam_nos:
@@ -642,6 +674,7 @@ def load_prediction_probs(issue: str, rows: list[dict] | None = None) -> dict:
             "pred_coverage": pred_coverage,
             "missing_nos": [], "fallback_nos": fallback_nos,
             "lam_nos": lam_nos, "weak_nos": weak_nos,
+            "late_pred_nos": late_pred_nos,
             "match_srcs": match_srcs, "pred_at": _iso(pred_at),
             "error": None}
 
@@ -977,7 +1010,7 @@ def _save_ticket(row: dict):
 
 # ── 本期复式（按钮预测口径）────────────────────────────────────────────
 def current_ticket(issue: str) -> dict:
-    """本期复式 = “分析 14 场赛事”按钮写下的 predictions 组成的票。
+    """本期复式 = “预测14”按钮写下的 predictions 组成的票。
 
     · 没有 9 点锁：预测一有，票面立即生成；按钮重跑后票面跟着变。
     · 不缓存：缓存会让用户点完按钮还看到旧票。
@@ -990,7 +1023,7 @@ def current_ticket(issue: str) -> dict:
     if not meta:
         return {"issue": issue, "status": "missing", "error": "期号不存在"}
 
-    odds = load_prediction_probs(issue, rows)
+    odds = load_prediction_probs(issue, rows, sale_end=meta.get("sale_end"))
     common = {
         "issue": issue,
         "sale_end": _iso(meta.get("sale_end")),
@@ -1001,6 +1034,7 @@ def current_ticket(issue: str) -> dict:
         "fallback_nos": odds.get("fallback_nos") or [],
         "lam_nos": odds.get("lam_nos") or [],
         "weak_nos": odds.get("weak_nos") or [],
+        "late_pred_nos": odds.get("late_pred_nos") or [],
         "pred_at": odds.get("pred_at"),
     }
     if not odds.get("probs"):
@@ -1126,7 +1160,7 @@ def publication_state(issue: str, is_admin: bool = False,
     err = row["error"] or payload.get("error") or "本期公共结果暂不可用"
     out = {**base, "status": "error", "error": err, "preview": not visible}
     for k in ("missing_nos", "fallback_nos", "lam_nos", "weak_nos",
-              "pred_coverage", "pred_at"):
+              "late_pred_nos", "pred_coverage", "pred_at"):
         if k in payload:
             out[k] = payload[k]
     return out
@@ -1172,7 +1206,7 @@ def publish_current(issue: str, source: str = "admin",
         # 这是用户 2026-12-08 的明确口径「到了截止时间后 admin 覆盖官网的」。
 
         late = cutoff_passed
-        odds = load_prediction_probs(issue, rows)
+        odds = load_prediction_probs(issue, rows, sale_end=sale_end)
         if not odds.get("probs"):
             err = odds.get("error") or "预测不齐，暂不能生成公共结果"
             if existing and existing["status"] == "ready":
@@ -1185,6 +1219,7 @@ def publish_current(issue: str, source: str = "admin",
                 "fallback_nos": odds.get("fallback_nos") or [],
                 "lam_nos": odds.get("lam_nos") or [],
                 "weak_nos": odds.get("weak_nos") or [],
+                "late_pred_nos": odds.get("late_pred_nos") or [],
                 "pred_coverage": odds.get("pred_coverage"),
                 "pred_at": odds.get("pred_at"),
                 "odds_src": odds.get("src"),
@@ -1212,6 +1247,7 @@ def publish_current(issue: str, source: str = "admin",
             "fallback_nos": odds.get("fallback_nos") or [],
             "lam_nos": odds.get("lam_nos") or [],
             "weak_nos": odds.get("weak_nos") or [],
+            "late_pred_nos": odds.get("late_pred_nos") or [],
             "pred_at": odds.get("pred_at"),
             "odds_src": odds.get("src"),
             "odds_coverage": odds.get("coverage") or 0,
@@ -2143,6 +2179,9 @@ def list_undrawn_publications(limit: int = 3, now: datetime | None = None) -> li
                 "version": int(r["version"] or 0),
                 "source": r["source"],
                 "late": bool(payload.get("late")),
+                "late_pred_nos": sorted({
+                    int(x) for x in (payload.get("late_pred_nos") or [])
+                    if str(x).strip().isdigit()}),
                 "ticket": _jsonable(ticket),
                 "matches": matches,
                 "note": "停售前公布的原票，已定版；开奖后进入复盘，不会按赛果修改。",
