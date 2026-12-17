@@ -726,6 +726,18 @@
     .sfc-ticket-chip{padding:3px 6px;font-size:11.5px}
     .sfc-review-item{padding:9px 10px}
   }
+  /* 胜负14场手机状态栏：预测14+刷新和停售条同一行（2026-12-17 用户要求）。
+     350px 以下仍允许换行，避免日期/倒计时被挤断。 */
+  @media(min-width:350px) and (max-width:720px){
+    #tab-sfc .bar{flex-wrap:nowrap}
+    #tab-sfc .bar-actions{flex:0 0 auto;flex-wrap:nowrap;gap:6px}
+    #sfc-run,#sfc-refresh{padding:5px 8px;font-size:11.5px}
+    #sfc-dl{width:auto;max-width:318px;flex:1 1 220px;min-width:0;
+            padding:5px 6px;margin:0 0 0 -8px}
+    #sfc-dl .dl-body{gap:6px}
+    #sfc-dl .k{font-size:9px}
+    #sfc-dl .v{font-size:clamp(14px,4vw,17px);white-space:nowrap}
+  }
   @media(max-width:480px){
     /* 手机上导航会折成 2~3 行；再 sticky 就等于永久占掉 1/4 屏幕，改成随页面滚走 */
     header{position:relative;padding:10px 12px;gap:10px}
@@ -966,6 +978,54 @@
   }, 10 * 60 * 1000);
 })();
 </script>
+
+<style id="odds-box">
+/* 赔率圆角框（2026-12-17）：只把赔率框起来，页面配色保持原深色皮肤。
+   标签用短口径「胜/平/负」；让球线直接写在标签前。 */
+.hline{font-weight:700;font-variant-numeric:tabular-nums;margin-right:1px}
+.hline.neg{color:var(--ok)}
+.hline.pos{color:var(--bad)}
+
+#tab-jc .rtable .odds-jc,
+#tab-sfc .rtable .odds-jc{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
+}
+#tab-jc .rtable .odds-jc .odd,
+#tab-sfc .rtable .odds-jc .odd{
+  min-width:0;display:flex;align-items:center;justify-content:center;
+  gap:4px;white-space:nowrap;background:var(--panel2);
+  border:1px solid rgba(255,255,255,.06);border-radius:8px;
+  padding:6px 4px;min-height:38px;
+}
+#tab-jc .rtable .odds-jc .o-k,
+#tab-sfc .rtable .odds-jc .o-k{
+  font-size:12px;line-height:1.2;letter-spacing:0;
+}
+
+/* 历史分析卡里的收盘赔率 / 欧赔也套同一套框；卡片底色是 --panel2，框用更深的底色区分。 */
+.hist-odds{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:6px;
+}
+.hist-odds .odd{
+  min-width:0;display:flex;align-items:center;justify-content:center;
+  gap:4px;white-space:nowrap;background:var(--bg);border:1px solid var(--line);
+  border-radius:8px;padding:6px 4px;min-height:36px;
+}
+.hist-odds .o-k{font-size:12px;line-height:1.2;letter-spacing:0}
+.hist-odds .o-odds{font-size:15.5px;line-height:1.2;font-weight:700;color:var(--fg)}
+
+@media(max-width:720px){
+  #tab-jc .rtable .odds-jc,
+  #tab-sfc .rtable .odds-jc{gap:6px}
+  #tab-jc .rtable .odds-jc .odd,
+  #tab-sfc .rtable .odds-jc .odd{min-height:38px;padding:5px 3px}
+  #tab-jc .rtable .odds-jc .o-k,
+  #tab-sfc .rtable .odds-jc .o-k{font-size:11.5px}
+  .hist-odds .odd{min-height:38px;padding:5px 3px}
+  .hist-odds .o-k{font-size:11.5px}
+  .hist-odds .o-odds{font-size:15px}
+}
+</style>
 
 </head>
 <body>
@@ -2199,7 +2259,7 @@ function bookCell(b) {
            > · ${esc(String(b.snapshot).slice(5))}</span>`
     : "");
   return `<div class="bk">${src}</div>` +
-    jcOddsCells(pool, [["主胜","h"],["平","d"],["客胜","a"]]);
+    jcOddsCells(pool, [["胜","h"],["平","d"],["负","a"]]);
 }
 
 /* 竞彩页的「欧赔」格。
@@ -2219,11 +2279,11 @@ function euOddsCell(eu) {
     <div class="bk"><span class="eu-tag"
       title="${esc(`欧洲盘（${eu.bookmaker || "平均欧赔"}），与竞彩盘不同来源`)}${when}">欧</span>${src}</div>
     <div class="eu-row odds-jc">
-      <div class="odd"><div class="o-k">主胜</div>
+      <div class="odd"><div class="o-k">胜</div>
         <div class="o-odds num" title="${esc(tip("主胜", eu.p_h))}">${fnum(eu.h)}</div></div>
       <div class="odd"><div class="o-k">平</div>
         <div class="o-odds num" title="${esc(tip("平", eu.p_d))}">${fnum(eu.d)}</div></div>
-      <div class="odd"><div class="o-k">客胜</div>
+      <div class="odd"><div class="o-k">负</div>
         <div class="o-odds num" title="${esc(tip("客胜", eu.p_a))}">${fnum(eu.a)}</div></div>
     </div></div>`;
 }
@@ -2304,6 +2364,15 @@ function renderJcMatches() {
     const line = m.hhad
       ? `<span class="hind">${esc(m.hhad.side)}<b>${Math.abs(m.hhad.line)}</b>球</span>`
       : "";
+    // 让球玩法直接把带符号的盘口写在「胜/平/负」前：-1 绿色、+1 红色。
+    // 比原来只写「主队让1球」更直观；没有让球线时退回原来的「让胜/让平/让负」。
+    const hLineNum = Number(m.hhad?.line);
+    const hLine = m.hhad && Number.isFinite(hLineNum)
+      ? `<span class="hline ${hLineNum < 0 ? "neg" : hLineNum > 0 ? "pos" : ""}">${hLineNum > 0 ? "+" : ""}${hLineNum}</span>`
+      : "";
+    const hhadLabels = hLine
+      ? [["胜","h"],["平","d"],["负","a"]].map(([label, key]) => [`${hLine} ${label}`, key])
+      : [["让胜","h"],["让平","d"],["让负","a"]];
     const upd = m.had?.updated || m.hhad?.updated || "";
     const pk = pickMap.get(m.match_num);
     const badge = pk
@@ -2332,8 +2401,8 @@ function renderJcMatches() {
           <span style="color:var(--dim2)">vs</span> ${esc(m.away)}</div>
         <div class="hint">${fmtDate(m.kickoff)}${upd ? ` · 更新 ${esc(upd.slice(11) || upd)}` : ""}</div>
       </td>
-      <td data-label="胜平负"${hadSingle ? ` class="jc-single-cell"` : ""}>${hadSingle ? singleMark("胜平负") : ""}${jcOddsCells(m.had, [["主胜","h"],["平","d"],["客胜","a"]])}</td>
-      <td data-label="让球胜平负"${hhadSingle ? ` class="jc-single-cell"` : ""}>${hhadSingle ? singleMark("让球") : ""}${line}${jcOddsCells(m.hhad, [["让胜","h"],["让平","d"],["让负","a"]])}</td>
+      <td data-label="胜平负"${hadSingle ? ` class="jc-single-cell"` : ""}>${hadSingle ? singleMark("胜平负") : ""}${jcOddsCells(m.had, [["胜","h"],["平","d"],["负","a"]])}</td>
+      <td data-label="让球胜平负"${hhadSingle ? ` class="jc-single-cell"` : ""}>${hhadSingle ? singleMark("让球") : ""}${line}${jcOddsCells(m.hhad, hhadLabels)}</td>
       <td data-label="欧赔">${euOddsCell(m.eu)}</td>
       <td class="cell-act">${m.fixture_id ? `<button class="act small jc-predict" data-fid="${esc(m.fixture_id)}">开始分析</button>` : "-"}</td>
     </tr>`;
@@ -2368,6 +2437,7 @@ function renderJcMatches() {
 
 /* 高命中精选卡（PC 顶部）。只展示「在售 + 最小赔率落在历史高命中区间」的场次；
    统计来自后端 jc_history_matches（8 万场收盘价），不掺模型分。 */
+const shortSideLabel = s => ({ "主胜": "胜", "客胜": "负", "平局": "平" }[String(s || "")] || s || "");
 function renderJcPicks() {
   const box = $("#jc-picks");
   if (!box) return;
@@ -2406,7 +2476,7 @@ function renderJcPicks() {
       <div class="p-teams">${esc(p.home)} <span style="color:var(--dim2)">vs</span> ${esc(p.away)}</div>
       <div class="p-meta">开球 ${fmtDate(p.kickoff)}</div>
       <div class="p-line">
-        <span class="p-side">${esc(p.side_label || "")}</span>
+        <span class="p-side">${esc(shortSideLabel(p.side_label))}</span>
         <b class="p-odds">${fnum(p.odds)}</b>
         <span class="p-hit">${pct(p.hist_rate)}<small>历史命中</small></span>
       </div>
@@ -3174,7 +3244,7 @@ function renderSfcBody(payload, opts) {
           <span style="color:var(--dim2)">vs</span> ${esc(m.away)}</div>
         <div class="hint">${when}</div>
       </td>
-      <td data-label="胜平负">${jcOddsCells(m.had, [["主胜","h"],["平","d"],["客胜","a"]])}
+      <td data-label="胜平负">${jcOddsCells(m.had, [["胜","h"],["平","d"],["负","a"]])}
           ${edgeLine(m.had, m.book)}</td>
       <td data-label="欧赔对照"${!m.eu && !m.book ? ' class="bk-cell"' : ""}>${bookHtml}</td>
       <td class="pd-cell${!locked && !m.fixture_id ? " pd-none" : ""}" data-label="模型分析"${canFull ? ` data-full-cell="1"` : ""}>${pdCell}</td>
@@ -3821,11 +3891,20 @@ async function loadSfcHistory(seq) {
 
 const JC_RES_NAME = { "3": "主胜", "1": "平局", "0": "客胜" };
 const JC_SIDE_NAME = { h: "主胜", d: "平局", a: "客胜" };
+const JC_SHORT_NAME = { h: "胜", d: "平", a: "负" };
 const JC_MODEL_NAME = { home: "主胜", draw: "平局", away: "客胜" };
 const jcOdds = v => (v === null || v === undefined) ? "–" : Number(v).toFixed(2);
 // 三个都缺 = 这场没开售/没抓到，显示一个「–」；缺一两个才逐位补「–」。
 const jcOddsLine = o => (!o || (o.h == null && o.d == null && o.a == null))
   ? "–" : `${jcOdds(o.h)} · ${jcOdds(o.d)} · ${jcOdds(o.a)}`;
+
+/* 历史卡里的三项赔率也走同一套圆角框；数据源仍是收盘 h/d/a。 */
+function histOddsBoxes(o, labels = [["胜","h"],["平","d"],["负","a"]]) {
+  if (!o || (o.h == null && o.d == null && o.a == null)) return `<span class="off">–</span>`;
+  return `<div class="odds-jc hist-odds">` + labels.map(([label, key]) =>
+    `<div class="odd"><span class="o-k">${label}</span>
+     <span class="o-odds num">${jcOdds(o[key])}</span></div>`).join("") + `</div>`;
+}
 
 const jcHitTag = hit => hit === true ? `<span class="tag ok">命中</span>`
   : hit === false ? `<span class="tag bad">未中</span>`
@@ -3853,16 +3932,17 @@ function jcResultTag(result, status) {
 
 function jcProbBoxes(prob, top) {
   return ["h", "d", "a"].map(k => `<div class="prob ${k === top ? "top" : ""}">
-    <span class="lbl">${JC_SIDE_NAME[k]}</span>
+    <span class="lbl">${JC_SHORT_NAME[k]}</span>
     <span class="val num">${pct(prob[k])}</span>
   </div>`).join("");
 }
 
 function jcMarketHtml(m, line, result, eu, status) {
-  const euRow = `<div class="row"><span class="k">欧赔（平均）</span>
-      ${eu ? `<span class="v num">${jcOddsLine(eu)}<span class="hint"> ·
+  const euRow = `<div class="row" style="display:block">
+      <span class="k">欧赔（平均）</span>
+      ${eu ? `${histOddsBoxes(eu)}<span class="hint"> ·
         ${esc(eu.bookmaker || "平均欧赔")}${eu.snapshot
-          ? ` · 更新 ${esc(String(eu.snapshot).slice(5, 16))}` : ""}</span></span>`
+          ? ` · 更新 ${esc(String(eu.snapshot).slice(5, 16))}` : ""}</span>`
         : `<span class="v num">–</span>`}</div>`;
   if (!m) return `<div class="blk"><h3>竞彩市场 · 收盘赔率</h3>
     <div class="row"><span class="k">数据</span><span class="v">无</span></div>
@@ -3881,8 +3961,8 @@ function jcMarketHtml(m, line, result, eu, status) {
   return `<div class="blk">
     <h3>竞彩市场 · 收盘赔率</h3>
     <div class="probs">${jcProbBoxes(m.prob, m.fav)}</div>
-    <div class="row"><span class="k">赔率 h / d / a</span>
-      <span class="v num">${jcOddsLine(m.odds)}</span></div>
+    <div class="row" style="display:block"><span class="k">赔率 h / d / a</span>
+      ${histOddsBoxes(m.odds)}</div>
     ${euRow}
     <div class="row"><span class="k">市场热门</span>
       <span class="v">${esc(m.fav_label)} @ ${jcOdds(m.fav_odds)}

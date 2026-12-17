@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=yes">
+<title>足球数据分析 · AI Football</title>
+<meta name="description" content="AI Football 是一个足球赛事数据分析与研究平台，提供公开赛程、历史统计、概率模型和赛后复盘。">
+<meta property="og:title" content="足球数据分析 · AI Football">
+<meta property="og:description" content="公开赛程、历史统计、概率模型与赛后复盘。">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://zq168ai.com/welcome.html">
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a3040;
+    --fg:#e6e9ef; --dim:#8b93a5; --dim2:#5d6678;
+    --acc:#4a9eff; --ok:#2ecc71;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;background:var(--bg);color:var(--fg);
+    font:14px/1.75 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  }
+  .wrap{width:100%;max-width:920px;margin:0 auto;padding:0 22px}
+  header{
+    border-bottom:1px solid var(--line);padding:16px 0;
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+  }
+  .brand{display:flex;align-items:center;gap:10px;color:var(--fg);text-decoration:none}
+  .brand-mark{
+    width:34px;height:34px;border-radius:10px;flex:0 0 auto;
+    background:linear-gradient(135deg,#4a9eff,#2ecc71);
+    display:grid;place-items:center;font-weight:800;color:#0f1115;font-size:15px;
+  }
+  .brand-name{font-weight:700;letter-spacing:.2px}
+  .brand-sub{color:var(--dim);font-size:12px;display:block;font-weight:400;margin-top:-2px}
+  header a.top{color:var(--dim);text-decoration:none;font-size:13px}
+  header a.top:hover{color:var(--fg)}
+  main{padding:52px 0 30px}
+  .badge{
+    display:inline-block;border:1px solid #2b4a6b;background:#142235;color:#8fc4ff;
+    border-radius:999px;padding:4px 10px;font-size:11px;letter-spacing:1.4px;font-weight:700;
+  }
+  h1{font-size:clamp(28px,5vw,44px);line-height:1.2;margin:16px 0 12px;letter-spacing:-.5px}
+  .lead{font-size:clamp(15px,2.2vw,18px);color:#c9d0dc;max-width:620px;margin:0}
+  .tags{color:var(--dim);font-size:13px;margin-top:14px}
+  .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;
+    min-height:42px;padding:0 18px;border-radius:10px;border:1px solid var(--line);
+    color:var(--fg);background:var(--panel);text-decoration:none;font-weight:600;font-size:14px;
+  }
+  .btn:hover{border-color:#3b465c;background:var(--panel2)}
+  .btn.primary{background:var(--acc);border-color:var(--acc);color:#08111d}
+  .btn.primary:hover{background:#63adff;border-color:#63adff}
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:38px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+  .card h2{font-size:14px;margin:0 0 6px}
+  .card p{color:var(--dim);font-size:13px;margin:0}
+  .card .ico{font-size:18px;margin-bottom:10px}
+  .compliance{
+    margin-top:30px;background:var(--panel);border:1px solid var(--line);
+    border-left:3px solid var(--ok);border-radius:12px;padding:18px 20px;
+  }
+  .compliance h2{font-size:14px;margin:0 0 8px}
+  .compliance p{color:var(--dim);font-size:13px;margin:6px 0}
+  .compliance a{color:var(--acc);text-decoration:none}
+  .compliance a:hover{text-decoration:underline}
+  footer{
+    border-top:1px solid var(--line);padding:18px 0 28px;
+    color:var(--dim2);font-size:12px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  }
+  footer a{color:var(--dim);text-decoration:none}
+  footer a:hover{color:var(--fg)}
+  @media(max-width:700px){
+    main{padding-top:36px}
+    .cards{grid-template-columns:1fr}
+    header{padding:12px 0}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="brand" href="/welcome.html">
+      <span class="brand-mark">AI</span>
+      <span>
+        <span class="brand-name">AI Football</span>
+        <span class="brand-sub">足球数据分析</span>
+      </span>
+    </a>
+    <a class="top" href="/legal.html">关于与条款</a>
+  </header>
+
+  <main>
+    <section>
+      <span class="badge">FOOTBALL DATA LAB</span>
+      <h1>把比赛，看成一组<br>可以量化的数据。</h1>
+      <p class="lead">AI Football 是一个足球赛事数据分析与研究平台。我们用公开赛程、历史统计和概率模型，帮助用户理解比赛，并在赛后回看分析过程。</p>
+      <p class="tags">公开赛程 · 历史统计 · 概率模型 · 赛后复盘</p>
+      <div class="actions">
+        <a class="btn primary" href="/">进入平台</a>
+        <a class="btn" href="/legal.html">了解我们</a>
+      </div>
+    </section>
+
+    <section class="cards">
+      <div class="card">
+        <div class="ico">01</div>
+        <h2>公开数据</h2>
+        <p>赛程、球队近况、历史交锋等公开信息，整理成可阅读的研究材料。</p>
+      </div>
+      <div class="card">
+        <div class="ico">02</div>
+        <h2>模型研究</h2>
+        <p>用统计与机器学习方法，对比赛走向做概率建模，并持续记录模型表现。</p>
+      </div>
+      <div class="card">
+        <div class="ico">03</div>
+        <h2>赛后复盘</h2>
+        <p>比赛结束后回看当时的分析依据，区分判断正确与运气，长期迭代。</p>
+      </div>
+    </section>
+
+    <section class="compliance">
+      <h2>合规说明</h2>
+      <p>本平台仅提供足球赛事公开数据、历史统计与模型研究内容，不提供任何交易、支付、代购或兑付服务。页面内容仅供研究参考，不构成任何决策建议。</p>
+      <p>联系邮箱：<a href="mailto:contact@zq168ai.com">contact@zq168ai.com</a></p>
+    </section>
+  </main>
+
+  <footer>
+    <span>© 2026 AI Football · zq168ai.com</span>
+    <span><a href="/legal.html">关于与条款</a> · <a href="/">进入平台</a></span>
+  </footer>
+</div>
+</body>
+</html>
