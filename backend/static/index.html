@@ -247,7 +247,7 @@
   #tab-sfc .rtable .odds-jc .odd{min-width:0}
   #tab-jc .rtable .jc-eu .bk{margin-bottom:2px}
   #tab-jc .rtable .jc-eu .eu-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
-                                 gap:0 9px;font-size:16px}
+                                 gap:0 6px;font-size:16px}
   /* 概率差（仅内部参考）
      字号压到最小：它是参照，不是结论（两边拉取时刻不同，1~2pp 是噪声）。 */
   .edge{font-size:11px;color:var(--dim2);margin-top:4px;letter-spacing:.3px}
@@ -650,7 +650,7 @@
     #tab-jc .rtable .odds-jc{grid-template-columns:repeat(3,minmax(0,1fr));gap:0 10px}
     #tab-jc .rtable .odds-jc .odd{flex:none;min-width:0}
     #tab-jc .rtable .jc-eu .eu-row{grid-template-columns:repeat(3,minmax(0,1fr));
-                                   gap:0 10px;font-size:16px}
+                                   gap:0 6px;font-size:16px}
     #tab-jc .rtable td.cell-act{margin-top:10px}
     #tab-jc .rtable td.cell-act .act{padding:8px 12px}
 
@@ -981,10 +981,20 @@
 
 <style id="odds-box">
 /* 赔率圆角框（2026-12-17）：只把赔率框起来，页面配色保持原深色皮肤。
-   标签用短口径「胜/平/负」；让球线直接写在标签前。 */
+   标签用短口径「胜/平/负」；堆叠布局里的让球线 -/+ 钉在格子左边缘、不占排版位，
+   这样「胜/平/负 + 赔率」与上面胜平负/欧赔两行的居中位置严格一致。 */
 .hline{font-weight:700;font-variant-numeric:tabular-nums;margin-right:1px}
 .hline.neg{color:var(--ok)}
 .hline.pos{color:var(--bad)}
+/* 卡片/堆叠布局（≤1080px，手机和中小屏）里 -/+ 不占排版位，钉在格子左侧，
+   「胜/平/负 + 赔率」就能和上面的胜平负/欧赔严格居中对齐。
+   桌面表格（>1080px）每列独立、没有跨行对齐问题，保持行内写法避免挤在一起。 */
+@media(max-width:1080px){
+  #tab-jc .rtable .odds-jc .hline,
+  #tab-sfc .rtable .odds-jc .hline{
+    position:absolute;left:4px;top:50%;transform:translateY(-50%);margin:0;
+  }
+}
 
 #tab-jc .rtable .odds-jc,
 #tab-sfc .rtable .odds-jc{
@@ -992,6 +1002,7 @@
 }
 #tab-jc .rtable .odds-jc .odd,
 #tab-sfc .rtable .odds-jc .odd{
+  position:relative;
   min-width:0;display:flex;align-items:center;justify-content:center;
   gap:4px;white-space:nowrap;background:var(--panel2);
   border:1px solid rgba(255,255,255,.06);border-radius:8px;
@@ -1014,6 +1025,26 @@
 .hist-odds .o-k{font-size:12px;line-height:1.2;letter-spacing:0}
 .hist-odds .o-odds{font-size:15.5px;line-height:1.2;font-weight:700;color:var(--fg)}
 
+/* 格子内部再切「标签 + 固定宽数值槽」：2.1 / 2.15 / 14.40 位数不同，
+   整组居中时标签会跟着左右漂移；给数值留固定槽后，上下几行的标签和数值
+   左缘都落在同一条竖线上。注意必须放在上面 .odd 基础规则之后，否则
+   display:flex 会把这里的 grid 覆盖掉。平板卡片格窄，槽取 42px
+   （5 位数值会往右溢出几 px，但仍在格子内）。 */
+@media(max-width:1080px){
+  #tab-jc .rtable .odds-jc .odd,
+  #tab-sfc .rtable .odds-jc .odd,
+  #tab-sfc .rtable tbody tr[data-fid] .odds-jc .odd{
+    display:grid;grid-template-columns:auto 42px;column-gap:4px;
+    justify-content:center;align-items:center;
+  }
+}
+
+/* 历史卡没有让球符号，数值槽固定 50px，桌面卡片也照样对齐。 */
+.hist-odds .odd{
+  display:grid;grid-template-columns:auto 50px;column-gap:4px;
+  justify-content:center;align-items:center;
+}
+
 @media(max-width:720px){
   #tab-jc .rtable .odds-jc,
   #tab-sfc .rtable .odds-jc{gap:6px}
@@ -1021,6 +1052,13 @@
   #tab-sfc .rtable .odds-jc .odd{min-height:38px;padding:5px 3px}
   #tab-jc .rtable .odds-jc .o-k,
   #tab-sfc .rtable .odds-jc .o-k{font-size:11.5px}
+  #tab-jc .rtable .odds-jc .hline,
+  #tab-sfc .rtable .odds-jc .hline{left:5px}
+  /* 手机格子更宽，数值槽放到 50px，5 位赔率（14.40 / 18.85）也完整落在槽内。 */
+  #tab-jc .rtable .odds-jc .odd,
+  #tab-sfc .rtable .odds-jc .odd,
+  #tab-sfc .rtable tbody tr[data-fid] .odds-jc .odd,
+  .hist-odds .odd{grid-template-columns:auto 50px}
   .hist-odds .odd{min-height:38px;padding:5px 3px}
   .hist-odds .o-k{font-size:11.5px}
   .hist-odds .o-odds{font-size:15px}
@@ -2371,7 +2409,7 @@ function renderJcMatches() {
       ? `<span class="hline ${hLineNum < 0 ? "neg" : hLineNum > 0 ? "pos" : ""}">${hLineNum > 0 ? "+" : ""}${hLineNum}</span>`
       : "";
     const hhadLabels = hLine
-      ? [["胜","h"],["平","d"],["负","a"]].map(([label, key]) => [`${hLine} ${label}`, key])
+      ? [["胜","h"],["平","d"],["负","a"]].map(([label, key]) => [`${hLine}${label}`, key])
       : [["让胜","h"],["让平","d"],["让负","a"]];
     const upd = m.had?.updated || m.hhad?.updated || "";
     const pk = pickMap.get(m.match_num);
