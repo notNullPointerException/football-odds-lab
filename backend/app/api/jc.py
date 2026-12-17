@@ -455,7 +455,10 @@ async def jc_history(request: Request, response: Response,
                # v2: 加 status/postponed + day_summary.postponed/pending。
                # v3: official_plays 改按开球日统计（含 jc:page 里的旧统计）。
                # v4: official_plays 加首选命中 top_hits/full_top。
-               "sort": "league_v4_top_hits"}
+               # v5: 每个日期块带 daily_plays（按开球日的 T-30 定版统计）。
+               # v6: 无 T-30 的历史日期改用收盘回放复算，标注 history_replay。
+               # v7: 历史卡补比赛日期/停售时间；旧口径快照不再计入定版统计。
+               "sort": "league_v7_history_times"}
     # 关键词搜索基数高、复用低，不写缓存，避免把正常的翻页缓存挤掉。
     cached = None if q else history_cache_service.get_json("jc:page", filters)
     if cached is not None:
@@ -469,6 +472,17 @@ async def jc_history(request: Request, response: Response,
         with SessionLocal() as db:
             history_prediction_service.attach_records(db, "jc", payload["data"])
             payload["history_stats"] = _history_stats(db, "jc")
+            # 历史页每个日期块各带一份五项统计；按该日期全部比赛算，
+            # 不受当前分页/筛选影响。有 T-30 定版优先用定版；没有定版的
+            # 历史日期用收盘回放复算，响应里 basis=history_replay 供前端标注。
+            try:
+                from app.services import jc_play_snapshot_service
+                payload["daily_plays"] = jc_play_snapshot_service.plays_stats_by_days(
+                    db, [r.get("date") for r in payload.get("data") or []])
+            except Exception as e:
+                logger.warning(f"日期五项统计失败(不影响历史列表): "
+                               f"{type(e).__name__}: {e}")
+                payload["daily_plays"] = {}
             # 选了单日就看当天；没选日期就看最近一个有赛果的比赛日。
             payload["day_summary"] = jc_history_service.day_summary(
                 db, start if start and start == end else None)

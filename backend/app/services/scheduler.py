@@ -140,7 +140,7 @@ _DEFAULT_TASKS = {
     # 每 60 秒扫一次当前在售场次：进入「停售/开球前 30 分钟」窗口就落库，
     # 同一场只插不改。单场预测接口在定版后返回这张卡，历史页按它统计打勾。
     # 不调 DeepSeek/API-Football；已有预测就直接用，没预测才拿竞彩盘口兜底。
-    "jc_play_freeze":  {"name": "竞彩五项定版(赛前30分钟)", "start_hour": None,
+    "jc_play_freeze":  {"name": "竞彩五项定版(停售前30分钟)", "start_hour": None,
                         "fn": jc_play_freeze_job, "interval_seconds": 60},
     # ── 每期「倒计时开奖」结果快照 —— 2026-12-16 加 ─────────────────
     # 用户口径：每期竞彩（按业务日）和胜负14场（按期号）开奖后，把

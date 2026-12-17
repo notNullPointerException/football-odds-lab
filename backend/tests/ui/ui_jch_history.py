@@ -123,17 +123,26 @@ def desktop_test():
     try:
         check("竞彩历史卡片加载", open_jc_history(pg))
 
-        # 五项统计：只展示昨日 T-30 定版，不用收盘回放补数
-        stats = pg.js("document.querySelector('#history-out .five-stats')?.textContent || ''")
-        check("昨日五项玩法统计卡存在", "昨日五项玩法命中情况" in stats, stats[:160])
-        check("五项统计只用昨日定版",
+        # 五项统计：每个日期块各一份，只展示该日期的 T-30 定版，不用收盘回放补数。
+        stats = pg.js("document.querySelector('#history-out .hist-day .five-stats')?.textContent || ''")
+        check("每个日期块都有五项统计", "五项玩法命中情况" in stats, stats[:160])
+        check("五项统计只认 T-30 定版",
               "旧历史 · 非定版" not in stats and "T-30 定版" not in stats
-              and "事后按收盘赔率补算的不算" in stats, stats[:260])
+              and ("无（该日期没有赛前定版）" in stats
+                   or "场中" in stats), stats[:260])
         # 2026-12-16 用户口径：不出现 n= 这类统计符号，样本直接写「8 场中 4 场」。
         check("五项统计不出现 n= 且说清样本",
               "n=" not in stats
               and (("场中" in stats and "胜平负" in stats)
-                   or "昨天没有可统计的场次" in stats), stats[:220])
+                   or "无（该日期没有赛前定版）" in stats), stats[:220])
+        # 2026-12-16 用户口径：统计块恢复展示全部五项，含波胆/半全场。
+        check("五项统计展示波胆/半全场",
+              "无（该日期没有赛前定版）" in stats
+              or ("波胆" in stats and "半全场" in stats), stats[:260])
+        note = pg.js("document.querySelector('#history-out .five-stats-page-note')?.textContent") or ""
+        check("统计口径说明全页只出现一次",
+              pg.js("document.querySelectorAll('#history-out .five-stats-page-note').length") == 1
+              and "有赛前 T-30 定版" in note and "历史复算" in note)
         # 竞彩延期/取消：不能显示「未完赛/待定」，不判命中；补赛后接口状态自动变回 finished。
         jc_post = pg.js("""(() => {
           const r = {
@@ -181,6 +190,44 @@ def desktop_test():
               and "待结算 0 场" not in jc_post_stats["empty"]
               and "延期/取消 2 场" in jc_post_stats["mixed"]
               and "待结算 1 场" in jc_post_stats["mixed"], jc_post_stats)
+        day_stats = pg.js("""(() => {
+          const mk = b => {
+            const h = document.createElement('div');
+            h.innerHTML = jcDayPlaysStatsHtml(b);
+            return h.textContent.replace(/\\s+/g, ' ').trim();
+          };
+          return {
+            none: mk(null),
+            stats: mk({date: "2026-12-15", n: 5, pending: 1, postponed: 2,
+              with_snapshot: 8, covered: {},
+              plays: [{key: "had", label: "胜平负", n: 5, hits: 3,
+                       top_hits: 2, rate: 0.6, top_rate: 0.4},
+                      {key: "hhad", label: "让球胜平负", n: 5, hits: 4,
+                       rate: 0.8},
+                      {key: "ttg", label: "总进球", n: 5, hits: 2, rate: 0.4},
+                      {key: "crs", label: "波胆", n: 5, hits: 1, rate: 0.2},
+                      {key: "hafu", label: "半全场", n: 5, hits: 2, rate: 0.4}],
+              full: {n: 5, hits: 0, rate: 0},
+              full_top: {n: 5, hits: 0, rate: 0}})
+          };
+        })()""")
+        check("日期块没有定版就明确写无",
+              "五项玩法命中情况" in day_stats["none"]
+              and "无（该日期没有赛前定版）" in day_stats["none"],
+              day_stats["none"])
+        check("日期块只写每项中没中，不写首选/复式全中",
+              "已结算 5 场" in day_stats["stats"]
+              and "延期/取消 2 场" in day_stats["stats"]
+              and "待结算 1 场" in day_stats["stats"]
+              and "胜平负 60%（5 场中 3 场）" in day_stats["stats"]
+              and "让球胜平负 80%（5 场中 4 场）" in day_stats["stats"]
+              and "总进球 40%（5 场中 2 场）" in day_stats["stats"]
+              and "波胆 20%（5 场中 1 场）" in day_stats["stats"]
+              and "半全场 40%（5 场中 2 场）" in day_stats["stats"]
+              and all(k not in day_stats["stats"] for k in
+                      ("首选", "复式覆盖", "五项全中",
+                       "五项首选全中", "五项复式覆盖"))
+              and "8 场有赛前定版" in day_stats["stats"], day_stats["stats"])
         pg.js("document.querySelector('#jc-post-test')?.remove(); 1")
         # 默认首屏是最新几天；新日期可能还没有五项记录。筛到有回放的比赛日取样本，
         # 再清掉筛选继续后面的默认列表检查。
@@ -198,7 +245,16 @@ def desktop_test():
         check("历史卡显示五项回放与打勾口径",
               "五项玩法概率" in five
               and ("收盘回放" in five or "赛前定版" in five)
-              and "复式覆盖" in five, five[-220:])
+              and "复式覆盖" not in five
+              and ("✓" in five or "✗" in five), five[-220:])
+        # 不止五项后面的 ✓/✗ 汇总标签：概率选项本身也要勾出赛前推荐项，
+        # 历史复算日期（没有 T-30 定版）同样适用。
+        hist_marks = pg.js("""(() => {
+          const w=document.querySelector('#history-out .five-wrap');
+          return w ? [...w.querySelectorAll('.prob.hit .lbl,.five-chip.hit>span:first-child')]
+            .map(x=>x.textContent.replace(/\\s+/g,'').replace('✓','')) : [];
+        })()""")
+        check("历史复算卡也勾选推荐选项", len(hist_marks) >= 2, hist_marks)
         pg.set_value("#h-date", "")
         pg.wait("document.querySelectorAll('#history-out details.card').length === 20", 20)
 
@@ -276,7 +332,7 @@ def desktop_test():
         pg.shot("/tmp/jch-date-filter.png")
 
         # 2026-12-09 有两场体彩没开售胜平负（拜仁/比利亚雷亚尔）：
-        # 卡片必须标「无胜平负赔率」，不能笼统写「缺收盘赔率」。
+        # 卡片头只留联赛/比分；缺赔率的原因放在展开内容里，不能笼统写「缺收盘赔率」。
         pg.set_value("#h-date", "2026-12-09")
         no_had = pg.wait("""(() => {
           const cs = [...document.querySelectorAll('#history-out details.card')];
@@ -288,10 +344,10 @@ def desktop_test():
           });
           return bad.length === 2 && bad.every(c => {
             const t = c.querySelector('summary').textContent;
-            return t.includes('无胜平负赔率') && !t.includes('缺收盘赔率');
+            return !t.includes('无胜平负赔率') && !t.includes('缺收盘赔率');
           });
         })()""", 20)
-        check("未开售胜平负的场次标注无", bool(no_had),
+        check("未开售胜平负的场次卡片头不显示缺赔率小标签", bool(no_had),
               pg.js("document.querySelector('#h-total').textContent"))
         pg.js("""(() => {
           const c = [...document.querySelectorAll('#history-out details.card')]
@@ -321,13 +377,35 @@ def desktop_test():
         })()""")
         check("竞彩历史是卡片而不是表格",
               pg.js("document.querySelectorAll('#history-out table').length") == 0)
-        check("首卡有日期/赛果/主客队",
+        check("首卡有日期/比分/主客队",
               bool(first) and len(first["date"]) == 10
               and first["result"] in ("3", "1", "0")
-              and "赛果" in first["txt"] and "市场热门" in first["txt"], first)
-        check("首卡带模型状态（市场回放/真实记录/无五项/无赔率）",
-              bool(first) and any(k in first["txt"] for k in
-                                  ("市场模型", "真实预测记录", "无五项回放", "无胜平负赔率")), first)
+              and bool(re.search(r"\d+:\d+", first["txt"])), first)
+        # 2026-12-16 用户要求：卡片头只留联赛/比分/市场热门，去掉技术小标签。
+        check("首卡保留市场热门并去掉赛果/模型小标签",
+              bool(first) and "市场热门" in first["txt"]
+              and not any(k in first["txt"] for k in
+                          ("FT", "历史回放", "MARKET", "赛果",
+                           "五项定版", "市场模型", "未中")), first)
+        # 2026-12-16 用户要求：五项命中情况从半全场下面移到卡片头，
+        # 市场热门下面换一行，不展开也能快速看。
+        head_eval = pg.js("""(() => {
+          const c = [...document.querySelectorAll('#history-out details.card')]
+            .find(x => x.querySelector('summary .hist-eval-line'));
+          const line = c && c.querySelector('summary .hist-eval-line');
+          if (!line) return null;
+          return {
+            txt: line.textContent.replace(/\\s+/g,' ').trim(),
+            basis: getComputedStyle(line).flexBasis,
+            inBody: !!document.querySelector('#history-out details.card .bd .hist-eval-line')
+          };
+        })()""")
+        check("五项命中在卡片头市场热门下面换行显示",
+              bool(head_eval) and head_eval["basis"] == "100%"
+              and not head_eval["inBody"]
+              and "胜平负" in head_eval["txt"]
+              and ("✓" in head_eval["txt"] or "✗" in head_eval["txt"]),
+              head_eval)
         check("历史卡不再加载队徽图片（省外部请求）",
               pg.js("document.querySelectorAll('#history-out details.card img').length") == 0)
         mc = pg.js("""(() => {
@@ -373,8 +451,9 @@ def desktop_test():
                   all(v in eu_ui["txt"] for v in vals), (vals, eu_ui["txt"]))
         else:
             check("首条历史无欧赔存档时显示–（不冒充）", "–" in eu_ui["txt"], eu_ui["txt"])
-        check("展开后显示历史回放模型块",
-              ("市场模型" in body or "XGBoost 模型" in body or "历史回放" in body),
+        check("展开后显示模型块",
+              ("市场模型" in body or "XGBoost 模型" in body or "历史回放" in body
+               or "T-30 定版" in body),
               body[:400])
         has_model = pg.js("document.querySelector('#history-out details.card').dataset.model === '1'")
         if has_model:
@@ -960,9 +1039,9 @@ def mobile_test():
               })()"""))
         check("手机端不再显示最近比赛日卡",
               not pg.js("!!document.querySelector('#history-out .daysum')"))
-        check("手机端五项统计可见",
-              "昨日五项玩法命中情况" in
-              (pg.js("document.querySelector('#history-out .five-stats')?.textContent") or ""))
+        check("手机端日期块五项统计可见",
+              "五项玩法命中情况" in
+              (pg.js("document.querySelector('#history-out .hist-day .five-stats')?.textContent") or ""))
         check("手机端日期分组是大字",
               pg.js("""(() => {
                 const b = document.querySelector('#history-out .hist-day-col b');
@@ -971,7 +1050,8 @@ def mobile_test():
         pg.js("document.querySelector('#history-out details.card').open = true; 1")
         mb = pg.js("document.querySelector('#history-out details.card .bd').textContent") or ""
         check("手机端展开后模型块可见",
-              ("市场模型" in mb or "XGBoost 模型" in mb or "历史回放" in mb), mb[:200])
+              ("市场模型" in mb or "XGBoost 模型" in mb or "历史回放" in mb
+               or "T-30 定版" in mb), mb[:200])
         pg.shot("/tmp/jch-mobile.png")
 
         # 胜负14场：与竞彩同款版式（默认收起、日期大字、无横向溢出）

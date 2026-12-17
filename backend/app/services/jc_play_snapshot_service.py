@@ -6,7 +6,9 @@
 历史页按定版卡统计并打勾 —— 那就必须在 T-30 把那一刻的画面落库，不能靠读时重算。
 
 口径：
-  · cutoff = 赛事 poolCloseDate/Time（通常为空）→ 回落到开球时间；
+  · cutoff = min(上游场次 poolCloseDate/Time, 开球时间, 竞彩整批销售窗口停售)：
+      开球早于整批停售 → 卖到开球；开球晚于整批停售（凌晨场）→ 整批窗口先关。
+      整批停售按业务日：周一至周五 22:00，周六/日 23:00；
   · freeze_at = cutoff - 30 分钟；只在 [freeze_at, cutoff) 窗口内冻结；
   · 只插不改：同一个 (竞彩业务日, match_num) 永远保留第一次定版；
     🔴 落键用竞彩业务日，与线上已有快照一致：统计「昨日」按业务日，
@@ -25,7 +27,7 @@ import threading
 from typing import Any
 
 from loguru import logger
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from app.services.jc_history_service import status_of
 from app.services.jc_play_service import (PLAY_EVAL_VERSION, build_plays,
@@ -92,11 +94,80 @@ def _dt(v) -> datetime.datetime | None:
     return None
 
 
+def _fmt_min(v) -> str | None:
+    """datetime/字符串 -> 'YYYY-MM-DD HH:MM'；解析不了返回 None。"""
+    d = _dt(v)
+    return d.isoformat(sep=" ", timespec="minutes") if d else None
+
+
+def _fill_times(plays: dict, *, kickoff=None, business_date=None,
+                freeze_at=None, cutoff_at=None) -> None:
+    """补全定版卡要展示的时间（比赛 / 本批停售 / 定版 / 截止）。
+
+    新快照在写入时已经带上 kickoff_at / sale_end_at；这个函数兜住
+    2026-12-16 之前落库、plays_json 里还没有这两个字段的旧快照。
+    """
+    kick = _fmt_min(kickoff)
+    if kick and not plays.get("kickoff_at"):
+        plays["kickoff_at"] = kick
+    sale = _fmt_min(_sale_end(business_date))
+    if sale and not plays.get("sale_end_at"):
+        plays["sale_end_at"] = sale
+    for key, val in (("freeze_at", freeze_at), ("cutoff_at", cutoff_at)):
+        got = _fmt_min(val)
+        if got and not plays.get(key):
+            plays[key] = got
+
+    # 2026-12-16 之前按「开球前 30 分钟」落库的旧快照，可能晚于整批停售。
+    # 前端要如实标成旧口径，不能让它套进新规则后自相矛盾。
+    kick_dt = _dt(kickoff)
+    sale_dt = _sale_end(business_date)
+    freeze_dt = _dt(freeze_at) or _dt(plays.get("freeze_at"))
+    if kick_dt and sale_dt and freeze_dt:
+        real_cut = min(kick_dt, sale_dt)
+        if plays.get("cutoff_source") == "pool":
+            cut_dt = _dt(cutoff_at)
+            if cut_dt:
+                real_cut = min(real_cut, cut_dt)
+        expected = real_cut - datetime.timedelta(minutes=FREEZE_LEAD_MINUTES)
+        plays["freeze_rule"] = (
+            "current"
+            if abs((freeze_dt - expected).total_seconds()) <= 60
+            else "legacy")
+
+
+def _sale_end(business_date) -> datetime.datetime | None:
+    """竞彩业务日的整批停售：周一至周五 22:00，周六/日 23:00（北京时间）。
+
+    来源：体彩官网《竞彩足球游戏销售时间》
+    https://www.sporttery.cn/bzzx/20210207/3143831.html
+    官网注明节假日/特殊场次可能调整，且上游接口不提供整批停售字段；
+    解析不出业务日时返回 None，退回只看开球/上游停售。
+    """
+    d = _dt(business_date)
+    if d is None:
+        return None
+    hh = 23 if d.weekday() >= 5 else 22
+    return d.replace(hour=hh, minute=0, second=0, microsecond=0)
+
+
 def _due(match: dict, business_date, now: datetime.datetime) -> dict | None:
     kickoff = _dt(match.get("kickoff"))
-    cutoff = _dt(match.get("close_time")) or kickoff
-    if cutoff is None:
+    close_time = _dt(match.get("close_time"))
+    sale_end = _sale_end(business_date)
+    # 用户口径：开球早于整批停售 → 按开球前 30 分钟定版；
+    # 开球晚于整批停售（凌晨场）→ 按整批停售前 30 分钟定版。
+    # 上游若真给了 poolCloseTime，仍然取最早的那个。
+    # 两个真实截止字段都缺时不定版：没有 kickoff，历史赛果按开球日 join 不上，
+    # 拿业务日硬落一张卡只会在统计里错位。
+    if kickoff is None and close_time is None:
         return None
+    candidates = [(t, src) for t, src in (
+        (close_time, "pool"), (kickoff, "kickoff"), (sale_end, "window"),
+    ) if t is not None]
+    if not candidates:
+        return None
+    cutoff, cutoff_source = min(candidates, key=lambda c: c[0])
     freeze_at = cutoff - datetime.timedelta(minutes=FREEZE_LEAD_MINUTES)
     if not (freeze_at <= now < cutoff):
         return None
@@ -112,7 +183,9 @@ def _due(match: dict, business_date, now: datetime.datetime) -> dict | None:
         "home": match.get("home") or "",
         "away": match.get("away") or "",
         "kickoff": kickoff,
+        "sale_end": sale_end,
         "cutoff_at": cutoff,
+        "cutoff_source": cutoff_source,
         "freeze_at": freeze_at,
     }
 
@@ -221,7 +294,16 @@ def _insert(db, meta: dict, plays: dict, source: str) -> bool:
         "source_label": "赛前定版" if source == "model" else "盘口定版",
         "freeze_at": meta["freeze_at"].isoformat(sep=" ", timespec="minutes"),
         "cutoff_at": meta["cutoff_at"].isoformat(sep=" ", timespec="minutes"),
+        # pool = 上游 poolCloseTime；kickoff = 开球截止；
+        # window = 竞彩整批销售窗口先关（凌晨场）。老快照没有这个字段，
+        # 前端不硬猜，只显示 cutoff_at。
+        "cutoff_source": meta.get("cutoff_source") or "kickoff",
     })
+    # 定版说明先摆「比赛时间 / 本批停售时间」，再说减 30 分钟定版。
+    _fill_times(plays, kickoff=meta.get("kickoff"),
+                business_date=meta.get("match_date"),
+                freeze_at=meta.get("freeze_at"),
+                cutoff_at=meta.get("cutoff_at"))
     res = db.execute(text("""
         INSERT IGNORE INTO jc_play_snapshots
           (match_date, match_num, fixture_id, league, home, away,
@@ -301,7 +383,8 @@ def frozen_plays_for(db, fixture_id) -> dict | None:
     try:
         ensure_table(db)
         row = db.execute(text("""
-            SELECT plays_json, frozen_at, freeze_at, cutoff_at, source
+            SELECT plays_json, frozen_at, freeze_at, cutoff_at, source,
+                   match_date, kickoff
             FROM jc_play_snapshots
             WHERE fixture_id=:fid
             ORDER BY id DESC LIMIT 1
@@ -322,6 +405,10 @@ def frozen_plays_for(db, fixture_id) -> dict | None:
     plays["basis"] = "t30"
     plays["frozen_at"] = str(row.get("frozen_at") or "")
     plays["source"] = row.get("source") or plays.get("source")
+    _fill_times(plays, kickoff=row.get("kickoff"),
+                business_date=row.get("match_date"),
+                freeze_at=row.get("freeze_at"),
+                cutoff_at=row.get("cutoff_at"))
     return plays
 
 
@@ -355,17 +442,24 @@ def stats_day(now: datetime.datetime | None = None) -> datetime.date:
     return now.date() - datetime.timedelta(days=1)
 
 
-def plays_stats(db, day: datetime.date | None = None) -> dict:
-    """昨日 T-30 定版五项统计（按开球日，与历史列表对齐）。
+_STAT_KEYS = (("had", "胜平负"), ("hhad", "让球胜平负"), ("ttg", "总进球"),
+              ("crs", "波胆"), ("hafu", "半全场"))
 
-    🔴 只用比赛截止前 30 分钟落库的定版快照，不用收盘回放补数；
-    没有定版的场次不计入分母。打勾 = 实际结果落在定版卡的复式覆盖内。
-    快照落键是业务日（周一001 可能是周二凌晨开球），但页面历史卡和
-    jc_history_matches 都按开球日展示/查询，所以统计也按 kickoff 回推的
-    比赛日取数；否则「12-15 开球 7 场」和「12-15 业务日 1 场」会打架。
-    """
-    day = day or stats_day()
-    empty = {
+
+def _stat_day(v) -> datetime.date | None:
+    """把 date/datetime/'YYYY-MM-DD' 统一成 date；解析不了返回 None。"""
+    if isinstance(v, datetime.datetime):
+        return v.date()
+    if isinstance(v, datetime.date):
+        return v
+    try:
+        return datetime.date.fromisoformat(str(v or "")[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def _empty_stats(day: datetime.date) -> dict:
+    return {
         "basis": "t30_frozen",
         "version": PLAY_EVAL_VERSION,
         "date": day.isoformat(),
@@ -375,28 +469,121 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
         "full_top": {"n": 0, "hits": 0, "rate": None},
         "source": {"model": 0, "market": 0},
     }
+
+
+def _stat_rows(db, days: list[datetime.date]):
+    """一次取多个开球日的定版快照；按开球日回推，和 jc_history_matches 对齐。"""
+    stmt = text("""
+        SELECT s.id, s.plays_json, s.match_num, s.source,
+               s.match_date AS snapshot_date, s.kickoff AS snapshot_kickoff,
+               COALESCE(DATE(s.kickoff), s.match_date) AS hist_date,
+               j.score AS actual_score, j.half_score AS actual_half,
+               j.result AS actual_result
+        FROM jc_play_snapshots s
+        LEFT JOIN jc_history_matches j
+          -- 快照 match_date=业务日（周三001 可能是周四凌晨开球），
+          -- 赛果表 match_date=开球日；必须用 kickoff 回推才能对上。
+          ON j.match_date = COALESCE(DATE(s.kickoff), s.match_date)
+         AND j.match_num = s.match_num
+        WHERE COALESCE(DATE(s.kickoff), s.match_date) IN :days
+        ORDER BY hist_date, s.id
+    """).bindparams(bindparam("days", expanding=True))
+    rows = db.execute(
+        stmt, {"days": [d.isoformat() for d in days]}).mappings().all()
+    # 2026-12-16 之前按「开球前 30 分钟」落库的旧口径快照，可能晚于整批
+    # 停售时间；新规则下它们不是有效的 T-30 定版，不能混进统计。
+    # 历史卡仍会展示并注明旧口径，但统计分母只用符合新规则的快照。
+    out = []
+    for r in rows:
+        try:
+            plays = json.loads(r["plays_json"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(plays, dict) or not plays.get("had"):
+            continue
+        _fill_times(plays, kickoff=r.get("snapshot_kickoff"),
+                    business_date=r.get("snapshot_date"))
+        if plays.get("freeze_rule") == "legacy":
+            continue
+        out.append(r)
+    return out
+
+
+def _history_replay_rows(db, days: list[datetime.date]):
+    """没有 T-30 快照的历史日期，用 history_predictions 的收盘回放重算五项卡。
+
+    这不是赛前定版：历史早期没有 T-30 快照，只能用收盘赔率 / 模型 λ 复算。
+    结果必须带 basis=history_replay，页面要明确标「历史复算」。
+    """
+    # 延迟导入：history_prediction_service 依赖 jc_play_service，避免模块环。
+    from app.services.history_prediction_service import plays_from_row
+
+    stmt = text("""
+        SELECT hp.*, j.match_num AS hist_num, j.match_date AS hist_date,
+               j.goal_line AS jc_goal_line, j.half_score AS jc_half_score,
+               j.score AS jc_score, j.result AS jc_result
+        FROM history_predictions hp
+        JOIN jc_history_matches j ON j.match_id = hp.source_match_id
+        WHERE hp.source = 'jc'
+          AND j.match_date IN :days
+          AND hp.actual_result IS NOT NULL
+        ORDER BY j.match_date, j.match_num, hp.id
+    """).bindparams(bindparam("days", expanding=True))
+    rows = db.execute(
+        stmt, {"days": [d.isoformat() for d in days]}).mappings().all()
+    out = []
+    for r in rows:
+        try:
+            plays = plays_from_row(
+                dict(r), goal_line=r["jc_goal_line"],
+                half_score=r["jc_half_score"])
+        except Exception as e:
+            logger.debug(f"历史五项复算失败 match_id={r.get('source_match_id')}: "
+                         f"{type(e).__name__}: {e}")
+            continue
+        if not plays:
+            continue
+        out.append({
+            "match_num": r["hist_num"],
+            "plays_json": json.dumps(plays, ensure_ascii=False),
+            "source": "history",
+            "hist_date": r["hist_date"],
+            "actual_score": r["jc_score"],
+            "actual_half": r["jc_half_score"],
+            "actual_result": r["jc_result"],
+        })
+    return out
+
+
+def _history_replay_stats(db, days: list[datetime.date]) -> dict:
+    """按日期生成历史复算统计；取不到历史回放数据就返回空，不猜。"""
+    if not days:
+        return {}
     try:
-        ensure_table(db)
-        rows = db.execute(text("""
-            SELECT s.id, s.plays_json, s.match_num, s.source,
-                   COALESCE(DATE(s.kickoff), s.match_date) AS hist_date,
-                   j.score AS actual_score, j.half_score AS actual_half,
-                   j.result AS actual_result
-            FROM jc_play_snapshots s
-            LEFT JOIN jc_history_matches j
-              -- 快照 match_date=业务日（周三001 可能是周四凌晨开球），
-              -- 赛果表 match_date=开球日；必须用 kickoff 回推才能对上。
-              ON j.match_date = COALESCE(DATE(s.kickoff), s.match_date)
-             AND j.match_num = s.match_num
-            WHERE COALESCE(DATE(s.kickoff), s.match_date) = :day
-            ORDER BY s.id
-        """), {"day": day}).mappings().all()
+        rows = _history_replay_rows(db, days)
     except Exception as e:
-        logger.warning(f"定版统计查询失败 day={day}: {type(e).__name__}: {e}")
-        empty["note"] = "定版统计暂不可用。"
-        return empty
-    keys = (("had", "胜平负"), ("hhad", "让球胜平负"), ("ttg", "总进球"),
-            ("crs", "波胆"), ("hafu", "半全场"))
+        logger.warning(f"历史五项复算查询失败 days={days}: "
+                       f"{type(e).__name__}: {e}")
+        return {}
+    grouped = {d: [] for d in days}
+    for r in rows:
+        d = _stat_day(r["hist_date"])
+        if d in grouped:
+            grouped[d].append(r)
+    out = {}
+    for d in days:
+        if not grouped[d]:
+            continue
+        stats = _calc_stats(grouped[d], d)
+        stats["basis"] = "history_replay"
+        stats["note"] = ("该日期没有赛前 T-30 定版，按收盘赔率 / 模型 λ "
+                         "历史复算，不是赛前定版；首选/复式覆盖口径与定版一致。")
+        out[d] = stats
+    return out
+
+
+def _calc_stats(rows, day: datetime.date) -> dict:
+    keys = _STAT_KEYS
     hits = {k: 0 for k, _ in keys}       # 复式覆盖（实际结果落在组合内）
     top_hits = {k: 0 for k, _ in keys}   # 首选命中（概率最高的一项）
     ns = {k: 0 for k, _ in keys}
@@ -482,11 +669,83 @@ def plays_stats(db, day: datetime.date | None = None) -> dict:
                      if full_top_n else None},
         "source": source_count,
         "note": ("只统计比赛截止前 30 分钟落库的赛前定版卡；"
-                 "昨天没有定版的场次不计入，不用收盘回放补数。"
+                 "没有定版的场次不计入，不用收盘回放补数。"
                  "延期/取消的场次不计入分母，补赛出结果后自动补算。"
-                 "首选命中=概率最高的一项命中；"
-                 "复式覆盖=实际结果落在复式组合内，两者不能混着当命中率。"),
+                 "按赛前给出的推荐选项核对，实际结果落在推荐内即算中；"
+                 "首选命中/五项全中字段仍保留在接口里供算法统计，页面只展示每项命中。"),
     }
+
+
+def plays_stats(db, day: datetime.date | None = None) -> dict:
+    """某开球日的 T-30 定版五项统计。
+
+    🔴 只用比赛截止前 30 分钟落库的定版快照，不用收盘回放补数；
+    没有定版的场次不计入分母。打勾 = 实际结果落在定版卡的复式覆盖内。
+    快照落键是业务日（周一001 可能是周二凌晨开球），但页面历史卡和
+    jc_history_matches 都按开球日展示/查询，所以统计也按 kickoff 回推的
+    比赛日取数；否则「12-15 开球 7 场」和「12-15 业务日 1 场」会打架。
+    """
+    day = _stat_day(day) or stats_day()
+    try:
+        ensure_table(db)
+        rows = _stat_rows(db, [day])
+    except Exception as e:
+        logger.warning(f"定版统计查询失败 day={day}: {type(e).__name__}: {e}")
+        empty = _empty_stats(day)
+        empty["note"] = "定版统计暂不可用。"
+        return empty
+    return _calc_stats(rows, day)
+
+
+def plays_stats_by_days(db, days) -> dict[str, dict]:
+    """批量统计多个开球日，返回 {YYYY-MM-DD: plays_stats 同形}。
+
+    历史页每个日期块各取一份；一次查询取完，避免按日期逐天打库。
+    有 T-30 定版的日期只用定版；没有定版的历史日期用收盘回放复算，
+    返回 basis=history_replay。两者都没有才返回空结果（n=0）。
+    """
+    wanted: list[datetime.date] = []
+    for v in days or []:
+        d = _stat_day(v)
+        if d is not None and d not in wanted:
+            wanted.append(d)
+    if not wanted:
+        return {}
+    try:
+        ensure_table(db)
+        rows = _stat_rows(db, wanted)
+    except Exception as e:
+        logger.warning(f"定版统计批量查询失败 days={wanted}: "
+                       f"{type(e).__name__}: {e}")
+        out = {}
+        for d in wanted:
+            empty = _empty_stats(d)
+            empty["note"] = "定版统计暂不可用。"
+            out[d.isoformat()] = empty
+        return out
+    grouped = {d: [] for d in wanted}
+    for r in rows:
+        d = _stat_day(r["hist_date"])
+        if d in grouped:
+            grouped[d].append(r)
+
+    # 历史日期没有 T-30 快照时，用收盘回放复算，并明确标 history_replay。
+    # 有 T-30 定版的日期优先用定版，绝不把两套样本混在同一天里。
+    missing = [d for d in wanted if not grouped[d]]
+    replay = _history_replay_stats(db, missing) if missing else {}
+    out = {}
+    for d in wanted:
+        key = d.isoformat()
+        if grouped[d]:
+            out[key] = _calc_stats(grouped[d], d)
+        elif d in replay:
+            out[key] = replay[d]
+        else:
+            empty = _empty_stats(d)
+            empty["basis"] = "none"
+            empty["note"] = "无（该日期没有赛前定版，也没有可复算的历史数据）。"
+            out[key] = empty
+    return out
 
 
 def job(db=None, now=None) -> dict:

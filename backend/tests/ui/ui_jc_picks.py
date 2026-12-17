@@ -1,5 +1,5 @@
 """赛事页「高命中精选」UI 冒烟：PC 卡片/角标/点击进入预测页，手机端卡片收起但角标在。"""
-import base64, json, subprocess, sys, time, urllib.request
+import base64, datetime, json, re, subprocess, sys, time, urllib.request
 import websocket
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -10,6 +10,17 @@ results = []
 def check(name, ok, detail=""):
     results.append((name, ok, detail))
     print(("PASS " if ok else "FAIL ") + name + ((" | " + str(detail)) if detail else ""))
+
+
+def expected_jc_sale_end(business_date):
+    """独立按官网规则算停售：周一至周五 22:00、周六、周日 23:00。
+    返回页面上 fmtDate 的写法（MM-DD HH:MM）。"""
+    try:
+        d = datetime.date.fromisoformat(str(business_date or "")[:10])
+    except ValueError:
+        return None
+    hh = 23 if d.weekday() >= 5 else 22
+    return f"{d.month:02d}-{d.day:02d} {hh:02d}:00"
 
 
 class Page:
@@ -101,6 +112,36 @@ def desktop():
     pg = Page(9337, "/tmp/jc-picks-desktop")
     try:
         check("赛事页盘口加载", bool(open_jc(pg)))
+        dl = pg.js("""(() => {
+          paintJcDeadline();
+          const items=[...document.querySelectorAll('#jc-dl-body .item')];
+          const day=currentJcDay()||{};
+          return {
+            labels:items.map(x=>(x.querySelector('.k')?.textContent||'').trim()),
+            texts:items.map(x=>x.textContent.replace(/\\s+/g,' ').trim()),
+            businessDate:day.business_date||null
+          };
+        })()""")
+        expect = expected_jc_sale_end((dl or {}).get("businessDate"))
+        check("截止条第一格是竞彩停售（官网销售时间，非最后一场开球）",
+              bool(dl) and len(dl.get("labels") or []) == 2
+              and "竞彩停售" in dl["labels"][0]
+              and "下一场截止" in dl["labels"][1]
+              and "胜负14" not in (dl["texts"][0] if dl.get("texts") else "")
+              and bool(dl.get("businessDate")) and dl["businessDate"] in dl["texts"][0]
+              and bool(expect) and expect in dl["texts"][0], (dl, expect))
+        second = (dl.get("texts") or ["", ""])[1] if dl else ""
+        check("下一场截止显示可读时间（不是原始时间戳）",
+              bool(re.search(r"\d{2}-\d{2} \d{2}:\d{2}", second or ""))
+              and not re.search(r"\d{13}", second or ""), second)
+        ends = pg.js("""({sat:jcDaySaleEnd({business_date:'2026-12-19'}),
+                          mon:jcDaySaleEnd({business_date:'2026-12-21'})})""")
+        check("竞彩停售工作日22:00、周末23:00",
+              ends == {"sat": "2026-12-19 23:00:00", "mon": "2026-12-21 22:00:00"}, ends)
+        meta_txt = pg.js("document.querySelector('#jc-meta').textContent.replace(/\\s+/g,' ').trim()")
+        check("状态栏只留更新时间（无场次数/缓存）",
+              "更新" in (meta_txt or "") and "共" not in (meta_txt or "")
+              and "缓存" not in (meta_txt or ""), meta_txt)
         pg.wait("(() => {const i=document.querySelector('#jc-out tbody tr .lg-ico');"
                 "return !i || (i.complete && i.naturalWidth>0);})()", 10)
         navs = pg.js("[...document.querySelectorAll('nav button[data-tab]')].map(b=>b.textContent.trim())")
@@ -362,6 +403,40 @@ def mobile():
     pg = Page(9338, "/tmp/jc-picks-mobile", width=390, height=844, mobile=True)
     try:
         check("手机端盘口加载", bool(open_jc(pg)))
+        md = pg.js("""(() => {
+          paintJcDeadline();
+          const items=[...document.querySelectorAll('#jc-dl-body .item')];
+          const meta=document.querySelector('#jc-meta');
+          const mr=meta.getBoundingClientRect();
+          const dr=document.querySelector('#jc-dl').getBoundingClientRect();
+          const rr=document.querySelector('#jc-refresh').getBoundingClientRect();
+          const day=currentJcDay()||{};
+          return {
+            labels:items.map(x=>(x.querySelector('.k')?.textContent||'').trim()),
+            texts:items.map(x=>x.textContent.replace(/\\s+/g,' ').trim()),
+            businessDate:day.business_date||null,
+            vis:items.map(x=>getComputedStyle(x).display !== 'none'),
+            metaW:Math.round(mr.width), metaTxt:meta.textContent.replace(/\\s+/g,' ').trim(),
+            metaBelow:mr.top >= dr.bottom - 1,
+            metaAboveRefresh:mr.bottom <= rr.top + 1,
+            metaRight:Math.round(mr.right), refreshRight:Math.round(rr.right),
+            clipped:meta.scrollWidth > meta.clientWidth + 1,
+            vw:innerWidth, docW:document.documentElement.scrollWidth
+          };
+        })()""")
+        expect = expected_jc_sale_end((md or {}).get("businessDate"))
+        check("手机端截止条是竞彩停售和下一场截止两格",
+              bool(md) and len(md.get("vis") or []) == 2
+              and all(md["vis"])
+              and "竞彩停售" in (md.get("labels") or [""])[0]
+              and "下一场截止" in (md.get("labels") or ["", ""])[1]
+              and "胜负14" not in "".join(md.get("labels") or [])
+              and bool(expect) and expect in (md.get("texts") or [""])[0], (md, expect))
+        check("手机端更新时间在刷新按钮上方且完整可见",
+              bool(md) and md["metaW"] >= 50
+              and md["metaAboveRefresh"] and not md["clipped"]
+              and abs(md["metaRight"] - md["refreshRight"]) <= 2
+              and "更新" in md["metaTxt"] and md["docW"] <= md["vw"], md)
         check("手机端精选卡收起（首屏只留核心三样）",
               pg.wait("!!document.querySelector('#jc-out .rtable tbody tr')", 10) and
               pg.js("getComputedStyle(document.getElementById('jc-picks')).display") == "none",
@@ -436,6 +511,19 @@ def mobile():
         exp_single = pg.js("(currentJcDay()?.matches||[]).reduce((n,m)=>n+(m.single_pools||[]).length,0)")
         got_single = pg.js("document.querySelectorAll('#jc-out .single-badge').length")
         check("手机端单关赔率格数量 = 接口返回", (got_single or 0) == exp_single, (got_single, exp_single))
+        jc_box = pg.js("""(() => {const b=document.querySelector('#jc-dl').getBoundingClientRect();
+          return {w:+b.width.toFixed(1), h:+b.height.toFixed(1)};})()""")
+        pg.js("[...document.querySelectorAll('nav button[data-tab]')]"
+              ".find(b=>b.textContent.trim()==='胜负14场').click()")
+        sfc_ok = pg.wait("(() => {const d=document.querySelector('#sfc-dl');"
+                         "return !!d && !d.classList.contains('empty')"
+                         " && d.getBoundingClientRect().width > 0;})()", 20)
+        sfc_box = pg.js("""(() => {const b=document.querySelector('#sfc-dl').getBoundingClientRect();
+          return {w:+b.width.toFixed(1), h:+b.height.toFixed(1)};})()""")
+        check("手机端胜负14红框与竞彩红框同尺寸",
+              bool(sfc_ok) and bool(jc_box) and bool(sfc_box)
+              and abs(jc_box["w"] - sfc_box["w"]) <= 1
+              and abs(jc_box["h"] - sfc_box["h"]) <= 1, (jc_box, sfc_box))
         pg.shot("/tmp/jc-picks-mobile.png")
     finally:
         pg.close()

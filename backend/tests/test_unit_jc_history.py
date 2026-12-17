@@ -124,6 +124,51 @@ class WhereTest(unittest.TestCase):
         self.assertIn("1 = 0", where)
 
 
+class HistoryTimesTest(unittest.TestCase):
+    """历史赛果只有开球日：业务日按场次号星期前缀回推，停售时间按时段推算。"""
+
+    def test_cross_midnight_business_date(self):
+        # 周三001 周四凌晨开球 -> 业务日仍是周三。
+        self.assertEqual(h.business_date_of("周三001", "2026-12-17"),
+                         date(2026, 12, 16))
+
+    def test_same_day_business_date(self):
+        self.assertEqual(h.business_date_of("周三007", "2026-12-16"),
+                         date(2026, 12, 16))
+
+    def test_weekday_sale_end_2200(self):
+        self.assertEqual(h.sale_end_of("周一006", "2026-12-15"),
+                         "2026-12-14 22:00")
+
+    def test_weekend_sale_end_2300(self):
+        # 周日014 周一凌晨开球：业务日回推为周日 12-13，停售 23:00。
+        self.assertEqual(h.sale_end_of("周日014", "2026-12-14"),
+                         "2026-12-13 23:00")
+
+    def test_unparseable_num_returns_none(self):
+        self.assertIsNone(h.business_date_of("001", "2026-12-16"))
+        self.assertIsNone(h.sale_end_of(None, None))
+
+    def test_attach_times_to_replay_plays(self):
+        plays = {"origin": "replay"}
+        h._attach_history_times(plays, "周一006", "2026-12-15")
+        self.assertEqual(plays["match_date"], "2026-12-15")
+        self.assertEqual(plays["business_date"], "2026-12-14")
+        self.assertEqual(plays["sale_end_at"], "2026-12-14 22:00")
+        # 上游历史没有开球时分：不补 kickoff_at，更不拿 00:00 冒充。
+        self.assertNotIn("kickoff_at", plays)
+
+    def test_attach_times_only_fills_time_of_day_when_known(self):
+        plays = {"kickoff_at": "2026-12-15 03:00"}
+        h._attach_history_times(plays, "周一006", "2026-12-15",
+                                kickoff="2026-12-15 00:00:00")
+        self.assertEqual(plays["kickoff_at"], "2026-12-15 03:00")
+        bare = {}
+        h._attach_history_times(bare, "周一006", "2026-12-15",
+                                kickoff="2026-12-15 00:00:00")
+        self.assertNotIn("kickoff_at", bare)
+
+
 class MarketTest(unittest.TestCase):
     def test_devig_sums_to_one_and_payback(self):
         p, payback = h.devig(1.33, 4.75, 5.70)
@@ -203,6 +248,26 @@ class ModelBlockTest(unittest.TestCase):
         self.assertIsNone(m["plays"])
         m = h._model_block({"plays_json": "not-json"}, None)
         self.assertIsNone(m["plays"])
+
+    def test_real_plays_get_eval_for_history_checkmarks(self):
+        """真实预测的 plays_json 不带 eval，历史卡就勾不了推荐选项。
+
+        /api/jc/history 必须在服务端用该场比分补 eval；前端只认 eval 来打勾。
+        """
+        raw = {
+            "had": {"options": [
+                {"key": "home", "label": "主胜", "prob": 0.55},
+                {"key": "draw", "label": "平局", "prob": 0.25},
+                {"key": "away", "label": "客胜", "prob": 0.20},
+            ], "combo": {"keys": ["home"], "labels": ["主胜"], "probability": 0.55}},
+        }
+        m = h._model_block({"plays_json": json.dumps(raw, ensure_ascii=False)},
+                           "3", score="2:1", half_score="1:0")
+        ev = m["plays"]["eval"]
+        self.assertEqual(ev["actual"]["had"], "home")
+        self.assertEqual(ev["hits"]["had"], 1)
+        # 没有返回的玩法不核，不能算输
+        self.assertIsNone(ev["hits"]["ttg"])
 
 
 class EnsureOnceTest(unittest.TestCase):

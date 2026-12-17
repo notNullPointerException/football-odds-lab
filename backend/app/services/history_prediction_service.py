@@ -996,7 +996,9 @@ def records_for(db, source: str, ids: list[int]) -> dict:
     rows = db.execute(
         text("""SELECT hp.*,
                        j.goal_line AS jc_goal_line,
-                       j.half_score AS jc_half_score
+                       j.half_score AS jc_half_score,
+                       j.match_num AS jc_match_num,
+                       j.match_date AS jc_match_date
                 FROM history_predictions hp
                 LEFT JOIN jc_history_matches j
                   ON hp.source = 'jc' AND j.match_id = hp.source_match_id
@@ -1008,6 +1010,11 @@ def records_for(db, source: str, ids: list[int]) -> dict:
         rec = to_record(dict(r), goal_line=r.get("jc_goal_line"),
                         half_score=r.get("jc_half_score"))
         if rec:
+            # 收盘回放卡也标明比赛日期和推算的停售时间。历史赛果上游只给
+            # 日期，没有开球时分；这里不编一个假的 00:00 出来。
+            from app.services.jc_history_service import _attach_history_times
+            _attach_history_times(rec.get("plays"), r.get("jc_match_num"),
+                                  r.get("jc_match_date"))
             out[int(r["source_match_id"])] = rec
     return out
 

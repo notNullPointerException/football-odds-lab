@@ -22,8 +22,9 @@ import json
 import re
 import threading
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
+from loguru import logger
 from sqlalchemy import bindparam, text
 
 from app.services import jc_eu_store_service
@@ -167,7 +168,8 @@ def market_block(h, d, a, result):
     }
 
 
-def _model_block(d: dict, result) -> dict:
+def _model_block(d: dict, result, score=None, half_score=None,
+                 kickoff_at=None) -> dict:
     """把 predictions 的一行压成历史卡片要用的模型摘要。
 
     只带概率/λ/最可能比分/LLM 方向这些「预测结论」，不返回 llm_deep_report、
@@ -202,6 +204,14 @@ def _model_block(d: dict, result) -> dict:
             plays = None
     if isinstance(plays, dict):
         plays = {"origin": "real", "source_label": "真实预测", **plays}
+        if kickoff_at:
+            plays.setdefault("kickoff_at", kickoff_at)
+        # 真实预测的 plays_json 本身不带 eval；历史卡要勾选赛前推荐选项，
+        # 就在这里用该场赛果补一次（与 T-30 定版/收盘回放同一套判定）。
+        if not plays.get("eval"):
+            plays["eval"] = evaluate_plays(
+                plays, score=score, half_score=half_score,
+                actual_result=result)
     else:
         plays = None
     return {
@@ -293,7 +303,8 @@ def model_coverage(db, force: bool = False) -> dict:
         return _model_cache
 
 
-def _page_models(db, match_ids, results: dict | None = None) -> tuple[dict, bool]:
+def _page_models(db, match_ids, results: dict | None = None,
+                 scores: dict | None = None) -> tuple[dict, bool]:
     """给当前页的历史场次取真实模型记录。返回 ({match_id: model_block}, error)。
 
     match_num 命中优先于队名命中；同一场若两路指向不同 fixture（理论上不该发生），
@@ -351,6 +362,7 @@ def _page_models(db, match_ids, results: dict | None = None) -> tuple[dict, bool
                        p.llm_ou_type, p.llm_ou_pct,
                        p.win_correct, p.over25_correct, p.handicap_correct,
                        p.score_in_top3, p.plays_json,
+                       p.match_date AS pred_match_date, f.date AS fixture_date,
                        f.status_short, f.category
                 FROM predictions p
                 LEFT JOIN fixtures f ON f.id = p.fixture_id
@@ -362,13 +374,21 @@ def _page_models(db, match_ids, results: dict | None = None) -> tuple[dict, bool
         return {}, True
 
     fixture_to_match = {v["fixture_id"]: mid for mid, v in best.items()}
+    scores = scores or {}
     details = {}
     for r in rows:
         d = dict(r)
         fid = int(d["fixture_id"])
         mid = fixture_to_match.get(fid)
         if mid is not None:
-            details[mid] = _model_block(d, results.get(mid))
+            score, half_score = scores.get(mid) or (None, None)
+            # fixture.date 通常带开球时分；predictions.match_date 是后备。
+            # 只有日期（00:00）时 _kickoff_str 返回 None，前端就只写比赛日期。
+            kick = _kickoff_str(d.get("fixture_date")) \
+                or _kickoff_str(d.get("pred_match_date"))
+            details[mid] = _model_block(d, results.get(mid),
+                                        score=score, half_score=half_score,
+                                        kickoff_at=kick)
 
     out = {}
     for mid, v in best.items():
@@ -401,7 +421,7 @@ def _page_frozen(db, rows) -> dict[int, dict]:
     try:
         snaps = db.execute(text(f"""
             SELECT COALESCE(DATE(kickoff), match_date) AS hist_date,
-                   match_num, plays_json, source
+                   match_date, match_num, plays_json, source, kickoff, cutoff_at
             FROM jc_play_snapshots
             WHERE (COALESCE(DATE(kickoff), match_date), match_num)
                   IN ({", ".join(pairs)})
@@ -427,6 +447,17 @@ def _page_frozen(db, rows) -> dict[int, dict]:
         plays.setdefault("source", s["source"])
         plays.setdefault("source_label",
                          "赛前定版" if s["source"] == "model" else "盘口定版")
+        # 2026-12-16 之前落库的旧快照没有 cutoff_source；cutoff_at == kickoff
+        # 说明当时也是按开球回落，历史卡可以如实标「（开球）」。
+        if not plays.get("cutoff_source") and s["cutoff_at"] and s["kickoff"] \
+                and s["cutoff_at"] == s["kickoff"]:
+            plays["cutoff_source"] = "kickoff"
+        # 定版说明要展示比赛时间/本批停售时间；旧快照的 plays_json 没有这两个
+        # 字段，用快照行里的业务日和开球补上。
+        from app.services.jc_play_snapshot_service import _fill_times
+        _fill_times(plays, kickoff=s["kickoff"],
+                    business_date=s["match_date"],
+                    cutoff_at=s["cutoff_at"])
         by_key[k] = plays
 
     out = {}
@@ -464,6 +495,83 @@ def _date_of(v) -> date | None:
         return date.fromisoformat(str(v or "")[:10])
     except (TypeError, ValueError):
         return None
+
+
+# 竞彩场次号的星期前缀（周一…周日）-> Python weekday()。
+_WEEKDAY_CN = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4,
+               "六": 5, "日": 6, "天": 6}
+
+
+def business_date_of(match_num, match_date) -> date | None:
+    """竞彩场次号 + 开球日 -> 业务日。
+
+    `jc_history_matches.match_date` 是开球日：周三001 可能是周四凌晨开球，
+    业务日仍是周三。用场次号里的星期前缀回推，最多往前找两天；
+    对不上就返回 None，不硬猜。
+    """
+    d = _date_of(match_date)
+    m = re.search(r"周([一二三四五六日天])", str(match_num or ""))
+    if d is None or not m:
+        return None
+    want = _WEEKDAY_CN[m.group(1)]
+    for delta in (0, 1, 2):
+        cand = d - timedelta(days=delta)
+        if cand.weekday() == want:
+            return cand
+    return None
+
+
+def sale_end_of(match_num, match_date) -> str | None:
+    """竞彩整批停售时间（业务日周一至周五 22:00，周六/日 23:00）。
+
+    历史赛果上游只给比赛日期、不给停售时间；这个时间由场次号的星期前缀
+    + 竞彩官方销售时间推算，不是抓来的。推不出业务日返回 None。
+    """
+    bd = business_date_of(match_num, match_date)
+    if bd is None:
+        return None
+    hh = 23 if bd.weekday() >= 5 else 22
+    return f"{bd.isoformat()} {hh:02d}:00"
+
+
+def _kickoff_str(v) -> str | None:
+    """开球时间 -> 'YYYY-MM-DD HH:MM'；只有日期（00:00 占位）返回 None。"""
+    d = None
+    if isinstance(v, datetime):
+        d = v
+    elif v is not None and not isinstance(v, date):
+        s = str(v).strip().replace("T", " ")
+        if len(s) >= 16:
+            try:
+                d = datetime.strptime(s[:16], "%Y-%m-%d %H:%M")
+            except ValueError:
+                d = None
+    if d is None or (d.hour == 0 and d.minute == 0):
+        return None
+    return d.strftime("%Y-%m-%d %H:%M")
+
+
+def _attach_history_times(plays, match_num, match_date, kickoff=None) -> None:
+    """给历史五项卡补比赛日期 / 停售时间 / 开球时间（拿得到才补）。
+
+    - 比赛日期 = 赛果表的 match_date（开球日）；
+    - 停售时间 = 场次号星期前缀 + 官方销售时间推算；
+    - 开球时间只有快照或 predictions 记录里带时分时才补，没说不编。
+    """
+    if not isinstance(plays, dict):
+        return
+    d = _date_of(match_date)
+    if d is not None:
+        plays.setdefault("match_date", d.isoformat())
+    sale = sale_end_of(match_num, d)
+    if sale:
+        plays.setdefault("sale_end_at", sale)
+    bd = business_date_of(match_num, d)
+    if bd is not None:
+        plays.setdefault("business_date", bd.isoformat())
+    kick = _kickoff_str(kickoff)
+    if kick:
+        plays.setdefault("kickoff_at", kick)
 
 
 def status_of(score, result=None, match_date=None) -> str:
@@ -851,7 +959,8 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
         }
 
         results = {int(r["match_id"]): r["result"] for r in rows}
-        models, model_error = _page_models(db, list(results.keys()), results)
+        scores = {int(r["match_id"]): (r["score"], r["half_score"]) for r in rows}
+        models, model_error = _page_models(db, list(results.keys()), results, scores)
         frozen = _page_frozen(db, rows)
         # 赛前实时抓到的欧赔存档；没有存档就是 None，前端显示「–」，
         # 不拿竞彩收盘赔率冒充，也不按赛果反推。
@@ -860,6 +969,12 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
         data = []
         for r in rows:
             status = status_of(r["score"], r["result"], r["match_date"])
+            model = models.get(int(r["match_id"]))
+            # 真实预测卡也展示比赛日期 + 推算的停售时间；开球时间在
+            # _page_models 里能从 fixture/predictions 拿到时才带。
+            if model and model.get("plays"):
+                _attach_history_times(model["plays"], r["match_num"],
+                                      r["match_date"])
             data.append({
                 "match_id": r["match_id"],
                 "date": r["match_date"].isoformat() if isinstance(r["match_date"], (date, datetime)) else str(r["match_date"]),
@@ -883,7 +998,7 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                                        r["result"]),
                 # 欧赔存档（500 平均欧赔，赛前最后一次抓到的值）；没有为 None。
                 "eu": eu_map.get(int(r["match_id"])),
-                "model": models.get(int(r["match_id"])),
+                "model": model,
                 # 赛前 T-30 定版五项；有就优先于真实预测/收盘回放展示。
                 "frozen": frozen.get(int(r["match_id"])),
             })

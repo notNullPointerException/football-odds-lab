@@ -286,7 +286,7 @@ def run(port, profile, width, mobile):
           return host.textContent.replace(/\\s+/g,' ').trim();
         }})()""")
         check(f"{width}px 历史无回放但有真实预测时展示五项",
-              "五项按预测" in real_hist and "真实预测" in real_hist
+              "五项按预测" not in real_hist and "真实预测" in real_hist
               and "上游没有返回胜平负赔率" in real_hist
               and "无胜平负赔率" not in real_hist
               and all(k in real_hist for k in
@@ -314,19 +314,49 @@ def run(port, profile, width, mobile):
           return host.textContent.replace(/\\s+/g,' ').trim();
         }})()""")
         check(f"{width}px 历史有 T-30 定版时优先定版",
-              "五项定版" in frozen_hist and "T-30 定版" in frozen_hist
-              and "停售前 30 分钟" in frozen_hist
+              "五项定版" not in frozen_hist and "T-30 定版" in frozen_hist
+              and "按比赛截止时间前 30 分钟定版" in frozen_hist
               and "五项按预测" not in frozen_hist
               and "上游没有返回胜平负赔率" not in frozen_hist,
               frozen_hist[:200])
 
-        # 赛后打勾：标签只按首选（概率最高的一项）判；复式覆盖单独给。
+        # 赛后只按推荐选项判每项中没中；不展示五项首选全中/五项复式覆盖，
+        # 也不再单独列「复式覆盖」块，命中状态合并到选项打勾；
+        # 五项汇总标签移到历史卡头（不展开也能看），renderPlays 本身不再重复。
         evd = render(pg, HARD_PLAYS, ev=EVAL)
-        check(f"{width}px 赛后打勾显示五项复式覆盖",
-              "五项复式覆盖 2/5" in evd["text"] and "胜平负 ✓" in evd["text"]
-              and "让球 ✗" in evd["text"]
-              and "标签=首选命中" in evd["text"], evd["text"][-220:])
-        check(f"{width}px 实际选项带命中样式",
+        check(f"{width}px 赛后只显示每项中没中",
+              "复式覆盖" not in evd["text"]
+              and "five-eval" not in evd["html"]
+              and all(k not in evd["text"] for k in
+                      ("五项复式覆盖", "五项首选全中", "标签=首选命中")),
+              evd["text"][-220:])
+        ev_line = pg.js(f"fiveEvalLineHtml({{eval:{json.dumps(EVAL, ensure_ascii=False)}}})")
+        check(f"{width}px 五项命中汇总按每项中没中渲染",
+              bool(ev_line) and "hist-eval-line" in ev_line
+              and "胜平负" in ev_line and "让球" in ev_line
+              and "✓" in ev_line and "✗" in ev_line, ev_line)
+        had_marks = pg.js("""(() => {
+          const blocks = [...document.querySelectorAll('#plays-test .blk')];
+          const b = blocks.find(x => (x.querySelector('h3')?.textContent || '')
+                                      .startsWith('胜平负'));
+          return b ? [...b.querySelectorAll('.prob.hit .lbl')]
+            .map(x => x.textContent.replace(/\\s+/g, '').replace('✓', '')) : [];
+        })()""")
+        check(f"{width}px 赛后双选的两个选项都打勾",
+              had_marks[:2] == ["主胜", "客胜"], had_marks)
+        miss_marks = pg.js("""(() => {
+          const blocks = [...document.querySelectorAll('#plays-test .blk')];
+          const b = blocks.find(x => (x.querySelector('h3')?.textContent || '')
+                                      .startsWith('让球'));
+          return b ? [...b.querySelectorAll('.prob.miss')].map(x => ({
+            label: x.querySelector('.lbl')?.textContent.replace(/\\s+/g, ''),
+            hasX: !!x.querySelector('.five-miss-x')
+          })) : [];
+        })()""")
+        check(f"{width}px 没中的双选打叉",
+              len(miss_marks) >= 2 and all(m["hasX"] for m in miss_marks),
+              miss_marks)
+        check(f"{width}px 推荐选项带勾选样式",
               bool(pg.js("""(() => {
                 const host = document.getElementById('plays-test');
                 return host && host.querySelectorAll('.prob.hit,.five-chip.hit,.cell.hit')
@@ -341,13 +371,64 @@ def run(port, profile, width, mobile):
               "收盘回放" in rv["text"] and "不是赛前定版" in rv["text"]
               and "属于市场模型" in rv["text"], rv["text"][-260:])
 
+        # 历史赛果只有开球日：卡上要先列比赛日期 + 推算的停售时间，
+        # 没有开球时分就如实说没有，不拿 00:00 冒充。
+        replay_times = dict(replay)
+        replay_times.update({"match_date": "2026-12-15",
+                             "sale_end_at": "2026-12-14 22:00"})
+        rt = render(pg, replay_times, ev=EVAL)
+        check(f"{width}px 回放卡列出比赛日期和停售时间",
+              "比赛日期 2026-12-15 · 停售时间 2026-12-14 22:00" in rt["text"]
+              and "上游只提供比赛日期，没有开球时间" in rt["text"]
+              and "比赛时间 2026-12-15 00:00" not in rt["text"],
+              rt["text"][-320:])
+
         frozen = dict(HARD_PLAYS)
         frozen.update({"origin": "frozen", "basis": "t30", "source": "model",
-                       "freeze_at": "2026-12-09 17:30"})
+                       "freeze_at": "2026-12-09 17:30",
+                       "cutoff_at": "2026-12-09 18:00",
+                       "cutoff_source": "kickoff",
+                       "kickoff_at": "2026-12-09 18:00",
+                       "sale_end_at": "2026-12-09 22:00"})
         fz = render(pg, frozen, ev=EVAL)
-        check(f"{width}px 定版卡标明 T-30 定版",
-              "T-30 定版" in fz["text"] and "停售前 30 分钟" in fz["text"]
-              and "2026-12-09 17:30" in fz["text"], fz["text"][-220:])
+        check(f"{width}px 定版卡先列比赛时间和停售时间",
+              "T-30 定版" in fz["text"]
+              and "比赛时间 2026-12-09 18:00 · 停售时间 2026-12-09 22:00；本场 2026-12-09 17:30 定版" in fz["text"]
+              and "取更早者减 30 分钟" not in fz["text"],
+              fz["text"][-260:])
+
+        frozen_window = dict(frozen)
+        frozen_window.update({"freeze_at": "2026-12-09 21:30",
+                              "cutoff_at": "2026-12-09 22:00",
+                              "cutoff_source": "window",
+                              "kickoff_at": "2026-12-09 23:00"})
+        fw = render(pg, frozen_window, ev=EVAL)
+        check(f"{width}px 凌晨场定版卡按停售时间算",
+              "比赛时间 2026-12-09 23:00 · 停售时间 2026-12-09 22:00；本场 2026-12-09 21:30 定版" in fw["text"]
+              and "取更早者减 30 分钟" not in fw["text"],
+              fw["text"][-260:])
+
+        frozen_market = dict(frozen_window)
+        frozen_market.update({"source": "market", "source_label": "盘口定版"})
+        fm = render(pg, frozen_market, ev=EVAL)
+        check(f"{width}px 定版卡不再解释盘口兜底",
+              "本场当时没有预测记录" not in fm["text"]
+              and "竞彩盘口兜底" not in fm["text"],
+              fm["text"][-260:])
+
+        legacy = dict(frozen_window)
+        legacy.update({"freeze_at": "2026-12-10 00:30",
+                       "kickoff_at": "2026-12-10 01:00",
+                       "freeze_rule": "legacy"})
+        lg = render(pg, legacy, ev=EVAL)
+        check(f"{width}px 旧口径定版卡如实标晚于停售",
+              "比赛时间 2026-12-10 01:00 · 停售时间 2026-12-09 22:00" in lg["text"]
+              and "这是旧口径按开球前 30 分钟定版" in lg["text"]
+              and "晚于实际停售时间" in lg["text"]
+              and "旧口径定版" in lg["text"]
+              and "T-30 定版" not in lg["text"]
+              and "取更早者减 30 分钟" not in lg["text"],
+              lg["text"][-260:])
 
         stats = pg.js("""(() => {
           const host = document.createElement('div');
@@ -381,19 +462,20 @@ def run(port, profile, width, mobile):
           return {text, over};
         })()""" % width)
         stats_txt = stats["text"]
-        # 2026-12-16 用户口径：复式覆盖不能冒充首选命中；两个数分开写。
-        check(f"{width}px 昨日五项统计只展示定版",
+        # 2026-12-16 用户口径：只看每项中没中，不显示首选/复式与五项全中。
+        check(f"{width}px 昨日五项统计只展示定版和单项命中",
               all(k in stats_txt for k in
                   ("昨日五项玩法命中情况", "12-09", "已结算 8 场",
-                   "胜平负 25%（首选 8 场中 2 场 · 复式覆盖 4 场）",
-                   "让球胜平负 38%（首选 8 场中 3 场 · 复式覆盖 5 场）",
-                   "总进球 13%（首选 8 场中 1 场 · 复式覆盖 3 场）",
-                   "波胆 0%（首选 8 场中 0 场 · 复式覆盖 1 场）",
-                   "半全场 13%（首选 8 场中 1 场 · 复式覆盖 2 场）",
-                   "五项首选全中 0%（6 场中 0 场）",
-                   "五项复式全覆盖 0%（6 场中 0 场）",
+                   "胜平负 50%（8 场中 4 场）",
+                   "让球胜平负 63%（8 场中 5 场）",
+                   "总进球 38%（8 场中 3 场）",
+                   "波胆 13%（8 场中 1 场）",
+                   "半全场 25%（8 场中 2 场）",
                    "待结算 1 场", "昨日 9 场有赛前定版",
-                   "事后按收盘赔率补算的不算"))
+                   "投注截止前 30 分钟自动预测并定版",
+                   "延期/取消的场次，补赛出结果后会自动补算"))
+              and all(k not in stats_txt for k in
+                      ("首选", "复式", "五项全中"))
               and "n=" not in stats_txt
               and "75.0%" not in stats_txt and "旧历史 · 非定版" not in stats_txt,
               stats_txt[:400])
@@ -411,7 +493,7 @@ def run(port, profile, width, mobile):
         check(f"{width}px 昨日没有定版时明确写无",
               "昨日五项玩法命中情况" in stats_empty
               and "昨天没有可统计的场次" in stats_empty
-              and "事后按收盘赔率补算的不算" in stats_empty
+              and "只统计停售前 30 分钟已经定稿的预测" in stats_empty
               and "待结算 2 场" in stats_empty
               and "旧历史 · 非定版" not in stats_empty,
               stats_empty[:200])
