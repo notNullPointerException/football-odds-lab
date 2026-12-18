@@ -756,10 +756,13 @@ def _strip_sfc_detail(payload: dict) -> dict:
     return out
 
 
-@router.get("/sfc/matches")
-async def sfc_matches(request: Request, refresh: bool = False,
-                      user=Depends(get_current_user)):
-    """多场预测（14 场胜负游戏）实时场次 + 胜平负赔率（归一化）。与赛事官网保持一致。"""
+async def _serve_sfc_matches(request: Request, refresh: bool, user,
+                             public_only: bool = False):
+    """多场预测（14 场胜负游戏）实时场次 + 胜平负赔率（归一化）。与赛事官网保持一致。
+
+    public_only=True 时忽略登录态，强制返回游客版（剥 pred/llm），供
+    `/sfc/matches.guest.js` 给 Cloudflare 边缘缓存使用；个性化响应绝不进公共缓存。
+    """
     # refresh=true 会绕过 15s 缓存直接打赛事上游；按 IP 限速，防脚本反复穿透缓存。
     if refresh and not hit(f"sfc:refresh:ip:{client_ip(request)}", 10, 60):
         raise HTTPException(status_code=429, detail="刷新过于频繁，请稍后再试")
@@ -833,13 +836,27 @@ async def sfc_matches(request: Request, refresh: bool = False,
     # 而且 archive_payload 是幂等 upsert，存一次旧的不会覆盖掉已有的新值。
     await asyncio.to_thread(_archive_best_effort, payload)
     # 存档/缓存必须用全量 payload；只对本次响应剥逐场详情，且不修改缓存对象。
-    lock = _sfc_detail_lock(request, user)
+    lock = "guest" if public_only else _sfc_detail_lock(request, user)
     if lock:
         payload = _strip_sfc_detail(payload)
         flags = {**flags, "detail_locked": True, "detail_lock": lock}
     else:
         flags = {**flags, "detail_locked": False}
     return {**payload, **flags}
+
+
+@router.get("/sfc/matches")
+async def sfc_matches(request: Request, refresh: bool = False,
+                      user=Depends(get_current_user)):
+    """登录态版：admin/本机拿全量，会员/游客按角色锁逐场分析（不参与边缘缓存）。"""
+    return await _serve_sfc_matches(request, refresh, user)
+
+
+# `.js` 别名给 Cloudflare 边缘缓存用：免费套餐默认不缓存 JSON，但按静态扩展名
+# 缓存 .js（2026-12-18 实测 MISS→HIT）。这里强制游客版，绝不把登录态响应写进缓存。
+@router.get("/sfc/matches.guest.js", include_in_schema=False)
+async def sfc_matches_guest_js(request: Request, refresh: bool = False):
+    return await _serve_sfc_matches(request, refresh, None, public_only=True)
 
 
 async def _live_payload(issue: str, *, refresh: bool = False,

@@ -78,6 +78,7 @@ UNITS = [
     "cloudflared-named.service",
     "mysql.service",
     "redis-server.service",
+    "fail2ban.service",
 ]
 
 
@@ -192,6 +193,22 @@ def http_check(runner: Runner, client: httpx.Client, group: str, name: str,
         ms = int((time.time() - t0) * 1000)
         runner.add(group, name, False, f"{type(e).__name__}: {short(e, 200)}", ms=ms)
         return None
+
+
+def status_check(runner: Runner, client: httpx.Client, group: str, name: str,
+                  path: str, expected: int, timeout: float = 15.0) -> None:
+    """只校验状态码，用于确认某个路径仍然不可公开访问。"""
+    t0 = time.time()
+    try:
+        resp = client.get(path, timeout=timeout)
+        ms = int((time.time() - t0) * 1000)
+        ok = resp.status_code == expected
+        runner.add(group, name, ok,
+                   "" if ok else f"HTTP {resp.status_code}（期望 {expected}）",
+                   ms=ms, status=resp.status_code)
+    except Exception as e:
+        ms = int((time.time() - t0) * 1000)
+        runner.add(group, name, False, f"{type(e).__name__}: {short(e, 200)}", ms=ms)
 
 
 def expect_dict(*keys):
@@ -476,6 +493,23 @@ def check_public(runner: Runner, public_client: httpx.Client,
                validate=v_health, timeout=15.0)
     http_check(runner, public_client, "公网", "https://zq168ai.com /api/health", "/api/health",
                validate=v_health, timeout=20.0)
+
+
+def check_security(runner: Runner, nginx_client: httpx.Client,
+                   public_client: httpx.Client) -> None:
+    """安全回归：API schema 不公开、SSH 密码登录已关。"""
+    for client, label in ((nginx_client, "nginx:8080"), (public_client, "公网")):
+        status_check(runner, client, "安全", f"{label} /docs", "/docs", 404)
+        status_check(runner, client, "安全", f"{label} /openapi.json", "/openapi.json", 404)
+    try:
+        cfg = Path("/etc/ssh/sshd_config.d/99-ai-football-hardening.conf").read_text(encoding="utf-8")
+        ok = ("PasswordAuthentication no" in cfg and
+              "PermitRootLogin prohibit-password" in cfg)
+        runner.add("安全", "SSH 密码登录", ok,
+                   "已关闭，仅公钥" if ok else "配置未生效")
+    except Exception as e:
+        runner.add("安全", "SSH 密码登录", False,
+                   f"{type(e).__name__}: {short(e, 200)}")
 
 
 def check_system(runner: Runner) -> None:
@@ -1006,6 +1040,7 @@ def run_patrol() -> int:
         check_system(runner)
         check_pages(runner, guest)
         check_public(runner, public, nginx)
+        check_security(runner, nginx, public)
 
         token, admin_info = check_admin_token(runner)
         admin = None

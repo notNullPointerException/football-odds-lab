@@ -116,6 +116,20 @@ async def security_headers(request, call_next):
     path = request.url.path
     if path == "/" or path.endswith(".html"):
         h["Cache-Control"] = "no-cache, must-revalidate"
+    elif path in ("/api/jc/matches.js", "/api/sfc/matches.guest.js"):
+        # 这两个 URL 故意带 .js：Cloudflare 免费套餐默认不缓存 JSON/HTML，
+        # 但会按静态扩展名缓存 .js（2026-12-18 实测 MISS→HIT）。响应体仍是 JSON。
+        # 手动刷新走不带 .js 的 ?refresh=true；那种请求和任何非 200 都不进缓存。
+        refresh = (request.query_params.get("refresh") or "").strip().lower()
+        if refresh in ("1", "true", "yes") or response.status_code != 200:
+            h["Cache-Control"] = "private, no-store"
+        else:
+            h["Cache-Control"] = "public, max-age=120, stale-while-revalidate=600"
+            h["CDN-Cache-Control"] = "public, max-age=120, stale-while-revalidate=600"
+        h["X-Robots-Tag"] = "noindex, nofollow"
+    elif path in ("/api/jc/matches", "/api/sfc/matches"):
+        # 不带 .js 的是登录态/手动刷新路径，绝不做公共缓存。
+        h["Cache-Control"] = "private, no-store"
     elif path.startswith("/league-logos/"):
         # 联赛图标是静态小图，同源且不常变；缓存一天，切页不再重复取。
         h["Cache-Control"] = "public, max-age=86400"

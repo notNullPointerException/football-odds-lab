@@ -517,6 +517,10 @@ async def jc_history_meta(request: Request, response: Response,
     return payload
 
 
+# `.js` 别名给 Cloudflare 的边缘缓存用：免费套餐默认不缓存 JSON/HTML，
+# 但会按静态扩展名缓存 .js（2026-12-18 实测 MISS→HIT）。同一份响应体只是
+# URL 多一个后缀，浏览器仍按 JSON 解析；手动刷新走不带后缀的 ?refresh=true。
+@router.get("/jc/matches.js", include_in_schema=False)
 @router.get("/jc/matches")
 async def jc_matches(request: Request, refresh: bool = False):
     """赛事竞彩足球实时赛程 + 开盘赔率（归一化概率）。与赛事官网保持一致。"""

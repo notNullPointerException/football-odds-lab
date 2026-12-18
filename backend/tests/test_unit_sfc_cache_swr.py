@@ -58,6 +58,23 @@ class SfcCacheSwrTest(unittest.TestCase):
         self.assertTrue(r["cached"])
         self.assertNotIn("refreshing", r)
 
+    def test_guest_public_route_strips_even_if_local(self):
+        old = _payload()
+        old["matches"][0]["pred"] = {"win_home": 1}
+        old["matches"][0]["llm"] = {"label": "x"}
+        sfc._cache.update(at=time.time(), payload=old)
+        # 即使 _sfc_detail_lock 认为本机可看全量，public_only 也必须强制剥掉；
+        # 否则登录态/管理员内容可能被 Cloudflare 的公共 .guest.js 缓存带出去。
+        with patch.object(sfc, "_sfc_detail_lock", return_value=None):
+            r = asyncio.run(sfc._serve_sfc_matches(None, False, None,
+                                                   public_only=True))
+        self.assertTrue(r["detail_locked"])
+        self.assertEqual(r["detail_lock"], "guest")
+        self.assertIsNone(r["matches"][0]["pred"])
+        self.assertIsNone(r["matches"][0]["llm"])
+        # 缓存对象本身必须保持全量，后续 admin/本机会员请求仍能拿到详情。
+        self.assertEqual(old["matches"][0]["pred"], {"win_home": 1})
+
     def test_stale_cache_returns_now_then_background_refresh(self):
         old = _payload(1)
         new = _payload(2)
