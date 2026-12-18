@@ -410,6 +410,8 @@
   .sfc-view-note b{color:var(--fg);font-weight:600}
   .dl.done{background:rgba(255,255,255,.03);border-color:rgba(255,255,255,.10)}
   .dl.done .v{color:var(--dim2)}      /* 已过期就不再喊红，免得误导 */
+  /* 单个格子过期：只灰这一格。还有下一场在售时整条红框继续保留。 */
+  .dl .item.done .v{color:var(--dim2)}
   .dl.empty{display:none}              /* 没有截止数据时整条收起，刷新按钮仍在状态栏右侧 */
   /* 更新时间压在刷新按钮上方，二者靠右成一组；红条仍在最左。 */
   #tab-jc .jc-bar-side{display:flex;flex-direction:column;align-items:flex-end;
@@ -2589,7 +2591,7 @@ function jcMatchCutoff(m, saleEnd) {
 function dlJcSaleItem(day, now) {
   const end = jcDaySaleEnd(day);
   if (!day || !end) {
-    return `<div class="item">
+    return `<div class="item done">
               <span class="k">⏰ 竞彩停售</span>
               <span class="v">全部已停售</span>
               <span class="sub">本销售日没有可下手的场次</span>
@@ -2597,7 +2599,7 @@ function dlJcSaleItem(day, now) {
   }
   const ts = toTs(end);
   const done = ts !== null && ts <= now;
-  return `<div class="item">
+  return `<div class="item${done ? " done" : ""}">
             <span class="k">⏰ 竞彩停售${done ? "（已停售）" : ""}</span>
             <span class="v">${fmtDate(end)}</span>
             <span class="sub">${esc(day.weekday)} ${esc(day.business_date)} · 共 ${day.count} 场</span>
