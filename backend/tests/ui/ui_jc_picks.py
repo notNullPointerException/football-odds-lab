@@ -202,7 +202,7 @@ def desktop():
               const labels=[...td.querySelectorAll('.jc-eu .odd .o-k')]
                 .map(x=>x.textContent.trim());
               if (!tag || vals.join('|') !== want.join('|')) bad++;
-              if (labels.join('|') !== '主胜|平|客胜') labelBad++;
+              if (labels.join('|') !== '胜|平|负') labelBad++;
               const hadOdd=r.querySelector('td[data-label="胜平负"] .odd .o-odds');
               const euOdd=td.querySelector('.jc-eu .odd .o-odds');
               const hadLab=r.querySelector('td[data-label="胜平负"] .odd .o-k');
@@ -226,7 +226,7 @@ def desktop():
               eu["bad"] == 0 and eu["shown"] == eu["withEu"]
               and eu["rows"] == eu["n"], eu)
         check("让球格排在欧赔前面（让胜在欧赔上面）", eu["orderBad"] == 0, eu)
-        check("欧赔也标主胜/平/客胜，字体与竞彩对齐",
+        check("欧赔也标胜/平/负，字体与竞彩对齐",
               eu["labelBad"] == 0 and eu["fontBad"] == 0, eu)
         # 让球线必须压在让胜上方，不能落在赔率行下面。
         hl = pg.js("""(() => {
@@ -409,7 +409,7 @@ def mobile():
           const meta=document.querySelector('#jc-meta');
           const mr=meta.getBoundingClientRect();
           const dr=document.querySelector('#jc-dl').getBoundingClientRect();
-          const rr=document.querySelector('#jc-refresh').getBoundingClientRect();
+          const bar=document.querySelector('#tab-jc .bar').getBoundingClientRect();
           const day=currentJcDay()||{};
           return {
             labels:items.map(x=>(x.querySelector('.k')?.textContent||'').trim()),
@@ -418,8 +418,7 @@ def mobile():
             vis:items.map(x=>getComputedStyle(x).display !== 'none'),
             metaW:Math.round(mr.width), metaTxt:meta.textContent.replace(/\\s+/g,' ').trim(),
             metaBelow:mr.top >= dr.bottom - 1,
-            metaAboveRefresh:mr.bottom <= rr.top + 1,
-            metaRight:Math.round(mr.right), refreshRight:Math.round(rr.right),
+            metaRight:Math.round(mr.right), barRight:Math.round(bar.right),
             clipped:meta.scrollWidth > meta.clientWidth + 1,
             vw:innerWidth, docW:document.documentElement.scrollWidth
           };
@@ -432,10 +431,10 @@ def mobile():
               and "下一场截止" in (md.get("labels") or ["", ""])[1]
               and "胜负14" not in "".join(md.get("labels") or [])
               and bool(expect) and expect in (md.get("texts") or [""])[0], (md, expect))
-        check("手机端更新时间在刷新按钮上方且完整可见",
+        check("手机端更新时间完整可见且靠右",
               bool(md) and md["metaW"] >= 50
-              and md["metaAboveRefresh"] and not md["clipped"]
-              and abs(md["metaRight"] - md["refreshRight"]) <= 2
+              and not md["clipped"]
+              and md["metaRight"] <= md["barRight"] + 1
               and "更新" in md["metaTxt"] and md["docW"] <= md["vw"], md)
         check("手机端精选卡收起（首屏只留核心三样）",
               pg.wait("!!document.querySelector('#jc-out .rtable tbody tr')", 10) and
@@ -468,7 +467,7 @@ def mobile():
             if (!hhad || cells.indexOf(hhad) > cells.indexOf(td)) orderBad++;
             const labels=[...td.querySelectorAll('.jc-eu .odd .o-k')]
               .map(x=>x.textContent.trim());
-            if (labels.join('|') !== '主胜|平|客胜') labelBad++;
+            if (labels.join('|') !== '胜|平|负') labelBad++;
             const odds=[...had?.querySelectorAll('.odds-jc .odd') || []];
             const eus=[...td.querySelectorAll('.jc-eu .odd')];
             if (odds.length === 3 && eus.length === 3) {
@@ -487,7 +486,7 @@ def mobile():
         })()""")
         check("手机端欧赔独立一格、有数据都带「欧」标记",
               me["cells"] == me["n"] and me["tags"] == me["withEu"], me)
-        check("手机端让球在欧赔上面、欧赔标主胜/平/客胜",
+        check("手机端让球在欧赔上面、欧赔标胜/平/负",
               me["orderBad"] == 0 and me["labelBad"] == 0, me)
         check("手机端欧赔三项分别对齐竞彩主胜/平/客胜",
               me["alignN"] >= 3 and me["worst"] <= 1, me)

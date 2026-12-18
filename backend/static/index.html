@@ -388,7 +388,7 @@
   .fid{font-size:11px;font-weight:400;color:var(--dim);letter-spacing:.3px}
   .off{color:var(--dim2);font-size:12px}
   /* 停售 / 截止 —— 整页最该被看见的东西，红色大字。两个盘口页共用。
-     2026-12-08：并进顶部状态栏并靠左，刷新按钮仍留在状态栏最右侧。 */
+     2026-12-08：并进顶部状态栏并靠左；盘口自动刷新，不再放刷新按钮。 */
   .dl{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:0;padding:7px 11px;
       background:rgba(255,95,109,.07);border:1px solid rgba(255,95,109,.28);border-radius:9px}
   .dl-body{display:flex;align-items:center;gap:24px;flex-wrap:wrap;min-width:0;flex:1}
@@ -398,7 +398,8 @@
          font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
   .dl .sub{font-size:11.5px;color:var(--dim2)}
   .bar .dl .sub{display:none}          /* 副行在表格里都有，状态栏只留截止时间 */
-  /* 竞彩/胜负14的截止框统一尺寸：都排两格，宽高一致（2026-12-16 用户要求）。 */
+  /* 竞彩/胜负14的截止框统一尺寸：都排两格，宽高一致（2026-12-16 用户要求）。
+     盘口每 2 分钟自动刷新，状态栏不再放「刷新」按钮。 */
   #jc-dl,#sfc-dl{width:318px;max-width:100%}
   #jc-dl .item,#sfc-dl .item{flex:1}
   /* 胜负14场「切换期号」——与竞彩销售日同一套按钮，桌面换行、手机横向滚动 */
@@ -412,8 +413,8 @@
   .dl.done .v{color:var(--dim2)}      /* 已过期就不再喊红，免得误导 */
   /* 单个格子过期：只灰这一格。还有下一场在售时整条红框继续保留。 */
   .dl .item.done .v{color:var(--dim2)}
-  .dl.empty{display:none}              /* 没有截止数据时整条收起，刷新按钮仍在状态栏右侧 */
-  /* 更新时间压在刷新按钮上方，二者靠右成一组；红条仍在最左。 */
+  .dl.empty{display:none}              /* 没有截止数据时整条收起 */
+  /* 更新时间靠右；红条仍在最左。 */
   #tab-jc .jc-bar-side{display:flex;flex-direction:column;align-items:flex-end;
                        gap:4px;margin-left:auto;min-width:0}
   #tab-jc #jc-meta{max-width:100%;margin:0;text-align:right;
@@ -611,12 +612,11 @@
        介绍卡已整体移除（PC 也不放）；合规全文在「关于」页，
        标题栏仍保留一行小字。状态栏、截止条、日期按钮全部压成紧凑单行。 */
     #tab-jc .bar{padding:8px 8px;gap:8px;border-radius:8px}
-    /* 更新压在刷新上方，整组靠右；红条再宽也不会把更新时间挤没。 */
+    /* 更新时间靠右；红条再宽也不会把更新时间挤没。 */
     #tab-jc .jc-bar-side{flex:0 0 auto}
     #tab-jc #jc-meta{font-size:11px;line-height:1.4}
     #jc-meta .m-full{display:none}
     #jc-meta .m-short{display:inline}
-    #jc-refresh{padding:5px 12px;font-size:12px;flex:0 0 auto}
     /* 手机首屏两格：竞彩停售 + 下一场截止。红框整体再往左挪，
        贴到状态条内沿，红字跟着一起左移（2026-12-16 用户要求）。
        竞彩/胜负14共用同一宽度，两个页面的红框大小一致。 */
@@ -664,7 +664,7 @@
               white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     #sfc-meta .m-full{display:none}
     #sfc-meta .m-short{display:inline}
-    #sfc-run,#sfc-refresh{padding:5px 10px;font-size:12px;flex:0 0 auto}
+    #sfc-run{padding:5px 10px;font-size:12px;flex:0 0 auto}
     #sfc-dl{padding:6px 8px;margin:0 0 0 -8px}
     #sfc-dl .dl-body{gap:12px}
     #sfc-dl .k{font-size:10px}
@@ -728,17 +728,17 @@
     .sfc-ticket-chip{padding:3px 6px;font-size:11.5px}
     .sfc-review-item{padding:9px 10px}
   }
-  /* 胜负14场手机状态栏：预测14+刷新和停售条同一行（2026-12-17 用户要求）。
+  /* 胜负14场手机状态栏：预测14和停售条同一行。
      350px 以下仍允许换行，避免日期/倒计时被挤断。 */
   @media(min-width:350px) and (max-width:720px){
     #tab-sfc .bar{flex-wrap:nowrap}
     #tab-sfc .bar-actions{flex:0 0 auto;flex-wrap:nowrap;gap:6px}
-    #sfc-run,#sfc-refresh{padding:5px 8px;font-size:11.5px}
-    #sfc-dl{width:auto;max-width:318px;flex:1 1 220px;min-width:0;
-            padding:5px 6px;margin:0 0 0 -8px}
-    #sfc-dl .dl-body{gap:6px}
-    #sfc-dl .k{font-size:9px}
-    #sfc-dl .v{font-size:clamp(14px,4vw,17px);white-space:nowrap}
+    #sfc-run{padding:5px 8px;font-size:11.5px}
+    #sfc-dl{width:auto;max-width:284px;flex:1 1 220px;min-width:0;
+            padding:6px 8px;margin:0 0 0 -8px;gap:10px}
+    #sfc-dl .dl-body{gap:12px}
+    #sfc-dl .k{font-size:10px}
+    #sfc-dl .v{font-size:18px;white-space:nowrap}
   }
   @media(max-width:480px){
     /* 手机上导航会折成 2~3 行；再 sticky 就等于永久占掉 1/4 屏幕，改成随页面滚走 */
@@ -1097,15 +1097,12 @@
   
   <section id="tab-jc">
     <div class="bar">
-      <!-- 红条在左、状态文字居中、刷新固定在右 -->
+      <!-- 红条在左、更新时间靠右 -->
       <div class="dl" id="jc-dl">
         <div class="dl-body" id="jc-dl-body"></div>
       </div>
       <div class="jc-bar-side">
         <span class="hint" id="jc-meta">加载中 …</span>
-        <div class="bar-actions">
-          <button class="act" id="jc-refresh" type="button">刷新</button>
-        </div>
       </div>
     </div>
     <div id="jc-picks"></div>
@@ -1116,7 +1113,7 @@
   
   <section id="tab-sfc" hidden>
     <div class="bar">
-      <!-- 红条在左、刷新固定在右；原来的状态文字与期号重复，隐藏 -->
+      <!-- 红条在左；原来的状态文字与期号重复，隐藏 -->
       <div class="dl" id="sfc-dl">
         <div class="dl-body" id="sfc-dl-body">
           <div class="item">
@@ -1133,7 +1130,6 @@
       <div class="bar-actions">
         <button class="act" id="sfc-run" style="display:none;"
           title="仅管理员可运行；公共结果在停售前 1 小时自动公布">预测14</button>
-        <button class="act" id="sfc-refresh" type="button">刷新</button>
       </div>
     </div>
     <!-- 期号切换：默认隐藏，登录用户拉到最近期号后显示；本机/管理员可直接回看往期 -->
@@ -2020,6 +2016,9 @@ function renderRecord(d, opts = {}) {
 
 /* ---------------- Tab 切换 ---------------- */
 let activeTab = "jc";
+/* 盘口自动刷新：页面可见且停留在竞彩/胜负14 时，每 2 分钟静默拉一次。
+   只是「到点检查」，真正请求仍受各 tab 的 inflight 锁和弹窗/预测状态保护。 */
+const ODDS_AUTO_REFRESH_MS = 2 * 60 * 1000;
 function tabLabel(name) {
   const b = document.querySelector(`nav button[data-tab="${name}"]`);
   return (b && b.textContent.trim())
@@ -2040,7 +2039,7 @@ function switchTab(name) {
     // 只认「首次进页」会让用户一直看到旧票。
     if (!sfc.loaded) loadSfc(false);
     else if (!sfc.selected) loadSfcCurrent();
-    // 期号列表 5 分钟内复用；新一期开售后最多延迟 5 分钟出现，点刷新可强制拉最新。
+    // 期号列表 5 分钟内复用；新一期开售后最多延迟 5 分钟出现在期号条里。
     loadSfcIssues(false);
   }
   if (name === "history" && !state.loaded) loadHistory(1);
@@ -2050,8 +2049,45 @@ function switchTab(name) {
     if (window.loadAdminUsers) window.loadAdminUsers();
   }
   activeTab = name;
+  // 切回来时如果盘口已经超过 2 分钟没拉，立刻补一次；没超过就等定时检查。
+  refreshVisibleOdds();
   // 只在真的切换时记一条「浏览」，同一菜单反复点不刷屏。
   if (changed) trackClick("浏览：" + tabLabel(name), "nav");
+}
+
+/* 盘口自动刷新：只刷新当前可见的 tab。
+   - 竞彩：/api/jc/matches.js 整包（含竞彩胜平负、让球、500 欧赔）
+   - 胜负14：当前期 /api/sfc/matches（含体彩盘、欧赔/Pinnacle）
+   - 正在看往期存档 / 另一期在售：只刷新在售那期，存档不碰
+   下面这些情况一律跳过，避免打断用户：
+   - 页面在后台、不在竞彩/胜负14 tab
+   - 单场预测/批量预测进行中
+   - 通用弹窗打开中
+   自动刷新走正常缓存路径，不传 refresh=true，不打上游。 */
+function refreshVisibleOdds() {
+  if (document.hidden) return;
+  if (typeof predicting !== "undefined" && predicting) return;
+  if (sfc.running) return;
+  const modal = document.getElementById("custom-modal");
+  if (modal && modal.style.display === "flex") return;
+
+  if (!$("#tab-jc").hidden) {
+    if (jc.loaded && !jc.inflight &&
+        Date.now() - jc.fetchedAt >= ODDS_AUTO_REFRESH_MS) {
+      loadJc(false);
+    }
+    return;
+  }
+  if (!$("#tab-sfc").hidden && sfc.loaded && !sfc.inflight) {
+    if (!sfc.selected) {
+      if (Date.now() - sfc.fetchedAt >= ODDS_AUTO_REFRESH_MS) loadSfc(false);
+    } else if (sfcIsLiveIssue(sfc.selected)) {
+      const at = sfc.liveFetchedAt[sfc.selected] || 0;
+      if (Date.now() - at >= ODDS_AUTO_REFRESH_MS) {
+        loadSfcLiveIssue(sfc.selected, false);
+      }
+    }
+  }
 }
 /* 进「预测比赛」页的两类入口都要过会员门槛（ensureMember）：
    没登录 → 登录页；登录了但没会员 → 个人中心充值页（/center.html）。
@@ -2073,7 +2109,7 @@ async function loadIntoPredict(fid) {
 
 /* ---------------- 赛事实时盘口（唯一数据源：赛事官方接口） ----------------
    口径：赛事挂几场就显示几场，不筛选、不排序、不推断。                */
-const jc = { loaded: false, day: 0, payload: null, inflight: false };
+const jc = { loaded: false, day: 0, payload: null, inflight: false, fetchedAt: 0 };
 
 /* 历史卡没有队徽图，改用页面已有的联赛识别色做左侧色条。
    颜色只从当前盘口 payload 和下面这张静态表里取，纯本地 CSS，
@@ -2139,8 +2175,8 @@ async function loadJc(force) {
   if (jc.inflight) return;
   const out = $("#jc-out");
   const meta = $("#jc-meta");
+  jc.fetchedAt = Date.now();
   jc.inflight = true;
-  $("#jc-refresh").disabled = true;
   if (!jc.payload) {
     const cached = force ? null : readBoot(bootKey("jc"));
     if (cached) {
@@ -2163,7 +2199,7 @@ async function loadJc(force) {
   try {
     // 普通加载走 .js 别名：Cloudflare 免费套餐按扩展名缓存，切 tab 直接命中边缘；
     // 2 分钟一个 URL 桶，避免浏览器被 CDN 改写的 4h Cache-Control 困在旧盘；
-    // 手动刷新仍走不带后缀的接口，确保穿透 CDN 和 SWR 缓存。
+    // force 走不带后缀的接口，穿透 CDN 和 SWR 缓存；自动刷新不走 force。
     const bucket = Math.floor(Date.now() / 120000);
     const url = force ? "/api/jc/matches?refresh=true"
                       : `/api/jc/matches.js?v=${bucket}`;
@@ -2173,7 +2209,7 @@ async function loadJc(force) {
       dropBoot(bootKey("jc"));
       out.innerHTML = `<div class="empty">当前没有可分析的赛事</div>`;
       $("#jc-days").innerHTML = "";      // 清掉上一次的销售日按钮，避免残留下可点
-      // 截止条只剩「刷新」：清掉上一批的截止时间，不能连按钮一起 innerHTML 清掉
+      // 清掉上一批的截止时间（没有数据时红条整体收起）
       jc.payload = null;                 // 否则 30s 的 tick 会拿旧数据把截止条画回来
       paintJcDeadline();                 // 清掉上一批的截止条
       $("#jc-picks").innerHTML = "";     // 精选跟着盘口走，没有盘口就没有精选
@@ -2210,7 +2246,6 @@ async function loadJc(force) {
     meta.textContent = "赛事接口异常";
   } finally {
     jc.inflight = false;              // 提前 return 的路径也会走到这里，锁不会卡死
-    $("#jc-refresh").disabled = false;
   }
 }
 
@@ -2656,8 +2691,6 @@ function startDlTick() {
   }, 30000);
 }
 
-$("#jc-refresh").onclick = () => loadJc(true);
-
 /* ---------------- 多场预测（传统足彩 14 场） ----------------
    和竞彩是【两个彩种】：玩法只有胜平负、没有让球线，一期固定 14 场。
    口径同样是「赛事挂几场显示几场」，不筛选不推断。
@@ -2670,6 +2703,7 @@ $("#jc-refresh").onclick = () => loadJc(true);
 // 归一化过的 np 已经丢了大半字段，所以必须另外留一份原始 body。
 const sfc = {
   loaded: false, payload: null, inflight: false, tick: null, st: {}, raw: {}, full: new Set(),
+  fetchedAt: 0, liveFetchedAt: {},
   // 2026-12-08 期号切换：issues=最近期号元数据；selected=null 表示官网当前期，字符串表示
   // 看往期存档或另一期在售数据；archived=当前选中的往期存档；archivedSeq 丢掉过期响应。
   issues: [], issuesLoaded: false, issuesInflight: false, issuesAt: 0,
@@ -2899,8 +2933,7 @@ function showSfcLiveIssue(issue) {
 
 async function loadSfcLiveIssue(issue, force) {
   const my = ++sfc.liveSeq;
-  const btn = $("#sfc-refresh");
-  if (btn) btn.disabled = true;
+  sfc.liveFetchedAt[issue] = Date.now();
   try {
     const res = await api(`/api/sfc/live/${encodeURIComponent(issue)}` +
                           (force ? "?refresh=true" : ""));
@@ -2929,8 +2962,6 @@ async function loadSfcLiveIssue(issue, force) {
       out.innerHTML = `<div class="err">第 ${esc(issue)} 期在售数据加载失败\n${esc(e.message)}</div>`;
     }
     paintSfcDeadline();
-  } finally {
-    if (my === sfc.liveSeq && btn) btn.disabled = false;
   }
 }
 
@@ -2983,8 +3014,6 @@ function showSfcArchived(issue) {
 
 async function loadSfcArchivedIssue(issue) {
   const my = ++sfc.archivedSeq;
-  const btn = $("#sfc-refresh");
-  if (btn) btn.disabled = true;
   try {
     const res = await api(`/api/sfc/issue/${encodeURIComponent(issue)}`);
     if (my !== sfc.archivedSeq || sfc.selected !== issue) return;
@@ -3006,8 +3035,6 @@ async function loadSfcArchivedIssue(issue) {
       out.innerHTML = `<div class="err">第 ${esc(issue)} 期存档加载失败\n${esc(e.message)}</div>`;
     }
     paintSfcDeadline();
-  } finally {
-    if (my === sfc.archivedSeq && btn) btn.disabled = false;
   }
 }
 
@@ -3051,8 +3078,8 @@ async function loadSfc(force) {
   if (sfc.inflight) return;           // 同赛事页：挡住来回切 tab 的请求堆积
   const out = $("#sfc-out");
   const meta = $("#sfc-meta");
+  sfc.fetchedAt = Date.now();
   sfc.inflight = true;
-  $("#sfc-refresh").disabled = true;
   if (!sfc.payload && !sfc.selected) {
     const cached = force ? null : readBoot(bootKey("sfc"));
     if (cached) {
@@ -3069,7 +3096,7 @@ async function loadSfc(force) {
 
   try {
     // 游客走 .guest.js：只含公开盘口，Cloudflare 边缘可缓存；带 token 的登录态
-    // 仍走原接口（个性化响应不放进公共缓存），手动刷新也一样穿透缓存。
+    // 仍走原接口（个性化响应不放进公共缓存）；force 同理穿透缓存。
     // 和竞彩一样按 2 分钟 URL 桶，避免 CDN 的 4h 浏览器缓存把旧盘留住。
     const hasToken = !!localStorage.getItem("token");
     const bucket = Math.floor(Date.now() / 120000);
@@ -3090,7 +3117,7 @@ async function loadSfc(force) {
         return;
       }
       out.innerHTML = `<div class="empty">赛事当前没有挂出的多场预测场次</div>`;
-      // 只隐藏截止内容，保留红条里的「刷新」按钮
+      // 只隐藏截止内容
       const dl = $("#sfc-dl");
       if (dl) dl.classList.add("empty");
       const cur = $("#sfc-current");
@@ -3133,7 +3160,6 @@ async function loadSfc(force) {
     loadSfcCurrent();
   } finally {
     sfc.inflight = false;
-    $("#sfc-refresh").disabled = false;
   }
 }
 
@@ -3272,7 +3298,7 @@ function renderSfcBody(payload, opts) {
                 title="在「预测」页跑这场">${esc(m.no)}</a>`
           : esc(m.no));
 
-    // 模型分析那一格。状态存在 sfc.st 里而不是闭包变量里 —— 页面重画（刷新按钮 /
+    // 模型分析那一格。状态存在 sfc.st 里而不是闭包变量里 —— 页面重画（自动刷新 /
     // 切销售日）时正在跑的场次必须继续转圈，不能变回「未跑」。
     const st = m.fixture_id ? sfc.st[m.fixture_id] : null;
     // 有完整数据才给入口；转圈/失败期间不给。整个格子都可点，
@@ -3355,7 +3381,7 @@ function renderSfcBody(payload, opts) {
   paintSfcDeadline();
   startDlTick();
   // 本期复式是“预测14”的结果面板，跟着表格一起刷新：
-  // 批量跑完 / 单场补跑 / 进页 / 点刷新，都会重新按最新 predictions 组合。
+  // 批量跑完 / 单场补跑 / 进页 / 自动刷新，都会重新按最新 predictions 组合。
   // 另一期在售数据只做浏览，不加载/覆盖本期的公共结果。
   if (!o.liveAlt) loadSfcCurrent();
 }
@@ -3382,7 +3408,7 @@ function paintSfcDeadline() {
   if (!box || !tv || !sub) return;
   const d = sfcDeadlineInfo();
   if (!d || !d.sale_end) {                 // 没给停售时间就不硬编，只收内容
-    box.classList.add("empty");            // 刷新按钮还要留在状态栏里
+    box.classList.add("empty");            // 没有截止数据时整条收起
     box.removeAttribute("title");
     return;
   }
@@ -3422,12 +3448,6 @@ function startSfcDlClock() {
   }, 1000);
 }
 startSfcDlClock();
-
-$("#sfc-refresh").onclick = () => {
-  if (!sfc.selected) loadSfc(true);
-  else if (sfcIsLiveIssue(sfc.selected)) loadSfcLiveIssue(sfc.selected, true);
-  else loadSfcArchivedIssue(sfc.selected);
-};
 
 /* 格子上的「重跑」在容器上委托一次就够（#sfc-out 本身从不被替换，只换它的 innerHTML）。
    不放进 renderSfc 里绑：renderSfc 在「没有场次」时会提前 return，绑在函数末尾就会漏绑，
@@ -5251,6 +5271,11 @@ $("#h-q").onkeydown = ev => {
 /* ---------------- 启动：默认落在赛事页（每天的入口） ---------------- */
 // showNet removed
 loadJc(false);
+// 盘口自动刷新：每 15 秒检查一次，到 2 分钟才真正发请求；后台标签页不跑。
+setInterval(refreshVisibleOdds, 15000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshVisibleOdds();
+});
 // 预取胜负14场：用户切 tab 时直接用已经拿到的数据，不再等首包。
 // 失败无副作用，loadSfc 自己会回退到本地缓存/错误提示。
 setTimeout(() => { if (!sfc.loaded) loadSfc(false); }, 250);
