@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta
 from loguru import logger
 from sqlalchemy import bindparam, text
 
-from app.services import jc_eu_store_service
+from app.services import jc_eu_store_service, team_search_service
 from app.services.jc_play_service import evaluate_plays
 
 # 比分形如 "2:1"；体彩对取消/延期场次会给空或非数字。
@@ -691,7 +691,8 @@ def upsert_rows(db, rows: list, batch: int = 1000) -> int:
     return n
 
 
-def _where(start, end, league, q, settled=False, model_ids=None) -> tuple[str, dict]:
+def _where(start, end, league, q, settled=False, model_ids=None,
+           q_fragments=None, q_exact=False) -> tuple[str, dict]:
     cond, params = [], {}
     if start:
         cond.append("match_date >= :start")
@@ -703,8 +704,20 @@ def _where(start, end, league, q, settled=False, model_ids=None) -> tuple[str, d
         cond.append("league = :league")
         params["league"] = league
     if q:
-        cond.append("(home LIKE :q OR away LIKE :q OR league LIKE :q OR match_num LIKE :q)")
-        params["q"] = f"%{q}%"
+        # 短名/英文先由 team_search_service 扩成全称；命中人工别名时原词不再参与，
+        # 避免「曼联」把「安曼联」这类无关球队一起带出来。
+        frags = list(dict.fromkeys(x for x in (q_fragments or []) if x))
+        if q_exact and frags:
+            terms = [(t, False) for t in frags]
+        else:
+            terms = [(q, True)] + [(t, False) for t in frags if t != q]
+        parts = []
+        for i, (term, with_num) in enumerate(terms):
+            key = f"q{i}"
+            params[key] = f"%{term}%"
+            fields = ["home", "away", "league"] + (["match_num"] if with_num else [])
+            parts.append("(" + " OR ".join(f"{f} LIKE :{key}" for f in fields) + ")")
+        cond.append("(" + " OR ".join(parts) + ")")
     if settled:
         cond.append("result IS NOT NULL")
     if model_ids is not None:
@@ -857,8 +870,11 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
     try:
         ensure_once(db)
         coverage = model_coverage(db)
+        q_frags, q_exact = team_search_service.expand(
+            db, q, "jc_history_matches") if q else ([], False)
         where, params = _where(start, end, league, q, settled,
-                               coverage["ids"] if model_only else None)
+                               coverage["ids"] if model_only else None,
+                               q_fragments=q_frags, q_exact=q_exact)
         total = db.execute(
             text(f"SELECT COUNT(*) FROM jc_history_matches{where}"), params).scalar() or 0
 

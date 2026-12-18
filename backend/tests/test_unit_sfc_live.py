@@ -246,14 +246,24 @@ class SfcLiveIssuesUnitTest(unittest.TestCase):
 
         fake_infos = [{"fixture_id": None, "kickoff": None,
                        "fixture_match": None} for _ in range(14)]
-        with patch.object(sfc, "_http_json", side_effect=fake_http), \
-             patch.object(sfc, "_jc_link_map", return_value=fake_infos), \
-             patch.object(sfc, "_pred_rows", return_value={}):
-            p = sfc._build_payload(live_issues=True)
+        sfc._live_cache.clear()
+        try:
+            with patch.object(sfc, "_http_json", side_effect=fake_http), \
+                 patch.object(sfc, "_jc_link_map", return_value=fake_infos), \
+                 patch.object(sfc, "_pred_rows", return_value={}):
+                p = sfc._build_payload(live_issues=True)
+            seeded = sfc._live_cache.get("26181")
+        finally:
+            sfc._live_cache.clear()
 
         self.assertEqual(p["issue"], "26180")
         self.assertEqual([x["issue"] for x in p["live_issues"]], ["26180", "26181"])
         self.assertEqual(p["live_issues"][1]["sale_end"], "2026-12-10 22:00:00")
+        # 另一期的完整 payload 必须顺手进切期缓存，点过去不再重复拉上游。
+        self.assertIsNotNone(seeded)
+        self.assertEqual(seeded["payload"]["issue"], "26181")
+        self.assertFalse(seeded["eu_ready"])
+        self.assertEqual(len(seeded["payload"]["matches"]), 14)
 
 
 class SfcLivePayloadCacheTest(unittest.TestCase):
@@ -261,9 +271,11 @@ class SfcLivePayloadCacheTest(unittest.TestCase):
 
     def setUp(self):
         sfc._live_cache.clear()
+        sfc._live_building.clear()
 
     def tearDown(self):
         sfc._live_cache.clear()
+        sfc._live_building.clear()
 
     @staticmethod
     def _payload(issue="26187"):
@@ -350,6 +362,69 @@ class SfcLivePayloadCacheTest(unittest.TestCase):
 
         self.assertGreaterEqual(sfc._live_cache["26187"]["at"] - t0, 0.04)
 
+    def test_swr_serves_stale_immediately_and_refreshes_in_background(self):
+        """swr=1：过期缓存先秒回，后台重建写回；前端不能收到 stale 故障标记。"""
+        old = self._payload()
+        sfc._live_cache["26187"] = {"at": time.time() - sfc._LIVE_TTL - 30,
+                                    "payload": old, "eu_ready": False}
+        new = self._payload()
+        built = []
+
+        def fake_build(issue, with_eu=False):
+            built.append(issue)
+            return new
+
+        async def scenario():
+            with patch.object(sfc, "_build_payload", side_effect=fake_build):
+                t0 = time.time()
+                payload, flags = await sfc._live_payload("26187", swr=True)
+                elapsed = time.time() - t0
+                for _ in range(100):
+                    if sfc._live_cache["26187"]["payload"] is new:
+                        break
+                    await asyncio.sleep(0.01)
+            return payload, flags, elapsed
+
+        payload, flags, elapsed = asyncio.run(scenario())
+
+        self.assertLess(elapsed, 0.05)          # 不现场等上游，直接回旧数据
+        self.assertIs(payload, old)
+        self.assertTrue(flags["cached"])
+        self.assertTrue(flags["refreshing"])
+        self.assertFalse(flags.get("stale"))    # 不是故障，前端别弹提示
+        self.assertEqual(built, ["26187"])
+        self.assertIs(sfc._live_cache["26187"]["payload"], new)
+        self.assertFalse(sfc._live_cache["26187"]["eu_ready"])
+
+    def test_swr_too_old_payload_still_rebuilds_sync(self):
+        """旧到超过 _LIVE_STALE_MAX 的盘不能再垫给用户，宁可同步重建。"""
+        old = self._payload()
+        sfc._live_cache["26187"] = {
+            "at": time.time() - sfc._LIVE_STALE_MAX - 1,
+            "payload": old, "eu_ready": False}
+        new = self._payload()
+        with patch.object(sfc, "_build_payload", return_value=new) as build:
+            payload, flags = asyncio.run(sfc._live_payload("26187", swr=True))
+
+        build.assert_called_once_with("26187", with_eu=False)
+        self.assertIs(payload, new)
+        self.assertFalse(flags["cached"])
+        self.assertFalse(flags.get("refreshing"))
+
+    def test_refresh_bypasses_swr(self):
+        """refresh=true 必须现场重建，不能拿旧缓存糊弄。"""
+        sfc._live_cache["26187"] = {"at": time.time() - sfc._LIVE_TTL - 5,
+                                    "payload": self._payload(),
+                                    "eu_ready": False}
+        new = self._payload()
+        with patch.object(sfc, "_build_payload", return_value=new) as build:
+            payload, flags = asyncio.run(
+                sfc._live_payload("26187", refresh=True, swr=True))
+
+        build.assert_called_once_with("26187", with_eu=False)
+        self.assertIs(payload, new)
+        self.assertFalse(flags["cached"])
+
     def test_stale_cache_is_returned_when_build_fails(self):
         old = self._payload()
         sfc._live_cache["26187"] = {"at": 0, "payload": old,
@@ -360,6 +435,29 @@ class SfcLivePayloadCacheTest(unittest.TestCase):
 
         self.assertTrue(flags["stale"])
         self.assertEqual(payload["issue"], "26187")
+
+    def test_prewarm_does_not_overwrite_fresh_eu_ready_entry(self):
+        old = self._payload()
+        old["matches"][0]["eu"] = {"h": 1.9, "d": 3.2, "a": 4.1}
+        sfc._live_cache["26187"] = {"at": time.time(), "payload": old,
+                                    "eu_ready": True}
+
+        sfc._seed_live_cache("26187", self._payload())
+
+        # 用户已经点过并补过欧赔：不能被一份没挂欧赔的预构建顶掉。
+        self.assertIs(sfc._live_cache["26187"]["payload"], old)
+        self.assertTrue(sfc._live_cache["26187"]["eu_ready"])
+
+    def test_prewarm_replaces_expired_entry(self):
+        old = self._payload()
+        sfc._live_cache["26187"] = {"at": time.time() - sfc._LIVE_TTL - 1,
+                                    "payload": old, "eu_ready": True}
+        new = self._payload()
+
+        sfc._seed_live_cache("26187", new)
+
+        self.assertIs(sfc._live_cache["26187"]["payload"], new)
+        self.assertFalse(sfc._live_cache["26187"]["eu_ready"])
 
 
 if __name__ == "__main__":

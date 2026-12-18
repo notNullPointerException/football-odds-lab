@@ -1,5 +1,5 @@
 """竞彩历史（历史分析）UI 冒烟：菜单/分类命名、卡片布局、市场/模型块、汇总、筛选、手机布局。"""
-import base64, json, os, re, subprocess, sys, time, urllib.request
+import base64, json, os, re, subprocess, sys, time, urllib.parse, urllib.request
 import websocket
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -110,6 +110,22 @@ def open_jc_history(pg):
     pg.goto("/")
     if not pg.wait("!!document.querySelector('nav button[data-tab=history]')", 15):
         return False
+    hdr = pg.js("""(() => {
+      const h = document.querySelector('.hdr-hint');
+      if (!h) return null;
+      const r = h.getBoundingClientRect();
+      const h1 = document.querySelector('header h1').getBoundingClientRect();
+      return {txt: h.textContent.trim(), h: r.height,
+              fs: parseFloat(getComputedStyle(h).fontSize),
+              inBrand: !!h.parentElement && h.parentElement.classList.contains('brand'),
+              brandHasH1: !!(h.parentElement && h.parentElement.querySelector('h1')),
+              top: r.top, h1b: h1.bottom};
+    })()""")
+    check("顶部合规小字缩短为一行并位于分析台标题正下方",
+          bool(hdr) and hdr["txt"] == "仅供体育数据分析与模型研究，不提供彩票销售和博彩服务"
+          and hdr["h"] <= hdr["fs"] * 2.2
+          and hdr["inBrand"] and hdr["brandHasH1"]
+          and hdr["top"] >= hdr["h1b"] - 1, hdr)
     time.sleep(1.2)   # 等动态菜单/事件绑定完成
     pg.js("document.querySelector('nav button[data-tab=history]').click(); 1")
     if not pg.wait("!document.getElementById('tab-history').hidden", 5):
@@ -162,6 +178,8 @@ def desktop_test():
           document.body.appendChild(w);
           const d = w.querySelector('details.card');
           const sum = d.querySelector('summary').textContent.replace(/\\s+/g, ' ').trim();
+          // 历史卡正文改为展开时渲染；测试里主动补一次，模拟已展开的卡片。
+          fillLazyDetail(d);
           d.open = true;
           return {
             sum, status: d.dataset.status,
@@ -228,6 +246,22 @@ def desktop_test():
                       ("首选", "复式覆盖", "五项全中",
                        "五项首选全中", "五项复式覆盖"))
               and "8 场有赛前定版" in day_stats["stats"], day_stats["stats"])
+        # 2026-12-18 用户口径：五项命中不再一律白色，按命中率高低上色。
+        color_cls = pg.js("""(() => {
+          const h = document.createElement('div');
+          h.innerHTML = jcDayPlaysStatsHtml({date: "2026-12-15", n: 5, pending: 0,
+            postponed: 0, with_snapshot: 5, covered: {},
+            plays: [{key: "had", label: "胜平负", n: 5, hits: 3, rate: 0.6},
+                    {key: "hhad", label: "让球胜平负", n: 5, hits: 4, rate: 0.8},
+                    {key: "ttg", label: "总进球", n: 5, hits: 2, rate: 0.4},
+                    {key: "crs", label: "波胆", n: 5, hits: 1, rate: 0.2},
+                    {key: "hafu", label: "半全场", n: 5, hits: 2, rate: 0.4}],
+            full: {n: 5, hits: 0, rate: 0}, full_top: {n: 5, hits: 0, rate: 0}});
+          return [...h.querySelectorAll('.five-stat')].map(x => x.className)
+            .map(c => c.replace('five-stat', '').trim());
+        })()""")
+        check("五项命中按命中率上色",
+              color_cls == ["ok", "ok", "warn", "bad", "warn"], color_cls)
         pg.js("document.querySelector('#jc-post-test')?.remove(); 1")
         # 默认首屏是最新几天；新日期可能还没有五项记录。筛到有回放的比赛日取样本，
         # 再清掉筛选继续后面的默认列表检查。
@@ -272,6 +306,19 @@ def desktop_test():
                        && !document.getElementById('h-model')"""))
         search_w = pg.js("document.getElementById('h-q').getBoundingClientRect().width")
         check("搜索框已缩短（<=220px）", bool(search_w) and search_w <= 220, search_w)
+        team_color = pg.js("""(() => {
+          const el = document.querySelector('#history-out .hist-day-cards>.card .teams .vs');
+          if (!el) return null;
+          const probe = document.createElement('span');
+          probe.style.color = 'var(--acc)';
+          document.body.appendChild(probe);
+          const want = getComputedStyle(probe).color;
+          probe.remove();
+          return {got: getComputedStyle(el).color, want};
+        })()""")
+        check("历史竞彩队名改成强调蓝（不再是白色）",
+              bool(team_color) and team_color["got"] == team_color["want"]
+              and team_color["got"] != "rgb(230, 233, 239)", team_color)
         check("每页条数在底部分页区",
               pg.js("""!!document.querySelector('.pager-bar #h-size')
                        && !document.querySelector('.filter-bar #h-size')"""))
@@ -495,6 +542,34 @@ def desktop_test():
         first_league = pg.js("document.querySelector('#history-out details.card summary .tag.acc')?.textContent")
         check("关键词结果显示英超", "英超" in (first_league or ""), first_league)
 
+        # 短名：皇马 -> 皇家马德里（不能只靠子序列，别名表兜底）
+        pg.js("""(() => {
+          const q = document.getElementById('h-q');
+          q.value = '皇马';
+          q.dispatchEvent(new Event('input', {bubbles: true}));
+          return 1;
+        })()""")
+        kw_rm = pg.wait("""(() => {
+          const cs=[...document.querySelectorAll('#history-out details.card')];
+          return cs.length && cs.every(c=>c.textContent.includes('皇家马德里'));
+        })()""", 15)
+        check("关键词=皇马（中文短名）卡片已过滤", bool(kw_rm),
+              pg.js("document.getElementById('h-total').textContent"))
+
+        # 英文：Barcelona -> 巴塞罗那
+        pg.js("""(() => {
+          const q = document.getElementById('h-q');
+          q.value = 'Barcelona';
+          q.dispatchEvent(new Event('input', {bubbles: true}));
+          return 1;
+        })()""")
+        kw_en = pg.wait("""(() => {
+          const cs=[...document.querySelectorAll('#history-out details.card')];
+          return cs.length && cs.every(c=>c.textContent.includes('巴塞罗那'));
+        })()""", 15)
+        check("关键词=Barcelona（英文）卡片已过滤", bool(kw_en),
+              pg.js("document.getElementById('h-total').textContent"))
+
         # 重置回竞彩默认：日期空、不限完赛、不勾模型
         pg.js("document.getElementById('h-reset').click(); 1")
         reset_ok = pg.wait("""(() => {
@@ -524,11 +599,20 @@ def desktop_test():
         loaded = pg.wait("document.querySelectorAll('#history-out details.sfc-issue').length > 0", 20)
         check("胜负14场复盘加载", bool(loaded),
               pg.js("document.querySelectorAll('#history-out details.sfc-issue').length"))
+        caret = pg.js("""(() => {
+          const c = document.querySelector(
+            '#history-out details.sfc-issue summary .caret');
+          if (!c) return null;
+          return {txt: c.textContent.trim(), color: getComputedStyle(c).color};
+        })()""")
+        check("胜负14期卡有白色右三角展开图标",
+              bool(caret) and caret["txt"] == "▶"
+              and caret["color"] == "rgb(230, 233, 239)", caret)
         total_txt = pg.js("document.getElementById('h-total').textContent")
         check("胜负14场期数与接口一致",
               api_total is not None and f"共 {api_total} 期" in (total_txt or ""), (total_txt, api_total))
-        check("胜负14场分类不显示关键词搜索、保留日期",
-              pg.js("""document.getElementById('h-q-fld').hidden
+        check("胜负14场分类也显示关键词搜索、保留日期",
+              pg.js("""!document.getElementById('h-q-fld').hidden
                        && !document.getElementById('h-date').hidden"""))
         # 版式与竞彩历史一致：按停售日分组，左列大字日期
         check("胜负14场按停售日分组且有大字日期",
@@ -543,6 +627,62 @@ def desktop_test():
             got_day = pg.js("document.querySelector('#history-out .hist-day-col b')?.textContent || ''")
             check("胜负14场首个日期=最新一期停售日",
                   want_day[5:] in got_day, (want_day, got_day))
+
+        # 胜负14场也能按期内球队搜索：短名 / 英文都走同一套扩词。
+        def _sfc_search_total(q):
+            try:
+                with urllib.request.urlopen(
+                        BASE + "/api/sfc/issues?page=1&page_size=20&q="
+                        + urllib.parse.quote(q), timeout=20) as r:
+                    return (json.load(r) or {}).get("total")
+            except Exception:
+                return None
+
+        sfc_rm_total = _sfc_search_total("皇马")
+        pg.js("""(() => {
+          const q = document.getElementById('h-q');
+          q.value = '皇马';
+          q.dispatchEvent(new Event('input', {bubbles: true}));
+          return 1;
+        })()""")
+        sfc_rm_ok = pg.wait(
+            "document.getElementById('h-total').textContent.includes(%s)"
+            % json.dumps("共 %s 期" % sfc_rm_total if sfc_rm_total else "共"), 20)
+        check("胜负14关键词=皇马（短名）可搜", bool(sfc_rm_ok and sfc_rm_total),
+              (sfc_rm_total, pg.js("document.getElementById('h-total').textContent")))
+        pg.js("document.querySelector('#history-out details.sfc-issue').open = true; 1")
+        sfc_rm_body = pg.wait("""(() => {
+          const b = document.querySelector('#history-out details.sfc-issue .bd');
+          return !!b && b.textContent.includes('皇马');
+        })()""", 10)
+        check("胜负14皇马搜索结果展开含皇马", bool(sfc_rm_body))
+
+        sfc_en_total = _sfc_search_total("Real Madrid")
+        pg.js("""(() => {
+          const q = document.getElementById('h-q');
+          q.value = 'Real Madrid';
+          q.dispatchEvent(new Event('input', {bubbles: true}));
+          return 1;
+        })()""")
+        sfc_en_ok = pg.wait(
+            "document.getElementById('h-total').textContent.includes(%s)"
+            % json.dumps("共 %s 期" % sfc_en_total if sfc_en_total else "共"), 20)
+        check("胜负14关键词=Real Madrid（英文）可搜",
+              bool(sfc_en_ok and sfc_en_total == sfc_rm_total),
+              (sfc_en_total, sfc_rm_total))
+
+        # 清空关键词，恢复全量视图给后面的复盘断言用。
+        pg.js("""(() => {
+          const q = document.getElementById('h-q');
+          q.value = '';
+          q.dispatchEvent(new Event('input', {bubbles: true}));
+          return 1;
+        })()""")
+        full_ok = pg.wait(
+            "document.getElementById('h-total').textContent.includes(%s)"
+            % json.dumps("共 %s 期" % api_total if api_total else "共"), 20)
+        check("清空胜负14关键词恢复全量", bool(full_ok),
+              pg.js("document.getElementById('h-total').textContent"))
         # 胜负14只展示自己的：不再嵌竞彩预测卡 / 竞彩市场块
         check("胜负14场不再混入竞彩预测卡",
               pg.js("document.querySelectorAll('#history-out .sfc-preds').length") == 0)
@@ -554,7 +694,13 @@ def desktop_test():
         check("历史页不再单独放上一期复盘卡",
               pg.js("document.querySelectorAll('#history-out #sfc-latest').length") == 0)
         check("复盘内容放进可折叠期卡",
-              pg.js("document.querySelectorAll('#history-out details.sfc-issue .sfc-review-item.miss').length") > 0)
+              pg.js("""(() => {
+                // 正文默认延迟渲染；测试先把期卡正文补齐再断言。
+                document.querySelectorAll('#history-out details.sfc-issue')
+                  .forEach(fillLazyDetail);
+                return document.querySelectorAll(
+                  '#history-out details.sfc-issue .sfc-review-item.miss').length > 0;
+              })()"""))
         check("桌面端历史期卡无横向溢出",
               pg.js("document.documentElement.scrollWidth <= window.innerWidth + 1"),
               pg.js("[document.documentElement.scrollWidth, window.innerWidth]"))
@@ -882,8 +1028,11 @@ def desktop_test():
         ref_issue = str((sfc_ref or {}).get("issue") or "")
         ref_card = "#history-out details.sfc-issue[data-issue=%s]" % json.dumps(ref_issue)
         check("找到回测已就绪的历史期卡", bool(ref_issue), ref_issue)
-        n_rows = pg.js("document.querySelector(%s)?.querySelectorAll('.rtable tbody tr').length || 0"
-                       % json.dumps(ref_card))
+        n_rows = pg.js("""(() => {
+          const d = document.querySelector(%s);
+          if (d) fillLazyDetail(d);   // 正文延迟渲染，先补齐再数行
+          return d ? d.querySelectorAll('.rtable tbody tr').length : 0;
+        })()""" % json.dumps(ref_card))
         want_rows = len((sfc_ref or {}).get("matches") or [])
         check("胜负14场回测期明细行数=本期场数", want_rows > 0 and n_rows == want_rows,
               (n_rows, want_rows))
@@ -1074,6 +1223,9 @@ def mobile_test():
               pg.js("document.querySelectorAll('#history-out #sfc-latest').length") == 0)
         # 最新几期可能没有票面；挑页内真正带 14 场复式票的期卡来验证版式。
         has_chips = pg.js("""(() => {
+            // 正文默认延迟渲染；先补齐所有期卡正文再找带 14 场票面的卡。
+            document.querySelectorAll('#history-out details.sfc-issue')
+              .forEach(fillLazyDetail);
             const d=[...document.querySelectorAll('#history-out details.sfc-issue')]
               .find(x=>x.querySelectorAll('.sfc-backtest .sfc-ticket-chip').length===14);
             if (!d) return false;

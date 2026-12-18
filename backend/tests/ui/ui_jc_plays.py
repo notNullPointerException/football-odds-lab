@@ -178,6 +178,18 @@ def run(port, profile, width, mobile):
               model_only["text"][:160])
         check(f"{width}px 五项概率已渲染百分比",
               easy["text"].count("%") >= 17, easy["text"].count("%"))
+        # 2026-12-18 用户口径：赛前推荐项要默认勾选（蓝色方框），不能只给百分比。
+        pre_pick = pg.js("""(() => {
+          const host = document.getElementById('plays-test');
+          return {
+            boxes: host.querySelectorAll('.five-check').length,
+            cells: host.querySelectorAll('.prob.picked,.five-chip.picked,.cell.picked').length,
+            hits: host.querySelectorAll('.prob.hit,.five-chip.hit,.cell.hit').length
+          };
+        })()""")
+        check(f"{width}px 赛前推荐项默认勾选",
+              pre_pick["boxes"] >= 5 and pre_pick["cells"] >= 5
+              and pre_pick["hits"] == 0, pre_pick)
         check(f"{width}px 波胆只有两个比分", len(EASY_PLAYS["crs"]["options"]) == 2)
         check(f"{width}px 页面不横向溢出",
               (easy["sw"] or 0) <= (easy["cw"] or 0) + 1, (easy["sw"], easy["cw"]))
@@ -281,6 +293,8 @@ def run(port, profile, width, mobile):
             result:'3', score:'4:2', line:null, market:null, model:md, prediction:null}};
           const host = document.createElement('div');
           host.innerHTML = renderJcHistoryCard(r, {{}});
+          // 历史卡正文默认延迟渲染；测试里补齐后再读全文。
+          fillLazyDetail(host.querySelector('details'));
           return host.textContent.replace(/\\s+/g,' ').trim();
         }})()""")
         check(f"{width}px 历史无回放但有真实预测时展示五项",
@@ -309,6 +323,8 @@ def run(port, profile, width, mobile):
             prediction:null, frozen:frozenPlays}};
           const host = document.createElement('div');
           host.innerHTML = renderJcHistoryCard(r, {{}});
+          // 历史卡正文默认延迟渲染；测试里补齐后再读全文。
+          fillLazyDetail(host.querySelector('details'));
           return host.textContent.replace(/\\s+/g,' ').trim();
         }})()""")
         check(f"{width}px 历史有 T-30 定版时优先定版",

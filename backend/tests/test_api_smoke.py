@@ -517,7 +517,7 @@ class ApiSmokeTest(unittest.TestCase):
             self.assertLessEqual(t["cost"], 512)
             self.assertEqual(len(t["per_match"]), 14)
             self.assertEqual(len(latest["matches"]), 14)
-            self.assertIn(t.get("odds_src"), ("jc", "mkt", "pinnacle"))
+            self.assertIn(t.get("odds_src"), ("jc", "mkt", "pinnacle", "official"))
             for m in latest["matches"]:
                 self.assertIn(m["review_type"],
                               ("miss", "saved", "ok", "data_gap", "postponed"))

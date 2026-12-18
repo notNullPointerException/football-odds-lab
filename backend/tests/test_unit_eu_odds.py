@@ -181,6 +181,18 @@ class CircuitTest(unittest.TestCase):
             self.assertEqual(eu._load_many(["3"]), {})
             g.assert_not_called()
 
+    def test_partial_success_rate_limit_does_not_trip(self):
+        """一场成功 + 一场 567：成功的照常返回，不能把整列熔断 600s。"""
+        def fake(fid):
+            if fid == "1":
+                return ODDS, None
+            return None, eu._fail(fid, "HTTP567", status=567, rate_limit=True)
+
+        with patch.object(eu, "_fetch_one", side_effect=fake):
+            out = eu._load_many(["1", "2"])
+        self.assertEqual(out, {"1": ODDS})
+        self.assertLessEqual(eu._circuit["until"], time.time())
+
 
 class AttachTest(unittest.TestCase):
     def _days(self):
@@ -326,6 +338,25 @@ class SfcAttachTest(unittest.TestCase):
                                         {"end": "12-18 03:30"}))
         self.assertTrue(eu._sfc_row_ok({}, {"end": "12-18 03:30"}))
         self.assertTrue(eu._sfc_row_ok({"match_date": "2026-12-17"}, {}))
+
+
+class ProxyConfigTest(unittest.TestCase):
+    """500 必须走显式配置的大陆中转，不能读系统代理/环境变量。"""
+
+    def test_explicit_proxy_wins(self):
+        with patch.object(eu.settings, "eu_odds_proxy", "http://eu:3128"), \
+                patch.object(eu.settings, "sporttery_proxy", "http://sp:3128"):
+            self.assertEqual(eu._proxy_url(), "http://eu:3128")
+
+    def test_falls_back_to_sporttery_proxy(self):
+        with patch.object(eu.settings, "eu_odds_proxy", ""), \
+                patch.object(eu.settings, "sporttery_proxy", "http://sp:3128"):
+            self.assertEqual(eu._proxy_url(), "http://sp:3128")
+
+    def test_empty_proxy_means_direct(self):
+        with patch.object(eu.settings, "eu_odds_proxy", ""), \
+                patch.object(eu.settings, "sporttery_proxy", ""):
+            self.assertEqual(eu._proxy_url(), "")
 
 
 if __name__ == "__main__":

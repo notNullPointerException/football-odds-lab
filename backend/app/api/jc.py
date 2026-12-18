@@ -337,6 +337,11 @@ def _build_payload(force: bool = False) -> dict:
         logger.error(f"精选计算失败(盘口不受影响): {type(e).__name__}: {e}")
 
     return {
+        # 上游 lastUpdateTime 是【赔率最后一次变化】的时刻，不是我们拉取的时刻：
+        # 盘口没动时它会一直停在几十分钟前，页面看着像没刷新。状态栏改为显示
+        # fetched_at（本轮构建完成、真正打到上游的时间）；last_update 保留给
+        # 排查/兼容，前端只拿它做 tooltip。
+        "fetched_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "last_update": val.get("lastUpdateTime"),
         "total_count": total,
         "unmatched_count": unmatched,

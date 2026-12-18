@@ -60,7 +60,63 @@ _bg_lock = threading.Lock()
 # 90s：另一期赛事数据变化不快，用户来回切不重打上游；500 欧赔另行补，见
 # _live_payload 的两段式说明。
 _LIVE_TTL = 90.0
+# 切期 SWR：过期后最多还能先垫多久的旧数据（秒）。再老说明离开很久了，
+# 宁可同步重建，也不把十几分钟前的盘口当新盘给用户看。
+_LIVE_STALE_MAX = 300.0
 _live_cache: dict[str, dict] = {}
+_live_building: set[str] = set()
+
+
+def _seed_live_cache(issue: str, payload: dict) -> None:
+    """把主页面已经拉到的附加在售期完整 payload 预填进切期缓存。
+
+    2026-12-18：主页面构建 live_issues 时本来就会并发拉另一期的 sfcMatch，
+    以前只取元数据、把 14 场列表丢掉，用户切过去还要再打一次上游（实测
+    首次切 26187 3.5s）。这里复用同一份数据预构建，切期基本秒开，不增加
+    任何上游请求。
+
+    已有未过期缓存不覆盖：尤其是用户已经点过、`eu_ready=True` 的那份，
+    不能被一份没挂欧赔的新 payload 顶掉。
+    """
+    issue = str(issue or "").strip()
+    if not issue or not (payload or {}).get("matches"):
+        return
+    cur = _live_cache.get(issue)
+    if cur and time.time() - cur.get("at", 0) < _LIVE_TTL:
+        return
+    if len(_live_cache) >= 8:
+        _live_cache.clear()
+    _live_cache[issue] = {"at": time.time(), "payload": payload,
+                          "eu_ready": False}
+
+
+async def _bg_refresh_live(issue: str) -> None:
+    """SWR 的后台重建：先让用户秒开旧数据，这里悄悄换成新数据。
+
+    2026-12-18：切期缓存 90 秒过期后，旧实现让用户现场等上游 1.5~2 秒。
+    现在切期请求（swr=1）先拿旧 payload，后台重建写回缓存，下一次自动
+    刷新/请求就是新盘。同一期只允许一个后台重建在跑，失败保留旧数据。
+    """
+    if issue in _live_building:
+        return
+    _live_building.add(issue)
+    try:
+        payload = await asyncio.to_thread(_build_payload, issue, with_eu=False)
+        if str(payload.get("issue") or "") != issue or not payload.get("matches"):
+            return
+        # 期间有人 refresh/另一个重建已经写入新数据：不拿更旧的结果覆盖。
+        cur = _live_cache.get(issue)
+        if cur and time.time() - cur.get("at", 0) < _LIVE_TTL:
+            return
+        if len(_live_cache) >= 8:
+            _live_cache.clear()
+        _live_cache[issue] = {"at": time.time(), "payload": payload,
+                              "eu_ready": False}
+    except Exception as e:
+        logger.warning(f"多场预测在售期号 {issue} 后台刷新失败(保留旧数据): "
+                       f"{type(e).__name__}: {e}")
+    finally:
+        _live_building.discard(issue)
 
 # 存档防抖：上游【只返回当前期】，翻期之后这 14 场就永远取不回来了，所以每次拿到
 # payload 都得顺手落库。但页面来回切 tab 会反复命中同一次 fetch，14 行写一遍够了 ——
@@ -443,11 +499,16 @@ def _sfc_issue_meta(issue: str, s: dict, primary: str | None) -> dict:
     }
 
 
-def _live_issue_meta(val: dict, primary: str | None = None) -> list[dict]:
+def _live_issue_meta(val: dict, primary: str | None = None,
+                     payloads: dict | None = None) -> list[dict]:
     """当前在售的所有期号（通常 1~2 期）。
 
     `sfclist` 只给期号；除本期外的期号要再拉一次才能拿到自己的 sale_end 和场数。
     附加期号拉失败只记日志并降级成「只有期号、没有停售时间」，绝不影响本期页面。
+
+    `payloads` 非空时，顺手把附加期的完整 payload 也构建好塞进去，供
+    `_build_payload` 预填 `_live_cache`：主页面本来就已经把这期上游数据拉回来了，
+    不预构建的话用户切过去还要再等一次 2~3.5s（2026-12-18 26187 实测）。
 
     🔴 2026-12-10：`sfclist` 实测已有 4 期，串行拉 3 个附加期约 4.2 秒，把首屏
     拖到 8 秒。这里改并发拉取（上游是 I/O 等待，并发不会改变返回内容），
@@ -487,6 +548,17 @@ def _live_issue_meta(val: dict, primary: str | None = None) -> list[dict]:
             meta = fetched.get(issue)
         if meta and str(meta.get("lotteryDrawNum") or "").strip() == issue:
             out.append(_sfc_issue_meta(issue, meta, primary))
+            if payloads is not None:
+                try:
+                    p = _payload_from_value({"sfcMatch": meta})
+                except Exception as e:
+                    logger.warning(
+                        f"多场预测预构建在售期号 {issue} 失败(不影响本期): "
+                        f"{type(e).__name__}: {e}")
+                else:
+                    if (str(p.get("issue") or "").strip() == issue
+                            and p.get("matches")):
+                        payloads[issue] = p
         else:
             out.append({"issue": issue, "lottery_name": "胜负14",
                         "sale_begin": None, "sale_end": None, "draw_time": None,
@@ -574,12 +646,18 @@ def _build_payload(issue: str | None = None, live_issues: bool = False,
     val = _sfc_value(issue)
     payload = _payload_from_value(val)
     if live_issues and not issue:
+        live_payloads: dict = {}
         try:
-            payload["live_issues"] = _live_issue_meta(val, payload.get("issue"))
+            payload["live_issues"] = _live_issue_meta(
+                val, payload.get("issue"), live_payloads)
         except Exception as e:
             logger.warning(f"多场预测在售期号列表拼装失败(不影响本期): "
                            f"{type(e).__name__}: {e}")
             payload["live_issues"] = []
+        # 上游数据已经在 _live_issue_meta 里拉回来了；顺手构建完整 payload
+        # 预填切期缓存，用户点另一期不用再等一次上游。
+        for extra_issue, extra_payload in live_payloads.items():
+            _seed_live_cache(extra_issue, extra_payload)
     if with_eu:
         try:
             eu_odds_service.attach_sfc(payload)
@@ -860,23 +938,37 @@ async def sfc_matches_guest_js(request: Request, refresh: bool = False):
 
 
 async def _live_payload(issue: str, *, refresh: bool = False,
-                        with_eu: bool = False) -> tuple[dict, dict]:
+                        with_eu: bool = False,
+                        swr: bool = False) -> tuple[dict, dict]:
     """在售期号 payload：默认只取赛事，`with_eu=True` 再挂 500 平均欧赔。
 
     2026-12-17：500 欧赔冷路径要 8~12s（映射 8s / 单场 5s 超时），不能让它
     阻塞点期号的首屏。前端先拿不带欧赔的赛事画表，随后带 `?eu=1` 来补增强列；
     本次请求即使 500 超时，也只影响欧赔列，不影响比赛和体彩赔率。
+
+    2026-12-18：`swr=True`（用户切期）时，缓存过期也先秒回旧 payload、后台
+    重建；自动刷新不带 swr，仍同步重建，保证屏幕上的盘口不超过 2 分钟旧。
     """
     started = time.time()
     now = time.time()
     ent = _live_cache.get(issue)
-    fresh = bool(ent and not refresh and now - ent["at"] < _LIVE_TTL)
+    age = now - ent["at"] if ent else None
+    fresh = bool(ent and not refresh and age < _LIVE_TTL)
+    # 过期但调用方要「先秒开」且不算太旧：先垫旧数据、后台重建。不带 stale
+    # 字段——前端把 stale 当接口故障会提示「数据未刷新」，这里不是故障。
+    stale_swr = bool(ent and not refresh and swr and age is not None
+                     and age < _LIVE_STALE_MAX)
     base = ent.get("payload") if ent else None
 
     if fresh:
         # 带欧赔时必须深拷贝：attach_sfc 会就地改 matches，不能污染缓存。
         payload = copy.deepcopy(base) if with_eu else base
         flags = {"cached": True, "eu_ready": bool(ent.get("eu_ready"))}
+    elif stale_swr:
+        payload = copy.deepcopy(base) if with_eu else base
+        flags = {"cached": True, "refreshing": True,
+                 "eu_ready": bool(ent.get("eu_ready"))}
+        asyncio.create_task(_bg_refresh_live(issue))
     else:
         try:
             payload = await asyncio.to_thread(
@@ -919,8 +1011,9 @@ async def _live_payload(issue: str, *, refresh: bool = False,
         # 只有基础缓存仍是刚 attach 的那份才回写；如果期间有人 refresh 换掉了
         # 缓存，不能拿旧 payload 覆盖新的。本次响应仍然带上欧赔。
         cur = _live_cache.get(issue)
-        if not flags.get("stale") and base is not None \
-                and cur is not None and cur.get("payload") is base:
+        if not flags.get("stale") and not flags.get("refreshing") \
+                and base is not None and cur is not None \
+                and cur.get("payload") is base:
             _live_cache[issue] = {"at": time.time(), "payload": payload,
                                   "eu_ready": True}
 
@@ -931,11 +1024,14 @@ async def _live_payload(issue: str, *, refresh: bool = False,
 @router.get("/sfc/live/{issue}")
 async def sfc_live_issue(issue: str, request: Request, response: Response,
                          refresh: bool = False, eu: bool = False,
+                         swr: bool = False,
                          user=Depends(get_current_user)):
     """某个【在售期号】的实时场次（2026-12-08：官网同时卖两期时切过去看）。
 
     默认只返回赛事（快）；`?eu=1` 再补 500 平均欧赔。欧赔慢且可能超时，
     前端在首屏画完后再发第二次请求，避免点期号时等 8~12s。
+    `?swr=1` 给用户主动切期用：缓存略过期也先秒回旧数据、后台刷新；
+    自动刷新不带它，过期就同步重建，保证屏幕盘口最多 2 分钟旧。
     只读、不存档：存档和公共结果仍以官网当前期（不带 lotteryDrawNum 的那次）为准。
     上游对已停售/不存在的期号返回空 sfcMatch，这里统一 404，不拿别的期冒充。
     """
@@ -949,7 +1045,8 @@ async def sfc_live_issue(issue: str, request: Request, response: Response,
     if not refresh and not hit(f"sfc:live:ip:{client_ip(request)}", 120, 60):
         raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
 
-    payload, flags = await _live_payload(issue, refresh=refresh, with_eu=eu)
+    payload, flags = await _live_payload(issue, refresh=refresh,
+                                         with_eu=eu, swr=swr)
     elapsed_ms = flags.pop("elapsed_ms", 0)
 
     lock = _sfc_detail_lock(request, user)
@@ -1001,7 +1098,7 @@ async def sfc_archive_now(_admin=Depends(require_admin)):
 @router.get("/sfc/issues")
 async def sfc_issues(request: Request, response: Response,
                      page: int = 1, page_size: int = 20,
-                     date: str | None = None,
+                     date: str | None = None, q: str | None = None,
                      _user=Depends(require_login_or_local)):
     """归档过的每期多场预测 + 每期复盘（每个头错几场 / 错在哪）。给「历史」页的分类下拉用。
 
@@ -1019,9 +1116,11 @@ async def sfc_issues(request: Request, response: Response,
         raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
     page = max(1, min(int(page or 1), 100000))
     page_size = max(1, min(int(page_size or 20), 50))
-    filters = {"page": page, "page_size": page_size, "date": date}
+    q = (q or "").strip()[:50] or None
+    filters = {"page": page, "page_size": page_size, "date": date, "q": q}
 
-    cached = history_cache_service.get_json("sfc:issues", filters)
+    # 关键词搜索复用率低，不占正常翻页缓存。
+    cached = None if q else history_cache_service.get_json("sfc:issues", filters)
     if cached is not None:
         response.headers["X-History-Cache"] = "HIT"
         cached["cached"] = True
@@ -1040,7 +1139,7 @@ async def sfc_issues(request: Request, response: Response,
             history_cache_service.bump("sfc:issues")
 
     def _load():
-        out = sfc_archive_service.list_issues(page, page_size, date)
+        out = sfc_archive_service.list_issues(page, page_size, date, q)
         with SessionLocal() as db:
             for issue in out.get("data") or []:
                 history_prediction_service.attach_records(
@@ -1054,8 +1153,9 @@ async def sfc_issues(request: Request, response: Response,
 
     out = await asyncio.to_thread(_load)
     # 后台正在刷新/存档时只缓存一小会儿：否则刚存档的新一期会被 300s 缓存挡住。
-    history_cache_service.set_json("sfc:issues", filters, out,
-                                   ttl=15 if warming else 300)
+    if not q:
+        history_cache_service.set_json("sfc:issues", filters, out,
+                                       ttl=15 if warming else 300)
     response.headers["X-History-Cache"] = "MISS"
     return out
 

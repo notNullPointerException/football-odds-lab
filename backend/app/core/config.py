@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     #    那会把 DeepSeek / API-Football 也绕进大陆，平白增加延迟和故障点。
     sporttery_proxy: str = ""
 
+    # 500 欧赔对海外 IP 会超时 / 返 567，和体彩一样走大陆中转。
+    # 留空则复用 sporttery_proxy；两者都空 = 直连。
+    eu_odds_proxy: str = ""
+
     # DeepSeek
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com/v1"

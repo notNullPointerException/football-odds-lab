@@ -19,6 +19,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -168,12 +169,18 @@ class Runner:
 # 各类检查
 # --------------------------------------------------------------------------
 def http_check(runner: Runner, client: httpx.Client, group: str, name: str,
-               path: str, validate=None, timeout: float = 30.0) -> dict | None:
+               path: str, validate=None, timeout: float = 30.0,
+               skip_if=None) -> dict | None:
     t0 = time.time()
     try:
         resp = client.get(path, timeout=timeout)
         ms = int((time.time() - t0) * 1000)
         if resp.status_code != 200:
+            reason = skip_if(resp, None) if skip_if else None
+            if reason:
+                runner.add(group, name, True, reason, ms=ms,
+                           status=resp.status_code, skipped=True)
+                return None
             runner.add(group, name, False, f"HTTP {resp.status_code}: {short(resp.text, 200)}",
                        ms=ms, status=resp.status_code)
             return None
@@ -317,6 +324,19 @@ def v_sfc_ticket_text(resp, data):
     if len(text) < 100:
         return f"票面文本过短(len={len(text)})"
     return None
+
+
+SFC_TICKET_NOT_READY = re.compile(r"只有\s*\d+/\d+\s*场有赔率")
+
+
+def skip_sfc_ticket_not_ready(resp, data=None):
+    """在售期赔率未齐时票面 404 是业务门槛，不是故障（2026-12-18 23:07 复核口径）。"""
+    if resp.status_code != 404:
+        return None
+    m = SFC_TICKET_NOT_READY.search(resp.text or "")
+    if not m:
+        return None
+    return f"在售期赔率未齐（{m.group(0)}），票面按门槛未生成"
 
 
 def v_sfc_rules(resp, data):
@@ -608,7 +628,8 @@ def check_apis(runner: Runner, guest: httpx.Client,
     http_check(runner, guest, "API", "胜负彩体检文本", "/api/sfc/check?format=text",
                validate=v_sfc_check_text, timeout=40.0)
     http_check(runner, guest, "API", "胜负彩票面文本", "/api/sfc/ticket?format=text",
-               validate=v_sfc_ticket_text, timeout=40.0)
+               validate=v_sfc_ticket_text, timeout=40.0,
+               skip_if=skip_sfc_ticket_not_ready)
     http_check(runner, guest, "API", "胜负彩规则", "/api/sfc/check/rules", validate=v_sfc_rules)
     http_check(runner, guest, "API", "胜负彩规则变更", "/api/sfc/check/changelog?limit=5",
                validate=lambda r, d: None if isinstance(d, dict) and isinstance(d.get("changes"), list)

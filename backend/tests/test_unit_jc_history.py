@@ -109,10 +109,11 @@ class WhereTest(unittest.TestCase):
         self.assertIn("match_date >= :start", where)
         self.assertIn("match_date <= :end", where)
         self.assertIn("league = :league", where)
-        self.assertIn("home LIKE :q", where)
+        self.assertIn("home LIKE :q0", where)
+        self.assertIn("match_num LIKE :q0", where)
         self.assertIn("result IS NOT NULL", where)
         self.assertEqual(params["league"], "英超")
-        self.assertEqual(params["q"], "%阿森纳%")
+        self.assertEqual(params["q0"], "%阿森纳%")
 
     def test_model_ids_filter(self):
         where, params = h._where(None, None, None, None,

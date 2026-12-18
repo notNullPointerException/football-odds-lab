@@ -23,6 +23,8 @@
   · 只做增强列。任何失败都让 eu 为空（页面显示「欧 –」），不拿存档价冒充，
     绝不让欧赔拖垮盘口页。
   · 500 要 UA + Referer，裸请求会吃 EdgeOne 567；Referer 只要 500 系域名即可。
+  · 境外直连 500 会超时/567：显式走 EU_ODDS_PROXY（大陆中转，留空回退
+    SPORTTERY_PROXY），刷新按 60s 一轮，不跟竞彩盘 15s 的频率打上游。
   · 限流处理：429/403/567/HTML 挑战页立即熔断（认 Retry-After），期间显示空；
     5xx 只快速重试一次；限流类绝不原地重试，避免把短期限流打成长期封禁。
 """
@@ -37,18 +39,21 @@ import urllib.request
 
 from loguru import logger
 
+from app.core.config import settings
+
 _TRADE_URL = "https://trade.500.com/jczq/"
 _SFC_URL = "https://trade.500.com/sfc/"
 _ODDS_URL = "https://odds.500.com/fenxi1/json/ouzhi.php?fid={fid}"
 _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
 
-# 欧赔的缓存/刷新节奏跟 jc.py 的竞彩盘一致（_CACHE_TTL = 15s）：
-# /api/jc/matches 每重建一次 payload，就重新拉一遍欧赔；拉不到就留空。
+# 欧赔不跟竞彩盘的 15s 缓存同频：500 是第三方免费源，按「分钟」更新，
+# 15s 一轮 37 个请求会把大陆中转和 500 一起打限流（实测 567/超时 → 熔断整列空白）。
+# 60s 足够跟住盘口变化，也把请求量压到原来的 1/4。
 _MAP_TTL = 300.0
 _MAP_FAIL_TTL = 300.0
-_ODDS_TTL = 15.0
-_ODDS_FAIL_TTL = 15.0
+_ODDS_TTL = 60.0
+_ODDS_FAIL_TTL = 60.0
 # 胜负14 的欧赔只做「有参考价」用，变化比竞彩盘慢；14 场一轮请求不跟 15s
 # 的赛事缓存同频，避免把 500 打出限流。映射页跟着期号走，5 分钟足够。
 _SFC_MAP_TTL = 300.0
@@ -69,8 +74,24 @@ _RETRY_DELAY = 0.5
 # 刚预热/刚抓过时 manual refresh 也不再重复打上游（预热与 attach 是同一次构建）。
 _FORCE_MIN_AGE = 1.0
 
-# 强制直连：本机系统代理曾指向死端口，urllib 默认会读环境变量。
-_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def _proxy_url() -> str:
+    """500 的大陆中转。显式配置优先，其次复用体彩中转；都空 = 直连。
+
+    ⚠️ 只读配置里的中转，绝不读系统代理/环境变量：本机系统代理曾指向死端口，
+    urllib 默认会读，导致 500 请求绕进一个不可控的出口。香港直连 500 会超时/567，
+    大陆中转实测 1~2s 且稳定。
+    """
+    return (settings.eu_odds_proxy or settings.sporttery_proxy or "").strip()
+
+
+def _opener():
+    proxy = _proxy_url()
+    if proxy:
+        return urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 _lock = threading.Lock()
 _map_cache = {"at": 0.0, "rows": {}, "ok": False}
 _odds_cache = {}          # fid -> {"at": float, "data": dict | None}
@@ -98,7 +119,7 @@ def _get(url: str, referer: str, timeout: float) -> bytes:
         "Accept": "application/json, text/html, */*",
         "Accept-Language": "zh-CN,zh;q=0.9",
     })
-    with _opener.open(req, timeout=timeout) as r:
+    with _opener().open(req, timeout=timeout) as r:
         return r.read()
 
 
@@ -380,6 +401,8 @@ def _load_many(fids: list, force: bool = False, *, cache=None,
 
         fails = 0
         blocked = 0
+        rate_hits = 0
+        rate_first = None
         first = None
         kinds: dict = {}
         circuited = 0.0
@@ -403,19 +426,26 @@ def _load_many(fids: list, force: bool = False, *, cache=None,
                 blocked += 1 if fail["blocked"] else 0
                 if first is None:
                     first = fail
-                # 限流/被挡：命中一个就熔断，别等 6 场。
+                # 限流/被挡：本轮已经提交的请求让它跑完，尽量多拿几场。
+                # 单个 567 很常见（尤其胜负彩里某一两场），此时整轮往往已有
+                # 几十场成功；如果一见 567 就把整列熔断 600s，会把 36/37 场
+                # 的成功结果一起连坐成空白。有成功结果就只记失败缓存、不熔断，
+                # 缺的下一轮再补；整轮一场都没成功才按「上游把 IP 挡了」熔断。
                 if fail["rate_limit"]:
-                    circuited = _trip_circuit(
-                        f"{fail['kind']} (fid={fid})", fail.get("retry_after", 0.0))
-                    for f in futs:
-                        f.cancel()
-                    break
+                    rate_hits += 1
+                    if rate_first is None:
+                        rate_first = fail
                 # 前几场全是网络层失败 = 上游不是「个别场次没盘」，而是被挡了。
                 if not out and blocked >= _BLOCK_AFTER:
                     circuited = _trip_circuit(f"连续 {blocked} 场网络失败")
                     for f in futs:
                         f.cancel()
                     break
+        # 整轮没有任何成功、且至少有一场是限流/挑战页 -> 才熔断。
+        if rate_hits and not out and not circuited:
+            circuited = _trip_circuit(
+                f"{rate_first['kind']} (fid={rate_first['fid']})",
+                rate_first.get("retry_after", 0.0))
         if fails:
             detail = "、".join(f"{k} x{v}" for k, v in
                                sorted(kinds.items(), key=lambda kv: -kv[1]))

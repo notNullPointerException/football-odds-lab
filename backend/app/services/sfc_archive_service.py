@@ -34,7 +34,7 @@ from loguru import logger
 from sqlalchemy import text
 
 from app.db.session import SessionLocal
-from app.services import sfc_backtest_service
+from app.services import sfc_backtest_service, team_search_service
 
 # ── 彩果/比分口径 ────────────────────────────────────────────────────────
 # 胜负彩只猜【90 分钟含伤停补时】的胜平负，不看加时和点球。
@@ -896,7 +896,8 @@ def _load(db, issues: list) -> dict:
     return out
 
 
-def list_issues(page: int = 1, size: int = 20, date: str | None = None) -> dict:
+def list_issues(page: int = 1, size: int = 20, date: str | None = None,
+                q: str | None = None) -> dict:
     """历史页的期号列表（按【期号】倒序，未开奖也按期号排），带分页信封。
 
     🔴 2026-12-11 用户口径：排序只看期号，不看停售/开奖时间；未开奖的期
@@ -920,6 +921,22 @@ def list_issues(page: int = 1, size: int = 20, date: str | None = None) -> dict:
             # 按【停售日】筛：一期就是"这天停售的那一期"，比按开奖日好理解
             conditions.append("DATE(sale_end) = :d")
             params["d"] = date
+        if q:
+            # 一期 14 场，关键词命中任意一场就保留整期；短名/英文同样走别名扩词。
+            frags, exact = team_search_service.expand(db, q, "sfc_issue_matches")
+            if exact and frags:
+                terms = frags
+            else:
+                terms = list(dict.fromkeys([q] + frags))
+            parts = []
+            for i, term in enumerate(terms):
+                key = f"sq{i}"
+                params[key] = f"%{term}%"
+                parts.append("(" + " OR ".join(
+                    f"m2.{f} LIKE :{key}" for f in ("home", "away", "league")) + ")")
+            conditions.append(
+                "EXISTS (SELECT 1 FROM sfc_issue_matches m2"
+                " WHERE m2.issue = sfc_issues.issue AND (" + " OR ".join(parts) + "))")
         where = "WHERE " + " AND ".join(conditions)
         total = db.execute(text(f"SELECT COUNT(*) FROM sfc_issues {where}"), params).scalar() or 0
         page = max(1, int(page))
