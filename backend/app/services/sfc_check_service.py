@@ -43,6 +43,7 @@
 """
 import operator
 import threading
+from datetime import datetime
 
 import numpy as np
 from loguru import logger
@@ -558,8 +559,51 @@ def _q_prop(o):
     return [x / s for x in q]
 
 
+def _attach_eu500(issue, rows):
+    """体彩/Pinnacle 都不齐时，给【仍在售的期】整体补 500 平均欧赔。
+
+    只由 _load 在确认 sale_end 未过时调用；历史期不碰 500，避免拖慢历史报告。
+    500 在这里只补数据、不改任何已批准的结论；票面仍由 _odds_metrics 整套选用。
+    """
+    if len(rows) != 14:
+        return rows
+
+    def cov(cols):
+        return sum(1 for r in rows
+                   if all(r.get(c) is not None and float(r[c]) > 1.0 for c in cols))
+
+    if cov(("had_h", "had_d", "had_a")) == 14 or \
+            cov(("odds_home", "odds_draw", "odds_away")) == 14:
+        return rows
+    try:
+        from app.services import eu_odds_service
+        eu = eu_odds_service.sfc_odds(issue, rows)
+    except Exception as e:
+        logger.warning(f"胜负彩500欧赔回退失败(忽略): {type(e).__name__}: {e}")
+        return rows
+    if not eu:
+        return rows
+    for r in rows:
+        d = eu.get(str(r.get("no")))
+        if d:
+            r["eu_h"], r["eu_d"], r["eu_a"] = d["h"], d["d"], d["a"]
+            # 500 这条数据的更新时间；票面/报告只露这个，不额外标「旧」。
+            r["eu_snapshot"] = d.get("snapshot") or ""
+    return rows
+
+
+def _eu_refreshed(rows):
+    """500 赔率的更新时间范围（每场自带的 snapshot），给报告显示刷新时间用。"""
+    snaps = sorted(str(r.get("eu_snapshot") or "") for r in rows
+                   if r.get("eu_h") and r.get("eu_snapshot"))
+    if not snaps:
+        return None
+    return {"oldest": snaps[0], "newest": snaps[-1], "count": len(snaps)}
+
+
 def _load(issue):
     db = SessionLocal()
+    latest = None
     try:
         if not issue:
             issue = db.execute(text("""
@@ -574,27 +618,33 @@ def _load(issue):
         #    里出现重复 fixture_id，就会把行数悄悄翻倍，而【行数 = sfc 场次数】是后面
         #    所有组合层计算的地基（3^14 枚举、DP、投票）。标量子查询在结构上不可能改行数。
         #    （2026-09-30 实测 predictions.fixture_id 唯一 869/869，但仍不依赖这个假设。）
-        rows = db.execute(text("""SELECT m.no, m.home, m.away, m.match_date, m.kickoff_at,
+        rows = [dict(r) for r in db.execute(text("""SELECT m.no, m.home, m.away, m.match_date, m.kickoff_at,
                 m.had_h, m.had_d, m.had_a, m.cz_result, m.fixture_id, m.infohub_match_id,
                 (SELECT p.odds_home FROM predictions p WHERE p.fixture_id=m.fixture_id) AS odds_home,
                 (SELECT p.odds_draw FROM predictions p WHERE p.fixture_id=m.fixture_id) AS odds_draw,
                 (SELECT p.odds_away FROM predictions p WHERE p.fixture_id=m.fixture_id) AS odds_away
             FROM sfc_issue_matches m WHERE m.issue=:i ORDER BY m.no"""),
-            {"i": issue}).mappings().all()
+            {"i": issue}).mappings().all()]
+        sale_end = info.get("sale_end") if info else None
         # T 的估计：近 5 期销量中位（本期销量要开奖后才有）。与 tools/sfc_prebet.py 同口径。
         recent = [float(r[0]) for r in db.execute(text("""SELECT total_sale_amount FROM sfc_issues
             WHERE total_sale_amount IS NOT NULL AND issue<:i
             ORDER BY issue DESC LIMIT 5"""), {"i": issue}).fetchall()]
-        return issue, info, rows, recent
     finally:
         db.close()
+
+    # 只给【还在售】的期补 500：历史期不碰上游，免得把历史报告拖慢。
+    on_sale = bool(sale_end and sale_end >= datetime.now())
+    if rows and on_sale:
+        rows = _attach_eu500(issue, rows)
+    return issue, info, rows, recent
 
 
 def _collect(rows, cols):
     """按给定的赔率三列挑出「三列都 >1」的场次，返回 (have, miss)。"""
     have, miss = [], []
     for r in rows:
-        o = [r[c] for c in cols]
+        o = [r.get(c) for c in cols]
         if all(v is not None and float(v) > 1.0 for v in o):
             have.append((r["no"], r["home"], r["away"], [float(v) for v in o]))
         else:
@@ -609,13 +659,14 @@ def _odds_metrics(rows):
     🔴 选盘口径：**优先体彩竞彩 `had_*`** —— 胜负彩是体彩的盘，它自己的价最贴。
        但体彩只在【在售窗口】开赔，停售即撤盘，于是历史期常年 6/14、永远算不了。
        所以加一层【整体回退】：体彩不齐就整套改用庄家 Pinnacle
-       （`predictions.odds_*`），并把 `src` 一路送到报告面上标出来是用的哪套。
+       （`predictions.odds_*`）；两套都不齐时，在售期再由 _load 补 500 平均欧赔
+       （`eu_*`），这里按同一个「更全才切」规则选。`src` 一路送到报告面上标出来。
 
-    🔴 只能【整体切】不能逐场混 —— 一半腿体彩一半腿庄家，组合概率就不是一个统一
+    🔴 只能【整体切】不能逐场混 —— 一半腿体彩一半腿庄家/500，组合概率就不是一个统一
        口径了（同 S1-1 的精神）。所以判据写成「另一套覆盖得**更多**才切」，
        平手保持体彩；绝不出现「这场体彩那场庄家」。
 
-    ⚠️ 回退会改变 P 的来源，而两套盘的去水概率不等（[[football-devig-method-choice]]：
+    ⚠️ 回退会改变 P 的来源，而三套盘的去水概率不等（[[football-devig-method-choice]]：
        devig 是 (方法, 公司) 配对问题）⇒ 所以 `src` 必须露在报告上，不能闷掉。
     """
     have, miss = _collect(rows, ("had_h", "had_d", "had_a"))
@@ -624,6 +675,10 @@ def _odds_metrics(rows):
         alt, alt_miss = _collect(rows, ("odds_home", "odds_draw", "odds_away"))
         if len(alt) > len(have):                    # 只有【更全】才换，平手保持体彩
             have, miss, src = alt, alt_miss, "pinnacle"
+    if len(have) < len(rows):                       # 体彩/庄家都不齐 -> 试 500 平均欧赔
+        eu, eu_miss = _collect(rows, ("eu_h", "eu_d", "eu_a"))
+        if len(eu) > len(have):
+            have, miss, src = eu, eu_miss, "eu500"
     ps = {h[0]: _q_prop(h[3]) for h in have}
     bold = [{"no": h[0], "home": h[1], "away": h[2], "p": max(ps[h[0]])}
             for h in have if max(ps[h[0]]) >= BOLD_P]
@@ -836,8 +891,9 @@ def ticket(issue=None, budget=None):
     have, miss, _bold, _sharp, ps, src = _odds_metrics(rows)
     if len(have) < 14:
         return {"issue": issue, "error": f"只有 {len(have)}/14 场有赔率"
-                f"（体彩 {sum(1 for r in rows if r['had_h'])} 场 / "
-                f"庄家 {sum(1 for r in rows if r['odds_home'])} 场，两套都不齐）—— "
+                f"（体彩 {sum(1 for r in rows if r.get('had_h'))} 场 / "
+                f"庄家 {sum(1 for r in rows if r.get('odds_home'))} 场 / "
+                f"500 {sum(1 for r in rows if r.get('eu_h'))} 场，三套都不齐）—— "
                 "缺一场就分不出组合，造不了票面（同 [3] 节门槛）",
                 "odds_missing": [m["no"] for m in miss]}
     T, t_src = _estimate_T(info, recent)                      # 与 _best_roi 同一口径
@@ -865,7 +921,8 @@ def ticket(issue=None, budget=None):
         "sale_end": str(info["sale_end"]) if info and info.get("sale_end") else None,
         "T": T, "T_source": t_src, "calib_k": CALIB_K, "a_grid": list(TICKET_A_GRID),
         "odds_coverage": len(have),
-        "odds_src": src,          # "jc" = 体彩竞彩 / "pinnacle" = 庄家盘（体彩不齐时的回退）
+        "odds_src": src,          # "jc"=体彩 / "pinnacle"=庄家 / "eu500"=500平均欧赔（整体回退）
+        "odds_refreshed": _eu_refreshed(rows) if src == "eu500" else None,
         "tickets": [t for t in (_ticket_one(ps, have, recent, res, b, T)
                                 for b in budgets) if t],
         # H0-2 的原文口径，让读者知道这一块在回答表里的哪一条
@@ -890,6 +947,8 @@ def _metrics(issue, info, rows, recent):
         "vig": round(1 - PRIZE_RETURN, 4),
         "odds_coverage": len(have),
         "odds_src": src,
+        # 只有 eu500 有「上游更新时间」；体彩/庄家盘的快照时间不在这一层。
+        "odds_refreshed": _eu_refreshed(rows) if src == "eu500" else None,
         "odds_missing": miss,
         "bold_count": len(bold),
         "bold": bold,

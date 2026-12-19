@@ -193,6 +193,18 @@ class CircuitTest(unittest.TestCase):
         self.assertEqual(out, {"1": ODDS})
         self.assertLessEqual(eu._circuit["until"], time.time())
 
+    def test_retry_round_failure_does_not_trip_circuit(self):
+        """补抓缺的 1~3 场失败，不能熔断 600s —— 那 13 场已经成功了。
+        2026-12-19 09:07 实锤：主轮 11/14 成功，补抓最后 1 场 567 却把
+        整列熔断 600s，票面因此 13/14 卡住十分钟。"""
+        def fake(fid):
+            return None, eu._fail(fid, "HTTP567", status=567, rate_limit=True)
+
+        with patch.object(eu, "_fetch_one", side_effect=fake):
+            self.assertEqual(
+                eu._load_many(["9"], force=True, allow_trip=False), {})
+        self.assertLessEqual(eu._circuit["until"], time.time())
+
 
 class AttachTest(unittest.TestCase):
     def _days(self):
@@ -273,6 +285,12 @@ class SfcParseTest(unittest.TestCase):
 
 
 class SfcAttachTest(unittest.TestCase):
+    def setUp(self):
+        # 单测不碰 Redis：last-good 的持久化另有专门用例。
+        self._save = patch.object(eu, "_save_sfc_last")
+        self._save_mock = self._save.start()
+        self.addCleanup(self._save.stop)
+
     def _payload(self):
         return {"issue": "26185", "matches": [
             {"no": 1, "home": "根特", "away": "布兰"},
@@ -338,6 +356,137 @@ class SfcAttachTest(unittest.TestCase):
                                         {"end": "12-18 03:30"}))
         self.assertTrue(eu._sfc_row_ok({}, {"end": "12-18 03:30"}))
         self.assertTrue(eu._sfc_row_ok({"match_date": "2026-12-17"}, {}))
+
+
+class SfcOddsTest(unittest.TestCase):
+    def setUp(self):
+        # 默认没有上次成功价；需要它的用例自己 patch。单测不碰 Redis。
+        self._last = patch.object(eu, "_load_sfc_last", return_value={})
+        self._last_mock = self._last.start()
+        self.addCleanup(self._last.stop)
+        self._save = patch.object(eu, "_save_sfc_last")
+        self._save_mock = self._save.start()
+        self.addCleanup(self._save.stop)
+
+    def test_returns_by_match_num_and_retries_missing(self):
+        matches = [{"no": 1, "match_date": "2026-12-19"},
+                   {"no": 2, "match_date": "2026-12-19"}]
+        mapping = {"1": {"fid": "a", "end": "12-19 22:30"},
+                   "2": {"fid": "b", "end": "12-19 22:30"}}
+        with patch.object(eu, "_load_sfc_map", return_value=mapping), \
+                patch.object(eu, "_load_many",
+                             side_effect=[{"a": ODDS}, {"b": ODDS}]) as lm, \
+                patch("app.services.eu_odds_service.time.sleep"):
+            out = eu.sfc_odds("26187", matches)
+        self.assertEqual(set(out), {"1", "2"})
+        self.assertEqual(lm.call_count, 2)
+        # 第二轮只补缺的那一场，且强制重抓（单场 567 很常见）
+        self.assertEqual(lm.call_args_list[1].args[0], ["b"])
+        self.assertTrue(lm.call_args_list[1].kwargs["force"])
+        # 补抓失败不能熔断整列：主轮已经有成功结果
+        self.assertFalse(lm.call_args_list[1].kwargs["allow_trip"])
+
+    def test_date_mismatch_is_skipped(self):
+        matches = [{"no": 1, "match_date": "2026-12-17"},
+                   {"no": 2, "match_date": "2026-12-19"}]
+        mapping = {"1": {"fid": "a", "end": "12-18 03:30"},
+                   "2": {"fid": "b", "end": "12-19 22:30"}}
+        with patch.object(eu, "_load_sfc_map", return_value=mapping), \
+                patch.object(eu, "_load_many", return_value={"b": ODDS}) as lm:
+            out = eu.sfc_odds("26187", matches)
+        self.assertEqual(set(out), {"2"})
+        self.assertEqual(lm.call_args.args[0], ["b"])
+
+    def test_no_map_returns_empty(self):
+        with patch.object(eu, "_load_sfc_map", return_value={}), \
+                patch.object(eu, "_load_many") as lm:
+            self.assertEqual(eu.sfc_odds("26187", [{"no": 1}]), {})
+        lm.assert_not_called()
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.store = {}
+        self.setex_calls = []
+
+    def get(self, key):
+        return self.store.get(key)
+
+    def setex(self, key, ttl, val):
+        self.setex_calls.append((key, ttl, val))
+        self.store[key] = val
+
+
+class SfcLastGoodTest(unittest.TestCase):
+    """500 挂掉/限流/重启后，用该期上一份成功价把 14 场凑齐出票。"""
+
+    def test_mapping_down_uses_last_good(self):
+        last = {"1": dict(ODDS), "2": dict(ODDS, h=9.9)}
+        with patch.object(eu, "_load_sfc_map", return_value={}), \
+                patch.object(eu, "_load_sfc_last", return_value=last), \
+                patch.object(eu, "_load_many") as lm:
+            out = eu.sfc_odds("26187", [{"no": 1}, {"no": 2}])
+        lm.assert_not_called()
+        self.assertEqual(set(out), {"1", "2"})
+        self.assertTrue(out["1"]["from_last"])
+        self.assertEqual(out["2"]["h"], 9.9)
+
+    def test_missing_fid_filled_and_fresh_saved(self):
+        matches = [{"no": 1, "match_date": "2026-12-19"},
+                   {"no": 2, "match_date": "2026-12-19"}]
+        mapping = {"1": {"fid": "a", "end": "12-19 22:30"},
+                   "2": {"fid": "b", "end": "12-19 22:30"}}
+        with patch.object(eu, "_load_sfc_map", return_value=mapping), \
+                patch.object(eu, "_load_sfc_last", return_value={"2": ODDS}), \
+                patch.object(eu, "_load_many",
+                             side_effect=[{"a": ODDS}, {}]) as lm, \
+                patch.object(eu, "_save_sfc_last") as save, \
+                patch("app.services.eu_odds_service.time.sleep"):
+            out = eu.sfc_odds("26187", matches)
+        self.assertEqual(lm.call_count, 2)
+        self.assertNotIn("from_last", out["1"])
+        self.assertTrue(out["2"]["from_last"])
+        save.assert_called_once_with("26187", {"1": ODDS})
+
+    def test_partial_mapping_still_fills_other_match_nums(self):
+        """映射页只回了 1 场：另一场没进 targets，但 last-good 里有，按号补齐。"""
+        matches = [{"no": 1}, {"no": 2}]
+        mapping = {"1": {"fid": "a"}}
+        with patch.object(eu, "_load_sfc_map", return_value=mapping), \
+                patch.object(eu, "_load_sfc_last", return_value={"2": ODDS}), \
+                patch.object(eu, "_load_many", return_value={"a": ODDS}):
+            out = eu.sfc_odds("26187", matches)
+        self.assertEqual(set(out), {"1", "2"})
+        self.assertTrue(out["2"]["from_last"])
+
+    def test_redis_round_trip(self):
+        fake = _FakeRedis()
+        issue = "999901"
+        eu._sfc_last.pop(issue, None)
+        with patch("app.core.redis_client.get_redis", return_value=fake):
+            eu._save_sfc_last(issue, {"1": ODDS})
+            self.assertEqual(len(fake.setex_calls), 1)
+            key, ttl, _raw = fake.setex_calls[0]
+            self.assertEqual(key, "sfc:eu:last:" + issue)
+            self.assertEqual(ttl, eu._SFC_LAST_TTL)
+            # 模拟进程重启：内存没了，只能从 Redis 读。
+            eu._sfc_last.pop(issue, None)
+            out = eu._load_sfc_last(issue)
+        self.assertEqual(out["1"]["h"], ODDS["h"])
+        self.assertEqual(out["1"]["snapshot"], ODDS["snapshot"])
+        self.assertNotIn("from_last", out["1"])
+        eu._sfc_last.pop(issue, None)
+
+    def test_redis_unavailable_keeps_memory(self):
+        issue = "999902"
+        eu._sfc_last.pop(issue, None)
+        with patch("app.core.redis_client.get_redis", return_value=None):
+            eu._save_sfc_last(issue, {"1": ODDS})
+            eu._sfc_last.pop(issue, None)
+            eu._sfc_last[issue] = {"at": time.time(), "rows": {"1": ODDS}}
+            out = eu._load_sfc_last(issue)
+        self.assertEqual(out["1"]["d"], ODDS["d"])
+        eu._sfc_last.pop(issue, None)
 
 
 class ProxyConfigTest(unittest.TestCase):

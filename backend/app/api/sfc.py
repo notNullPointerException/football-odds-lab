@@ -132,10 +132,12 @@ _RESULT_LABEL = {"3": "胜", "1": "平", "0": "负"}
 _T_LABEL = {"own": "本期销量/2（已赛后，真值）",
             "median5": "近 5 期中位销量推算的总票数"}
 
-# P（每场归一化概率）用的是哪套盘 —— 必须先赛事，赛事不齐才整体回退庄家。
-# 🔴 两套盘的归一化概率【不等】（devig 是「方法, 公司」配对问题），所以来源必须露在
+# P（每场归一化概率）用的是哪套盘 —— 必须先赛事，赛事不齐才整体回退庄家/500。
+# 🔴 各套盘的归一化概率【不等】（devig 是「方法, 公司」配对问题），所以来源必须露在
 #    报告面上：读者要能一眼看出这份报告跟别期不是一个口径。
-_ODDS_SRC = {"jc": "赛事竞彩", "pinnacle": "庄家市场(赛事不齐,整体回退)"}
+_ODDS_SRC = {"jc": "赛事竞彩",
+             "pinnacle": "庄家市场(赛事不齐,整体回退)",
+             "eu500": "500平均欧赔(体彩/庄家都不齐,整体回退)"}
 
 
 def _name(s) -> str:
@@ -1227,6 +1229,15 @@ def _wrap(s, width=76, indent=8):
     return "\n".join(pad + x for x in out)
 
 
+def _odds_refresh_text(rf: dict) -> str:
+    """500 赔率的刷新时间。用户 2026-12-19：显示时间就行，不用标「旧/缓存」。"""
+    oldest = rf.get("oldest") or "?"
+    newest = rf.get("newest") or oldest
+    if newest and newest != oldest:
+        return f"500 赔率更新时间 {oldest} ~ {newest}（{rf.get('count')}/14 场带时间）"
+    return f"500 赔率更新时间 {oldest}（{rf.get('count')}/14 场带时间）"
+
+
 def _render_check(d: dict) -> str:
     CALIB = sfc_check_service.CALIB_K
     L = []
@@ -1243,6 +1254,11 @@ def _render_check(d: dict) -> str:
     if m.get("odds_src") == "pinnacle":
         L.append(" ⚠️ 赛事本期不齐 -> 已【整体】改用庄家 市场 归一化。"
                  "不得与赛事口径的期次直接比数。")
+    elif m.get("odds_src") == "eu500":
+        L.append(" ⚠️ 体彩/庄家本期都不齐 -> 已【整体】改用 500 平均欧赔 归一化。"
+                 "不得与体彩口径的期次直接比数。")
+    if m.get("odds_refreshed"):
+        L.append(" " + _odds_refresh_text(m["odds_refreshed"]))
 
     # [3] 的实测数字随 [3] 那节一起出 —— 这是唯一算钱的地方，别让它飘到报告末尾
     roi_lines = []
@@ -1325,6 +1341,11 @@ def _render_ticket(d: dict) -> str:
     if d.get("odds_src") == "pinnacle":
         L.append(_wrap("⚠️ 赛事本期不齐（停售即撤盘，历史期常态），已【整体】改用庄家 "
                        "市场 归一化。两套盘的归一化概率不等，本页数字不得与赛事口径的期次直接比。"))
+    elif d.get("odds_src") == "eu500":
+        L.append(_wrap("⚠️ 体彩/庄家本期都不齐，已【整体】改用 500 平均欧赔 归一化。"
+                       "三套盘的去水水位不同，本页数字不得与体彩口径的期次直接比。"))
+    if d.get("odds_refreshed"):
+        L.append(" " + _odds_refresh_text(d["odds_refreshed"]))
     for v in (d.get("basis") or {}).values():
         L.append(_wrap("口径：" + v))
     if d.get("odds_missing"):

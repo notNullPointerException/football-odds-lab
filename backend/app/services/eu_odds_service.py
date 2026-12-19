@@ -58,8 +58,17 @@ _ODDS_FAIL_TTL = 60.0
 # 的赛事缓存同频，避免把 500 打出限流。映射页跟着期号走，5 分钟足够。
 _SFC_MAP_TTL = 300.0
 _SFC_MAP_FAIL_TTL = 60.0
-_SFC_ODDS_TTL = 120.0
-_SFC_ODDS_FAIL_TTL = 30.0
+# 用户 2026-12-19 定：14 场赔率晚 10 分钟没关系，票面照出。
+# 拉长成功缓存 + 失败重试缓存，既满足这个容忍度，也把 500 的请求量压下来，
+# 少触发 567（500 是免费第三方源，不是我们的实时盘）。
+_SFC_ODDS_TTL = 600.0
+_SFC_ODDS_FAIL_TTL = 180.0
+# 上一份成功抓到的 500 赔率按「期号 + 场次号」持久化，500 挂了/限流了、进程重启了
+# 都能拿它把票面凑齐。用户明确：我们的票面赔率不等于体彩店赔率，晚一点无所谓，
+# 但【任何时候点开都要能出票】。只给仍在售的期用，不跨期复用。
+_SFC_LAST_TTL = 7 * 24 * 3600
+_SFC_LAST_MEM_TTL = 60.0
+_SFC_LAST_KEY = "sfc:eu:last:{issue}"
 _CIRCUIT_TTL = 600.0
 _MAP_TIMEOUT = 8.0
 _ODDS_TIMEOUT = 5.0
@@ -102,6 +111,8 @@ _circuit = {"until": 0.0, "why": ""}
 _sfc_lock = threading.Lock()
 _sfc_map_cache = {}       # issue -> {"at": float, "rows": dict, "ok": bool}
 _sfc_odds_cache = {}      # fid -> {"at": float, "data": dict | None}
+_sfc_last_lock = threading.Lock()
+_sfc_last = {}            # issue -> {"at": float, "rows": {no: data}}
 
 _TR_RE = re.compile(r"<tr\b([^>]*)>", re.I | re.S)
 _SFC_ROW_RE = re.compile(r"<tr\b([^>]*)>(.*?)</tr>", re.I | re.S)
@@ -373,7 +384,7 @@ def _fetch_one(fid: str):
 
 def _load_many(fids: list, force: bool = False, *, cache=None,
                ttl: float | None = None, fail_ttl: float | None = None,
-               label: str = "500欧赔") -> dict:
+               label: str = "500欧赔", allow_trip: bool = True) -> dict:
     """按 fid 取平均欧赔，带内存缓存 + 限流识别 + 熔断。返回 fid -> 数据。
 
     cache/ttl/fail_ttl/label 让胜负彩能用独立缓存与更慢的刷新节奏；竞彩不传，
@@ -436,13 +447,15 @@ def _load_many(fids: list, force: bool = False, *, cache=None,
                     if rate_first is None:
                         rate_first = fail
                 # 前几场全是网络层失败 = 上游不是「个别场次没盘」，而是被挡了。
-                if not out and blocked >= _BLOCK_AFTER:
+                # allow_trip=False 用于「补抓缺的 1~3 场」：这一小轮的失败不能
+                # 代表上游被挡，更不能把已经拿到的十几场连坐熔断 600s。
+                if allow_trip and not out and blocked >= _BLOCK_AFTER:
                     circuited = _trip_circuit(f"连续 {blocked} 场网络失败")
                     for f in futs:
                         f.cancel()
                     break
         # 整轮没有任何成功、且至少有一场是限流/挑战页 -> 才熔断。
-        if rate_hits and not out and not circuited:
+        if allow_trip and rate_hits and not out and not circuited:
             circuited = _trip_circuit(
                 f"{rate_first['kind']} (fid={rate_first['fid']})",
                 rate_first.get("retry_after", 0.0))
@@ -588,6 +601,90 @@ def _sfc_row_ok(m: dict, row: dict) -> bool:
     return not (len(md) == 10 and len(end) == 5) or md[5:10] == end
 
 
+def _last_fields(data: dict) -> dict:
+    """只保留能重建票面的字段；`from_last` 之类运行期标记不落库。"""
+    return {k: data[k] for k in ("h", "d", "a", "p_h", "p_d", "p_a",
+                                 "payback", "snapshot", "bookmaker", "source")
+            if k in data}
+
+
+def _load_sfc_last(issue: str) -> dict:
+    """读该期上一份成功抓到的 500 赔率（内存 -> Redis）。失败一律返回已读到的。"""
+    issue = str(issue or "").strip()
+    if not issue:
+        return {}
+    now = time.time()
+    with _sfc_last_lock:
+        ent = _sfc_last.get(issue)
+        if ent and now - ent["at"] < _SFC_LAST_MEM_TTL:
+            return dict(ent["rows"])
+        mem_rows = dict(ent["rows"]) if ent else {}
+
+    rows = {}
+    try:
+        from app.core.redis_client import get_redis
+        client = get_redis()
+        if client is not None:
+            raw = client.get(_SFC_LAST_KEY.format(issue=issue))
+            obj = json.loads(raw) if raw else None
+            if isinstance(obj, dict) and isinstance(obj.get("rows"), dict):
+                rows = {str(k): dict(v) for k, v in obj["rows"].items()
+                        if isinstance(v, dict)}
+    except Exception as e:
+        logger.debug(f"500胜负彩上次赔率读取失败(忽略): {type(e).__name__}: {e}")
+
+    # Redis 不可用/过期时，进程内那份仍然有效（本次重启后抓到的）。
+    if not rows:
+        rows = mem_rows
+    if rows:
+        with _sfc_last_lock:
+            _sfc_last[issue] = {"at": now, "rows": rows}
+    return rows
+
+
+def _save_sfc_last(issue: str, fresh: dict) -> None:
+    """把本轮真正抓到的 500 赔率并入该期的 last-good，并写 Redis。
+
+    只并成功值，失败不覆盖；写 Redis 失败只降级为进程内缓存，不影响出票。
+    """
+    issue = str(issue or "").strip()
+    if not issue or not fresh:
+        return
+    now = time.time()
+    with _sfc_last_lock:
+        ent = _sfc_last.setdefault(issue, {"at": now, "rows": {}})
+        for no, data in fresh.items():
+            if isinstance(data, dict):
+                kept = _last_fields(data)
+                if kept:
+                    kept["saved_at"] = now
+                    ent["rows"][str(no)] = kept
+        ent["at"] = now
+        rows = dict(ent["rows"])
+    try:
+        from app.core.redis_client import get_redis
+        client = get_redis()
+        if client is not None:
+            client.setex(_SFC_LAST_KEY.format(issue=issue), _SFC_LAST_TTL,
+                         json.dumps({"saved_at": now, "rows": rows},
+                                    ensure_ascii=False, default=str))
+    except Exception as e:
+        logger.debug(f"500胜负彩上次赔率写入失败(忽略): {type(e).__name__}: {e}")
+
+
+def _last_for_matches(last: dict, matches: list) -> dict:
+    """按场次号把 last-good 套到当前 14 场；只认该期已存过的号。"""
+    out = {}
+    for m in matches:
+        no = str(m.get("no") or "").strip()
+        data = last.get(no)
+        if data:
+            d = dict(data)
+            d["from_last"] = True
+            out[no] = d
+    return out
+
+
 def attach_sfc(payload: dict, force: bool = False) -> int:
     """给胜负14 payload 的每场挂 eu（500 平均欧赔）；抓不到保持原样。
 
@@ -625,9 +722,81 @@ def attach_sfc(payload: dict, force: bool = False) -> int:
         return 0
 
     n = 0
+    fresh = {}
     for m, row in targets:
         data = odds.get(row["fid"])
         if data:
             m["eu"] = dict(data)
+            no = str(m.get("no") or "").strip()
+            if no:
+                fresh[no] = data
             n += 1
+    if fresh:
+        # SFC 页面每抓成功一次，就把这份「上次成功价」刷新；校验器/票面在
+        # 500 挂掉或限流时直接用它兜底。
+        _save_sfc_last(issue, fresh)
     return n
+
+
+def sfc_odds(issue: str, matches: list) -> dict:
+    """期号 + 场次号 -> 500 平均欧赔，供校验器/票面做【整套】第三回退。
+
+    只在体彩 `had_*` 与庄家 `odds_*` 都不齐时由调用方使用；**绝不逐场混用**。
+    返回 {场次号(str): {h,d,a,...}}；任何失败都返回已拿到的部分，不抛异常。
+
+    单场 567/超时很常见（实测 26187 的 13 号场就单场 567），所以第一轮后
+    只对缺的少数几场补抓一次；缺太多就不重打，避免把短期限流放大。
+    仍然缺的号用该期【上次成功抓到的价】补齐（Redis 持久化），映射页也拉不到时
+    直接按场次号用上次价 —— 用户 2026-12-19 定：票面任何时候都要能出，
+    赔率晚几分钟/一轮没关系。新鲜度以每场自带的 `snapshot` 时间为准。
+    """
+    issue = str(issue or "").strip()
+    if not issue or not matches:
+        return {}
+
+    # 先把该期上一份成功价读出来：500 整站挂掉/限流时，映射页都拉不到，
+    # 但这批「期号 + 场次号」的赔率仍然是这一期的真实赔率，可以直接出票。
+    last = _load_sfc_last(issue)
+    mapping = _load_sfc_map(issue)
+    if not mapping:
+        return _last_for_matches(last, matches)
+
+    targets = {}
+    for m in matches:
+        no = str(m.get("no") or "").strip()
+        row = mapping.get(no)
+        if row and row.get("fid") and _sfc_row_ok(m, row):
+            targets[no] = row
+    if not targets:
+        return _last_for_matches(last, matches)
+
+    fids = [row["fid"] for row in targets.values()]
+    odds = _load_many(
+        fids, cache=_sfc_odds_cache, ttl=_SFC_ODDS_TTL,
+        fail_ttl=_SFC_ODDS_FAIL_TTL, label="500胜负彩欧赔")
+    missing = [fid for fid in dict.fromkeys(fids) if fid not in odds]
+    if 0 < len(missing) <= 3:
+        time.sleep(0.2)
+        odds.update(_load_many(
+            missing, force=True, cache=_sfc_odds_cache, ttl=_SFC_ODDS_TTL,
+            fail_ttl=_SFC_ODDS_FAIL_TTL, label="500胜负彩欧赔补抓",
+            allow_trip=False))
+
+    out, fresh = {}, {}
+    # 遍历【当前 14 场】而不是只遍历 targets：映射页只回了一部分行、或某场
+    # 被日期护栏挡掉时，该场仍然可以从 last-good 按场次号补齐。
+    for m in matches:
+        no = str(m.get("no") or "").strip()
+        row = targets.get(no)
+        data = odds.get(row["fid"]) if row else None
+        if data:
+            out[no] = data
+            fresh[no] = data
+        elif last.get(no):
+            # 只有当轮没抓到的号才用上次成功价；抓到的一律用新价。
+            d = dict(last[no])
+            d["from_last"] = True
+            out[no] = d
+    if fresh:
+        _save_sfc_last(issue, fresh)
+    return out

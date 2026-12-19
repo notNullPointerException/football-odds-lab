@@ -170,11 +170,26 @@ class Runner:
 # --------------------------------------------------------------------------
 def http_check(runner: Runner, client: httpx.Client, group: str, name: str,
                path: str, validate=None, timeout: float = 30.0,
-               skip_if=None) -> dict | None:
+               skip_if=None, retry_stale: bool = False,
+               retry_times: int = 2, retry_wait: float = 4.0) -> dict | None:
+    """retry_stale：stale=true 且 refreshing=true 时等后台刷新完再判一次。
+
+    后端每次重启，内存缓存为空，第一个请求会拿 Redis 旧快照并标 stale
+    （快照超过 120s），几秒后后台刷新成功就恢复。这不是故障，不重试会让
+    每次发布后的下一轮巡检都误报 stale（2026-12-19 两次实锤）。
+    真上游故障重试后仍然是 stale，照常失败。
+    """
     t0 = time.time()
-    try:
-        resp = client.get(path, timeout=timeout)
-        ms = int((time.time() - t0) * 1000)
+    last_err = None
+    for attempt in range(retry_times + 1):
+        attempt_t0 = time.time()
+        try:
+            resp = client.get(path, timeout=timeout)
+        except Exception as e:
+            ms = int((time.time() - t0) * 1000)
+            runner.add(group, name, False, f"{type(e).__name__}: {short(e, 200)}", ms=ms)
+            return None
+        ms = int((time.time() - attempt_t0) * 1000)
         if resp.status_code != 200:
             reason = skip_if(resp, None) if skip_if else None
             if reason:
@@ -192,14 +207,17 @@ def http_check(runner: Runner, client: httpx.Client, group: str, name: str,
                 data = None
             err = validate(resp, data)
             if err:
+                last_err = err
+                if (retry_stale and attempt < retry_times and isinstance(data, dict)
+                        and data.get("stale") and data.get("refreshing")):
+                    time.sleep(retry_wait)
+                    continue
                 runner.add(group, name, False, err, ms=ms, status=resp.status_code)
                 return data
-        runner.add(group, name, True, "", ms=ms, status=resp.status_code)
+        detail = f"经历了旧快照 stale，{retry_wait:g}s 后已恢复" if last_err else ""
+        runner.add(group, name, True, detail, ms=ms, status=resp.status_code)
         return data
-    except Exception as e:
-        ms = int((time.time() - t0) * 1000)
-        runner.add(group, name, False, f"{type(e).__name__}: {short(e, 200)}", ms=ms)
-        return None
+    return None
 
 
 def status_check(runner: Runner, client: httpx.Client, group: str, name: str,
@@ -615,7 +633,8 @@ def check_admin_token(runner: Runner) -> tuple[str | None, dict | None]:
 def check_apis(runner: Runner, guest: httpx.Client,
                admin: httpx.Client | None) -> None:
     http_check(runner, guest, "API", "健康检查", "/api/health", validate=v_health, timeout=15.0)
-    http_check(runner, guest, "API", "竞彩实时盘口", "/api/jc/matches", validate=v_jc_matches)
+    http_check(runner, guest, "API", "竞彩实时盘口", "/api/jc/matches",
+               validate=v_jc_matches, retry_stale=True)
     http_check(runner, guest, "API", "竞彩历史", "/api/jc/history?page=1&page_size=5",
                validate=v_jc_history)
     http_check(runner, guest, "API", "竞彩历史区间", "/api/jc/history/meta",

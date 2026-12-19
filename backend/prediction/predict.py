@@ -1264,8 +1264,7 @@ def _sync_to_sfc_if_needed(db, fixture_id: int, xgb_result: dict, llm: dict):
     for issue, no in rows:
         db.execute(text("""
             UPDATE sfc_issue_matches
-            SET prob_home = :ph, prob_draw = :pd, prob_away = :pa,
-                updated_at = NOW()
+            SET prob_home = :ph, prob_draw = :pd, prob_away = :pa
             WHERE issue = :issue AND no = :no AND prob_home IS NULL
         """), {"ph": ph, "pd": pd_, "pa": pa, "issue": issue, "no": no})
         logger.info(f"SFC sync: {issue} 第{no}场 fixture={fixture_id} prob updated")
