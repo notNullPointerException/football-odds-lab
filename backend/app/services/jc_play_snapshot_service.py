@@ -239,9 +239,8 @@ def _market_fallback(match: dict) -> dict | None:
     }
     jc = {"had": {"devig": [mp["prob"]["home"], mp["prob"]["draw"],
                             mp["prob"]["away"]]}}
-    line = (match.get("hhad") or {}).get("line")
-    if line is not None:
-        jc["hhad"] = {"line": line}
+    if match.get("hhad"):
+        jc["hhad"] = match["hhad"]
     try:
         return build_plays(xgb, jc, model_group="MARKET")
     except Exception as e:
@@ -273,8 +272,8 @@ def build_match_plays(db, match: dict) -> tuple[dict | None, str]:
         jc = {}
         if match.get("had"):
             jc["had"] = match["had"]
-        if (match.get("hhad") or {}).get("line") is not None:
-            jc["hhad"] = {"line": match["hhad"].get("line")}
+        if match.get("hhad"):
+            jc["hhad"] = match["hhad"]
         try:
             return build_plays(xgb, jc or None,
                                model_group=row.get("model_group")), "model"

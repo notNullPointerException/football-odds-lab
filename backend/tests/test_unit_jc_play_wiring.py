@@ -69,8 +69,9 @@ class PredictWiringTest(unittest.TestCase):
              patch.object(p, "_fetch_standings_text", return_value="排名3 积20分"), \
              patch.object(p, "_fetch_lineups_text",
                           return_value="未获取到确认首发。"), \
-             patch.object(p, "_fetch_injuries_text",
-                          return_value="伤停名单:\n主队: A | B\n客队: C"), \
+             patch.object(p, "_fetch_injuries_data",
+                          return_value=("伤停名单:\n主队: A | B\n客队: C",
+                                        {1: {9}})), \
              patch.object(p, "_call_llm", return_value=LLM), \
              patch.object(p, "_save_prediction", return_value=None), \
              patch("app.services.context_service.context_for_fixtures",
@@ -99,7 +100,8 @@ class PredictWiringTest(unittest.TestCase):
              patch.object(p, "_fetch_team_recent_via_api", return_value="无"), \
              patch.object(p, "_fetch_standings_text", return_value="无积分榜数据"), \
              patch.object(p, "_fetch_lineups_text", return_value="未获取到确认首发。"), \
-             patch.object(p, "_fetch_injuries_text", return_value="伤停数据获取失败。"), \
+             patch.object(p, "_fetch_injuries_data",
+                          return_value=("伤停数据获取失败。", {})), \
              patch.object(p, "_call_llm", return_value=LLM), \
              patch.object(p, "_save_prediction", return_value=None), \
              patch.object(p, "build_plays", side_effect=RuntimeError("boom")):

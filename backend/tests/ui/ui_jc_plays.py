@@ -16,8 +16,18 @@ HARD_XGB = {"win_home": 0.40, "win_draw": 0.28, "win_away": 0.32,
             "lambda_home": 1.45, "lambda_away": 1.30, "handicap": "主让0球"}
 HARD_JC = {"had": {"h": 2.35, "d": 3.3, "a": 3.0, "devig": [0.39, 0.28, 0.33]},
            "hhad": {"line": -1, "side": "home"}}
+# 新门槛（2026-12-19）只给最难 ~15% 出复式；这里补足极端赛前信息，
+# 让 UI 冒烟仍然覆盖「高难度且确有复式」的渲染路径。
+HARD_CTX = dict(
+    injuries_text="伤停名单\n主队: A|B|C|D\n客队: E|F|G|H",
+    lineups_text="暂无确认首发",
+    context={"rest_days_home": 0, "rest_days_away": 5,
+             "xg5_home": 1.5, "xg5_away": 1.5,
+             "h2h": [{"result": "W"}, {"result": "D"}, {"result": "L"}]},
+    home_stats="5胜3平2负", away_stats="5胜3平2负",
+    home_standings="排名3", away_standings="排名3")
 EASY_PLAYS = build_plays(EASY_XGB, EASY_JC)
-HARD_PLAYS = build_plays(HARD_XGB, HARD_JC)
+HARD_PLAYS = build_plays(HARD_XGB, HARD_JC, **HARD_CTX)
 MODEL_ONLY_PLAYS = build_plays(EASY_XGB, None)
 
 
@@ -160,12 +170,15 @@ def run(port, profile, width, mobile):
                       ("方向 / 信心", "信心", "推荐", "主推", "包赢", "稳赢", "必中", "稳赚")),
               easy["text"])
         check(f"{width}px 卡内不再重复免责/不判断方向文案",
-              "仅为概率分布参考" in easy["text"]
+              "百分比只是概率参考" in easy["text"]
+              and "不代表一定发生" in easy["text"]
               and "不构成实际投注" not in easy["text"]
               and "不判断投注方向" not in easy["text"],
               easy["text"][-160:])
-        check(f"{width}px 说明胜平负以竞彩去水盘为锚",
-              "胜平负概率以竞彩去水盘为锚" in easy["text"], easy["text"][-160:])
+        check(f"{width}px 用大白话说明胜平负概率来自竞彩赔率",
+              "把竞彩官方赔率换算" in easy["text"]
+              and "去水" not in easy["text"] and "锚" not in easy["text"],
+              easy["text"][-200:])
         model_only = render(pg, MODEL_ONLY_PLAYS)
         check(f"{width}px 上游没返回胜平负时只显示「无」",
               "数据无" in model_only["text"]
@@ -206,7 +219,7 @@ def run(port, profile, width, mobile):
               not any(w in injured["text"] for w in
                       ("方向 / 信心", "信心", "推荐", "主推")))
 
-        # 首发：有确认名单就显示；没有就保留折叠标题、内容为空，不渲染接口提示句
+        # 首发：有确认名单就显示；没有就给一句人话说明，不渲染接口提示句
         lineup_text = ("确认首发:\n主队 主队名 4-3-3: A(G), B(D), C(M)\n"
                        "客队 客队名 4-2-3-1: D(G), E(D)")
         with_lineup = render(pg, EASY_PLAYS,
@@ -222,10 +235,39 @@ def run(port, profile, width, mobile):
               < with_lineup["text"].index("伤停信息"))
         empty_lineup = render(pg, EASY_PLAYS,
                               llm={"lineups": "未获取到确认首发。"})
-        check(f"{width}px 无首发时保留空折叠",
+        check(f"{width}px 无首发时用大白话说明",
               "首发名单" in empty_lineup["text"]
+              and "赛前 1 小时左右公布" in empty_lineup["text"]
               and "未获取到确认首发" not in empty_lineup["text"],
-              empty_lineup["text"][-120:])
+              empty_lineup["text"][-160:])
+        projected_text = ("预计首发（参考上一场，非官方确认）:\n"
+                          "主队 主队名 4-3-3: A(G), B(D), C(M)\n"
+                          "客队 客队名 4-2-3-1: D(G), E(D)")
+        projected = render(pg, EASY_PLAYS, llm={"lineups": projected_text})
+        check(f"{width}px 预计首发显示球员和阵型",
+              "预计首发" in projected["text"] and "非官方确认" in projected["text"]
+              and "参考上一场阵容" in projected["text"]
+              and "A(G)" in projected["text"] and "D(G)" in projected["text"],
+              projected["text"][-220:])
+        check(f"{width}px 预计首发不冒充确认名单",
+              "首发名单" not in projected["text"], projected["text"][-160:])
+        one_side = render(pg, EASY_PLAYS, llm={
+            "lineups": ("预计首发（参考上一场，非官方确认）:\n"
+                        "主队 主队名 4-3-3: A(G), B(D)")})
+        check(f"{width}px 预计首发缺一方时明确说明",
+              "只找到一方" in one_side["text"], one_side["text"][-160:])
+        filtered = render(pg, EASY_PLAYS, llm={
+            "lineups": ("预计首发（参考上一场，非官方确认，已剔除伤停/停赛 1 人，"
+                        "并由上一场替补补位）:\n"
+                        "主队 主队名 4-3-3: L. Mouquet(G/替), B(D), C(M)\n"
+                        "客队 客队名 4-2-3-1: D(G), E(D)")})
+        check(f"{width}px 预计首发剔除伤停时说明",
+              "已按本场伤停/停赛名单剔除缺阵球员" in filtered["text"]
+              and "上一场替补补位" in filtered["text"],
+              filtered["text"][-200:])
+        check(f"{width}px 预计首发显示替补补位球员",
+              "L. Mouquet(G/替)" in filtered["text"],
+              filtered["text"][-200:])
 
         hard = render(pg, HARD_PLAYS)
         check(f"{width}px 高难度显示复式覆盖",
@@ -233,6 +275,15 @@ def run(port, profile, width, mobile):
                                                 "半全场 2 选", "波胆 2 选")),
               hard["text"][-220:])
         check(f"{width}px 高难度不写“不做复式”", "不做复式" not in hard["text"])
+        def _top2_keys(play):
+            return {o["key"] for o in
+                    sorted(play["options"], key=lambda o: -o["prob"])[:2]}
+        check(f"{width}px 双选按概率取前二（不强制含平/让平）",
+              set((HARD_PLAYS["had"]["combo"] or {}).get("keys", []))
+              == _top2_keys(HARD_PLAYS["had"])
+              and set((HARD_PLAYS["hhad"]["combo"] or {}).get("keys", []))
+              == _top2_keys(HARD_PLAYS["hhad"]),
+              (HARD_PLAYS["had"]["combo"], HARD_PLAYS["hhad"]["combo"]))
         check(f"{width}px 高难度页面不横向溢出",
               (hard["sw"] or 0) <= (hard["cw"] or 0) + 1, (hard["sw"], hard["cw"]))
 
@@ -327,9 +378,9 @@ def run(port, profile, width, mobile):
           fillLazyDetail(host.querySelector('details'));
           return host.textContent.replace(/\\s+/g,' ').trim();
         }})()""")
-        check(f"{width}px 历史有 T-30 定版时优先定版",
-              "五项定版" not in frozen_hist and "T-30 定版" in frozen_hist
-              and "按比赛截止时间前 30 分钟定版" in frozen_hist
+        check(f"{width}px 历史有赛前锁定预测时优先锁定版",
+              "五项定版" not in frozen_hist and "赛前锁定" in frozen_hist
+              and "按比赛截止前 30 分钟锁定预测" in frozen_hist
               and "五项按预测" not in frozen_hist
               and "上游没有返回胜平负赔率" not in frozen_hist,
               frozen_hist[:200])
@@ -356,8 +407,12 @@ def run(port, profile, width, mobile):
           return b ? [...b.querySelectorAll('.prob.hit .lbl')]
             .map(x => x.textContent.replace(/\\s+/g, '').replace('✓', '')) : [];
         })()""")
+        had_labels = {"home": "主胜", "draw": "平局", "away": "客胜"}
+        had_combo_keys = (HARD_PLAYS["had"]["combo"] or {}).get("keys", [])
         check(f"{width}px 赛后双选的两个选项都打勾",
-              had_marks[:2] == ["主胜", "客胜"], had_marks)
+              had_marks[:2] == [had_labels[k] for k in
+                                ("home", "draw", "away") if k in had_combo_keys],
+              had_marks)
         miss_marks = pg.js("""(() => {
           const blocks = [...document.querySelectorAll('#plays-test .blk')];
           const b = blocks.find(x => (x.querySelector('h3')?.textContent || '')
@@ -381,9 +436,10 @@ def run(port, profile, width, mobile):
         replay.update({"origin": "replay", "basis": "closing",
                        "source_label": "收盘回放"})
         rv = render(pg, replay, ev=EVAL)
-        check(f"{width}px 回放卡标明收盘回放/非定版",
-              "收盘回放" in rv["text"] and "不是赛前定版" in rv["text"]
-              and "属于市场模型" in rv["text"], rv["text"][-260:])
+        check(f"{width}px 回放卡用大白话说明是赛后复盘",
+              "按最终赔率倒推" in rv["text"] and "不是我们赛前当时的预测" in rv["text"]
+              and "只能用最终赔率倒推" in rv["text"]
+              and "XGBoost" not in rv["text"], rv["text"][-300:])
 
         # 历史赛果只有开球日：卡上要先列比赛日期 + 推算的停售时间，
         # 没有开球时分就如实说没有，不拿 00:00 冒充。
@@ -405,9 +461,9 @@ def run(port, profile, width, mobile):
                        "kickoff_at": "2026-12-09 18:00",
                        "sale_end_at": "2026-12-09 22:00"})
         fz = render(pg, frozen, ev=EVAL)
-        check(f"{width}px 定版卡先列比赛时间和停售时间",
-              "T-30 定版" in fz["text"]
-              and "比赛时间 2026-12-09 18:00 · 停售时间 2026-12-09 22:00；本场 2026-12-09 17:30 定版" in fz["text"]
+        check(f"{width}px 锁定卡先列比赛时间和停售时间",
+              "赛前锁定" in fz["text"]
+              and "比赛时间 2026-12-09 18:00 · 停售时间 2026-12-09 22:00；本场 2026-12-09 17:30 锁定" in fz["text"]
               and "取更早者减 30 分钟" not in fz["text"],
               fz["text"][-260:])
 
@@ -417,8 +473,8 @@ def run(port, profile, width, mobile):
                               "cutoff_source": "window",
                               "kickoff_at": "2026-12-09 23:00"})
         fw = render(pg, frozen_window, ev=EVAL)
-        check(f"{width}px 凌晨场定版卡按停售时间算",
-              "比赛时间 2026-12-09 23:00 · 停售时间 2026-12-09 22:00；本场 2026-12-09 21:30 定版" in fw["text"]
+        check(f"{width}px 凌晨场锁定卡按停售时间算",
+              "比赛时间 2026-12-09 23:00 · 停售时间 2026-12-09 22:00；本场 2026-12-09 21:30 锁定" in fw["text"]
               and "取更早者减 30 分钟" not in fw["text"],
               fw["text"][-260:])
 
@@ -435,12 +491,12 @@ def run(port, profile, width, mobile):
                        "kickoff_at": "2026-12-10 01:00",
                        "freeze_rule": "legacy"})
         lg = render(pg, legacy, ev=EVAL)
-        check(f"{width}px 旧口径定版卡如实标晚于停售",
+        check(f"{width}px 旧规则锁定卡如实标晚于停售",
               "比赛时间 2026-12-10 01:00 · 停售时间 2026-12-09 22:00" in lg["text"]
-              and "这是旧口径按开球前 30 分钟定版" in lg["text"]
+              and "这是旧规则按开球前 30 分钟锁定" in lg["text"]
               and "晚于实际停售时间" in lg["text"]
-              and "旧口径定版" in lg["text"]
-              and "T-30 定版" not in lg["text"]
+              and "旧规则版本" in lg["text"]
+              and "赛前锁定" not in lg["text"]
               and "取更早者减 30 分钟" not in lg["text"],
               lg["text"][-260:])
 
@@ -485,8 +541,8 @@ def run(port, profile, width, mobile):
                    "总进球 38%（8 场中 3 场）",
                    "波胆 13%（8 场中 1 场）",
                    "半全场 25%（8 场中 2 场）",
-                   "待结算 1 场", "昨日 9 场有赛前定版",
-                   "投注截止前 30 分钟自动预测并定版",
+                   "待结算 1 场", "昨日 9 场有赛前锁定记录",
+                   "投注截止前 30 分钟自动预测并锁定",
                    "延期/取消的场次，补赛出结果后会自动补算"))
               and all(k not in stats_txt for k in
                       ("首选", "复式", "五项全中"))
@@ -504,10 +560,10 @@ def run(port, profile, width, mobile):
           });
           return host.textContent.replace(/\\s+/g,' ').trim();
         })()""")
-        check(f"{width}px 昨日没有定版时明确写无",
+        check(f"{width}px 昨日没有锁定预测时明确写无",
               "昨日五项玩法命中情况" in stats_empty
               and "昨天没有可统计的场次" in stats_empty
-              and "只统计停售前 30 分钟已经定稿的预测" in stats_empty
+              and "只统计停售前 30 分钟已经锁定的预测" in stats_empty
               and "待结算 2 场" in stats_empty
               and "旧历史 · 非定版" not in stats_empty,
               stats_empty[:200])
@@ -521,8 +577,8 @@ def run(port, profile, width, mobile):
           });
           return host.textContent.replace(/\\s+/g,' ').trim();
         })()""")
-        check(f"{width}px 有定版但未结算时说明待结算",
-              "昨天有 3 场赛前定版" in stats_pending
+        check(f"{width}px 有锁定预测但未结算时说明待结算",
+              "昨天有 3 场赛前锁定记录" in stats_pending
               and "暂时没有可计分的赛果" in stats_pending
               and "待结算 3 场" in stats_pending,
               stats_pending[:220])

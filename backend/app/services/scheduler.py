@@ -12,6 +12,7 @@ from app.services.standing_service import sync_standings
 from app.services.fixture_service import sync_fixtures, sync_live_fixtures
 from app.services.prediction_result_service import backfill_results
 from app.services.auto_predict_service import auto_predict
+from app.services.lineup_refresh_service import lineup_refresh_job
 from app.services.bet_journal_service import weekly_review_job
 from app.services.odds_watch_service import odds_watch_job
 from app.services.sfc_archive_service import sfc_archive_job
@@ -39,6 +40,10 @@ _DEFAULT_TASKS = {
                        "interval_seconds": 3600},
     "auto_predict":   {"name": "赛前自动预测",   "start_hour": 12,  "fn": auto_predict,
                        "interval_seconds": None},
+    # 官方名单通常赛前 1 小时才出；早生成的预测卡要定期把「预计首发/伤停」
+    # 刷成最新。只更新这两列，不动概率/玩法/主推；每场 3h 最多刷一次。
+    "lineup_refresh": {"name": "预计首发/伤停刷新", "start_hour": None,
+                       "fn": lineup_refresh_job, "interval_seconds": 1800},
     # 周复盘: scheduler 无周粒度, 用每日 09:06 触发, 非周一函数内部直接返回
     "bet_review":     {"name": "竞彩周复盘",     "start_hour": 9.1, "fn": weekly_review_job,
                        "interval_seconds": None},

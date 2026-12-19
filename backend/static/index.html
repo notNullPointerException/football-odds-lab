@@ -1655,14 +1655,15 @@ function injuryBlockHtml(l) {
 }
 
 /* ---------------- 首发名单 ----------------
-   后方只返回 _fetch_lineups_text 的原文：确认首发时是
+   后端返回 _fetch_lineups_text 的原文：确认首发时是
      确认首发:
      主队 Team 4-3-3: A(G), B(D), ...
-   未公布/获取失败时是提示句。这里只渲染「确认首发」块；
-   没有确认名单就保持折叠内容为空，不把 API 的提示句/猜测当名单。 */
+   官方未公布时，后端会回退成「预计首发（参考上一场…）」；
+   两者都渲染，预计首发必须明确标注非官方确认。 */
 function parseLineupTeams(text) {
   const s = String(text || "").trim();
-  if (!s.startsWith("确认首发")) return [];
+  const projected = s.startsWith("预计首发");
+  if (!s.startsWith("确认首发") && !projected) return { teams: [], projected: false };
   const out = [];
   for (const raw of s.split(/\r?\n/).slice(1)) {
     const line = raw.trim();
@@ -1672,17 +1673,26 @@ function parseLineupTeams(text) {
     const players = m[4].split(",").map(x => x.trim()).filter(Boolean);
     if (players.length) out.push({ side: m[1], team: m[2], formation: m[3], players });
   }
-  return out;
+  return { teams: out, projected };
 }
 function lineupBlockHtml(l) {
-  const teams = parseLineupTeams(l && l.lineups);
-  const body = teams.map(t => `<div class="lineup-team">
+  const parsed = parseLineupTeams(l && l.lineups);
+  const teams = parsed.teams;
+  const title = parsed.projected ? "预计首发" : "首发名单";
+  const filtered = parsed.projected &&
+    String((l && l.lineups) || "").includes("剔除伤停");
+  const projectedHint = parsed.projected
+    ? `<div class="hint" style="padding:8px 12px 0">参考上一场阵容，非官方确认；官方名单通常在赛前 1 小时左右公布，临场请以官方为准。${filtered ? " 已按本场伤停/停赛名单剔除缺阵球员，缺阵位置优先用上一场替补补位。" : ""}${teams.length === 1 ? " 目前只找到一方可参考的上一场阵容。" : ""}</div>`
+    : "";
+  // 没有任何名单时不能只留一个空折叠框（用户会以为页面坏了）。
+  const body = teams.length ? projectedHint + teams.map(t => `<div class="lineup-team">
       <div class="lineup-head"><b>${esc(t.side)}</b><span>${esc(t.team)}</span>
         <span class="tag">${esc(t.formation)}</span></div>
       <div class="lineup-players">${t.players.map(esc).join(" · ")}</div>
-    </div>`).join("");
+    </div>`).join("")
+    : `<div class="hint" style="padding:8px 12px">首发名单通常在赛前 1 小时左右公布。这场预测跑得早，当时还没有官方名单；临场请以官方公布为准。</div>`;
   return `<details class="blk lineup-block">
-    <summary><span>首发名单</span><span class="caret">▸</span></summary>
+    <summary><span>${title}</span><span class="caret">▸</span></summary>
     ${body}
   </details>`;
 }
@@ -1820,12 +1830,12 @@ function renderPlays(p, l, ev) {
   // 定版说明：先把比赛时间和本批停售时间都摆出来，再说按更早者减 30 分钟。
   // 只写「比赛截止时间」会让人自己猜这 30 分钟是从哪个时间减的。
   const fzWhy = p.cutoff_source === "window"
-    ? "本场开球晚于本批停售，按停售前 30 分钟定版"
+    ? "这场开球晚于本批停售，按停售前 30 分钟锁定预测"
     : p.cutoff_source === "pool"
-    ? "按本场停售前 30 分钟定版"
+    ? "按本场停售前 30 分钟锁定预测"
     : p.cutoff_source === "kickoff"
-    ? "本场开球不晚于本批停售，按开球前 30 分钟定版"
-    : "按比赛截止时间前 30 分钟定版";
+    ? "这场开球不晚于本批停售，按开球前 30 分钟锁定预测"
+    : "按比赛截止前 30 分钟锁定预测";
   const fzCutLabel = p.cutoff_source === "window" ? "本批停售"
     : p.cutoff_source === "pool" ? "本场停售"
     : p.cutoff_source === "kickoff" ? "本场开球" : "比赛截止";
@@ -1846,50 +1856,50 @@ function renderPlays(p, l, ev) {
   const fzNoKickHint = (!fzKick && fzMatchDate && p.origin !== "frozen")
     ? "历史记录只有比赛日期，没有开球时间；停售时间按场次编号和销售时间推算。"
     : "";
-  let fzNote = "赛前定版：";
+  let fzNote = "赛前最后一份预测：";
   if (fzKick || fzSale) {
     const times = [fzKick ? `比赛时间 ${fzKick}` : "",
                    fzSale ? `停售时间 ${fzSale}` : ""].filter(Boolean).join(" · ");
     if (p.freeze_rule === "legacy" && fzFreeze) {
-      fzNote += `${times}；这是旧口径按开球前 30 分钟定版，本场 ${fzFreeze} 定版，晚于实际停售时间。`;
+      fzNote += `${times}；这是旧规则按开球前 30 分钟锁定，本场 ${fzFreeze} 锁定，晚于实际停售时间。`;
     } else {
-      fzNote += `${times}${fzFreeze ? `；本场 ${fzFreeze} 定版` : ""}。`;
+      fzNote += `${times}${fzFreeze ? `；本场 ${fzFreeze} 锁定` : ""}。`;
     }
   } else {
-    fzNote += `${fzWhy}${fzFreeze ? `（${fzFreeze} 定版）` : ""}${
+    fzNote += `${fzWhy}${fzFreeze ? `（${fzFreeze} 锁定）` : ""}${
       fzCut ? ` · ${fzCutLabel} ${fzCut}` : ""}。`;
   }
-  fzNote += "后续盘口/伤停变化不改这张卡。";
+  fzNote += "之后赔率、伤停再有变化，也不会改这张卡。";
 
   // 历史卡必须把「这不是当时的定版」说清楚；定版卡则说明已锁死。
   const basisNote = p.origin === "replay"
-    ? `<div class="hint five-basis">收盘回放：${fzHistWhen ? `${fzHistWhen}；` : ""}
-         按收盘 1X2 赔率重算，属于市场模型，不是 XGBoost/LLM，也不是赛前定版。
-         旧历史没有 T-30 快照，只能这样回算；打勾仅用于看当时的收盘口径覆盖，
-         不代表当时的实时预测。${fzNoKickHint ? ` ${fzNoKickHint}` : ""}</div>`
+    ? `<div class="hint five-basis">复盘说明：${fzHistWhen ? `${fzHistWhen}；` : ""}
+         用比赛开始前的最新赔率倒推，不是我们赛前当时的预测。
+         这类旧记录没有保存赛前那一刻的数据，只能用最终赔率倒推；
+         打勾只表示按最终赔率能不能猜中，不代表当时真的这样推荐过。
+         ${fzNoKickHint ? ` ${fzNoKickHint}` : ""}</div>`
     : p.origin === "frozen"
     ? `<div class="hint five-basis">${fzNote}</div>`
     : p.origin === "real"
-    ? `<div class="hint five-basis">真实预测：${fzHistWhen ? `${fzHistWhen}；` : ""}
-         按当时预测返回的五项展示。${fzNoKickHint ? ` ${fzNoKickHint}` : ""}</div>`
+    ? `<div class="hint five-basis">当时真的预测过：${fzHistWhen ? `${fzHistWhen}；` : ""}
+         下面是当时保存的五项玩法。${fzNoKickHint ? ` ${fzNoKickHint}` : ""}</div>`
     : "";
   // 旧口径快照按开球前 30 分钟落库、可能晚于整批停售：不能冒充新的 T-30 定版。
   const fzLegacy = p.origin === "frozen" && p.freeze_rule === "legacy";
   const basisBadge = p.origin === "replay"
-    ? `<span class="tag warn">收盘回放</span>`
+    ? `<span class="tag warn">按最终赔率倒推</span>`
     : p.origin === "frozen"
-    ? `<span class="tag ${fzLegacy ? "warn" : "ok"}">${fzLegacy ? "旧口径定版" : "T-30 定版"}</span>`
+    ? `<span class="tag ${fzLegacy ? "warn" : "ok"}">${fzLegacy ? "旧规则版本" : "赛前锁定"}</span>`
     : p.origin === "real"
-    ? `<span class="tag ok">真实预测</span>`
+    ? `<span class="tag ok">当时真实预测</span>`
     : "";
   // 胜平负缺失时不再解释原因；只有正常展示时才保留口径说明。
   const bottomHint = hadOk
     ? `${p.origin === "real"
-        ? "按当时预测返回展示"
+        ? "按当时那份预测原样展示"
         : p.anchor === "jc"
-        ? "胜平负概率以竞彩去水盘为锚，比分分布由模型生成"
-        : "竞彩盘口不可用，胜平负概率由本场模型计算"}；盘口、伤停、近况等用于难度与${
-        ev ? "命中判断" : "复式覆盖"}。仅为概率分布参考。`
+        ? "胜平负的三个百分比，是把竞彩官方赔率换算成三项合计 100% 得到的，代表市场当时的看法，不是模型猜的；比分、总进球这些由模型推算"
+        : "这场没拿到竞彩赔率，胜平负的三个百分比由模型自己算"}；难度标签参考了让球盘、伤停和近期状态。百分比只是概率参考，不代表一定发生。`
     : "";
   return `<div class="five-wrap">
     <div class="five-diff">
@@ -1961,8 +1971,15 @@ function renderRecord(d, opts = {}) {
   const top3 = (Array.isArray(x.top3) ? x.top3 : [])
     .map(t => `<span class="tag">${esc(t.score)} ${pct(t.prob)}</span>`).join(" ");
 
-  const modelTitle = x.model_label || "XGBoost 模型";
-  const llmTitle = l.label || "LLM 分析";
+  const modelTitle = (x.model_label || "数据模型")
+    .replace("XGBoost 模型", "数据模型")
+    .replace("XGBoost", "数据模型")
+    .replace("市场模型", "市场赔率模型")
+    .trim();
+  const llmTitle = (l.label || "AI 文字分析")
+    .replace("LLM 分析", "AI 文字分析")
+    .replace("LLM", "AI 文字分析")
+    .trim();
   // 竞彩单场：只展示五项玩法概率。历史/多场/胜负14 不传 showPlays，原有卡片不变。
   // 🔴 单场模式即使 plays 缺失也不退回首卡（那会露出方向/信心），只提示重试。
   const fiveBody = opts.showPlays
@@ -1984,12 +2001,12 @@ function renderRecord(d, opts = {}) {
           <div class="${cls(p.draw)}"><span class="lbl">平局</span><span class="val num">${pct(p.draw)}</span></div>
           <div class="${cls(p.away)}"><span class="lbl">客胜</span><span class="val num">${pct(p.away)}</span></div>
         </div>
-        <div class="row"><span class="k">大小球 2.5</span>
+        <div class="row"><span class="k">大小球（2.5 球）</span>
           <span class="v num">${x.over25 ? `大 ${pct(x.over25.over)} / 小 ${pct(x.over25.under)}` : "–"}</span></div>
-        <div class="row"><span class="k">预期进球 λ</span>
+        <div class="row"><span class="k">预期进球数（主 / 客）</span>
           <span class="v num">${x.lambda ? `${fnum(x.lambda.home)} / ${fnum(x.lambda.away)}` : "–"}</span></div>
-        <div class="row"><span class="k">模型净胜球</span><span class="v">${esc(x.handicap || "–")}</span></div>
-        <div class="row" style="display:block"><span class="k">最可能比分 Top3</span>
+        <div class="row"><span class="k">模型预测净胜球</span><span class="v">${esc(x.handicap || "–")}</span></div>
+        <div class="row" style="display:block"><span class="k">最可能比分前 3</span>
           <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${top3 || '<span class="hint">–</span>'}</div></div>
       </div>
 
@@ -1997,7 +2014,7 @@ function renderRecord(d, opts = {}) {
         ${opts.hideInjury || l.engine === "history" ? "" : injuryBlockHtml(l)}
         <div class="blk">
           <h3>${esc(llmTitle)}</h3>
-          <div class="row"><span class="k">方向 / 信心</span>
+          <div class="row"><span class="k">看好方向 / 信心</span>
             <span class="v">${esc(l.win || "–")} <span style="color:var(--acc)">${esc(l.win_pct || "")}</span></span></div>
           <div class="row"><span class="k">比分</span><span class="v num">${esc(l.score || "–")}</span></div>
           <div class="row"><span class="k">净胜球 / 概率</span>
@@ -2010,7 +2027,7 @@ function renderRecord(d, opts = {}) {
       ${opts.extraBlocks ? `<div style="grid-column:1/-1">${opts.extraBlocks}</div>` : ""}
 
       <div class="blk" style="grid-column:1/-1">
-        <h3>${esc(opts.textTitle || (l.engine === "history" ? "模型说明" : "LLM 文字"))}</h3>
+        <h3>${esc(opts.textTitle || (l.engine === "history" ? "模型说明" : "AI 文字分析"))}</h3>
         ${l.brief || l.brief_analysis
           ? `<div class="prose"><b>一句话结论</b>${esc(l.brief || l.brief_analysis)}</div>`
           : '<div class="hint">无</div>'}
@@ -2475,7 +2492,7 @@ function euOddsCell(eu) {
     return `<div class="jc-eu"><span class="off" title="体彩官网不返回欧赔；这场暂时没有可用的欧赔数据">欧 –</span></div>`;
   }
   const src = esc(eu.bookmaker || "平均欧赔");
-  const tip = (name, p) => `${name}${p != null ? ` · 去水 ${pct(p)}` : ""}`;
+  const tip = (name, p) => `${name}${p != null ? ` · 市场概率 ${pct(p)}` : ""}`;
   const when = eu.snapshot
     ? ` · 更新 ${esc(String(eu.snapshot).slice(0, 16))}`
     : "";
@@ -2495,7 +2512,7 @@ function euOddsCell(eu) {
 /* 精选卡里的欧赔一行：与表格同一个 500 平均欧赔源；没有数据整行不出现。 */
 function euInline(eu) {
   if (!eu || eu.h == null || eu.d == null || eu.a == null) return "";
-  const tip = (name, p) => `${name}${p != null ? ` · 去水 ${pct(p)}` : ""}`;
+  const tip = (name, p) => `${name}${p != null ? ` · 市场概率 ${pct(p)}` : ""}`;
   const when = eu.snapshot ? ` · 更新 ${esc(String(eu.snapshot).slice(0, 16))}` : "";
   return `<div class="p-eu" title="${esc(`欧洲盘（${eu.bookmaker || "平均欧赔"}），与竞彩盘不同来源`)}${when}">
     <span class="eu-tag">欧</span>
@@ -3819,7 +3836,7 @@ async function runPredict() {
   out.innerHTML = `<div class="loading">
       正在预测中 …
       <span class="num" id="el">0</span>s
-      <br><small>XGB 特征 → 伤停/首发（实时 API）→ DeepSeek LLM</small>
+      <br><small>数据模型 → 伤停/首发（实时数据）→ AI 文字分析</small>
     </div>`;
   ticker = setInterval(() => {
     const el = $("#el");
@@ -4139,6 +4156,11 @@ function jcResultTag(result, status) {
   if (status === "cancelled") {
     return `<span class="tag warn" title="官方取消/无效场次，不计入命中统计">取消</span>`;
   }
+  // 比赛已经踢完（开球 ≥2.5h）但库里还没有官方赛果：不能再说「未完赛」，
+  // 也不能拿 500 比分冒充；等 history_retry/下一轮同步补上后自动变 finished。
+  if (status === "awaiting_result") {
+    return `<span class="tag warn" title="比赛已结束，官方赛果尚未同步；同步后自动补算">赛果未出</span>`;
+  }
   if (status === "pending") return `<span class="tag">未完赛</span>`;
   if (!result || !JC_RES_NAME[result]) return `<span class="tag">未完赛</span>`;
   return `<span class="tag acc">赛果 ${JC_RES_NAME[result]}</span>`;
@@ -4153,58 +4175,70 @@ function jcProbBoxes(prob, top) {
 
 function jcMarketHtml(m, line, result, eu, status) {
   const euRow = `<div class="row" style="display:block">
-      <span class="k">欧赔（平均）</span>
+      <span class="k">欧洲平均赔率</span>
       ${eu ? `${histOddsBoxes(eu)}<span class="hint"> ·
-        ${esc(eu.bookmaker || "平均欧赔")}${eu.snapshot
+        ${esc(eu.bookmaker || "平均欧洲赔率")}${eu.snapshot
           ? ` · 更新 ${esc(String(eu.snapshot).slice(5, 16))}` : ""}</span>`
         : `<span class="v num">–</span>`}</div>`;
-  if (!m) return `<div class="blk"><h3>竞彩市场 · 收盘赔率</h3>
+  if (!m) return `<div class="blk"><h3>竞彩赔率 · 比赛前最终赔率</h3>
     <div class="row"><span class="k">数据</span><span class="v">无</span></div>
     ${eu ? euRow : ""}</div>`;
   const lineTxt = (line === null || line === undefined) ? "–"
     : (line > 0 ? "+" : "") + line;
   const side = { "3": "h", "1": "d", "0": "a" }[String(result)];
   const noHit = status === "postponed" || status === "cancelled";
+  const paybackYuan = (m.payback === null || m.payback === undefined)
+    ? null : Math.round(Number(m.payback) * 100);
   const miss = (m.hit === false && side && m.prob && m.prob[side] !== undefined)
-    ? `<div class="hint" style="margin-top:6px">冷门复盘：收盘热门「${esc(m.fav_label)}」
-        概率 ${pct(m.prob[m.fav])}，实际打出「${JC_SIDE_NAME[side]}」
-        收盘概率 ${pct(m.prob[side])}。收盘市场本来就给非热门结果留了
-        ${pct(1 - Number(m.prob[m.fav]))} 的概率，本场落在这一侧，属于赔率已定价的冷门；
-        命中口径仍按收盘热门计算，不按赛果反推。</div>`
+    ? `<div class="hint" style="margin-top:6px">结果说明：赛前赔率最看好「${esc(m.fav_label)}」
+        （概率 ${pct(m.prob[m.fav])}），实际打出「${JC_SIDE_NAME[side]}」
+        （赛前概率 ${pct(m.prob[side])}）。赛前市场本来就给「${JC_SIDE_NAME[side]}」
+        留了 ${pct(m.prob[side])} 的可能，这场正好落在小概率一侧；
+        统计对错时仍按赛前最看好的结果算，不会事后修改。</div>`
     : "";
   return `<div class="blk">
-    <h3>竞彩市场 · 收盘赔率</h3>
+    <h3>竞彩赔率 · 比赛前最终赔率</h3>
     <div class="probs">${jcProbBoxes(m.prob, m.fav)}</div>
-    <div class="row" style="display:block"><span class="k">赔率 h / d / a</span>
+    <div class="row" style="display:block"><span class="k">主胜 / 平局 / 客胜赔率</span>
       ${histOddsBoxes(m.odds)}</div>
     ${euRow}
-    <div class="row"><span class="k">市场热门</span>
+    <div class="row"><span class="k">赔率最看好</span>
       <span class="v">${esc(m.fav_label)} @ ${jcOdds(m.fav_odds)}
-        ${noHit ? `<span class="tag warn">不判</span>` : jcHitTag(m.hit)}</span></div>
-    <div class="row"><span class="k">竞彩让球</span><span class="v num">${lineTxt}</span></div>
-    <div class="row"><span class="k">返还率</span><span class="v num">${pct(m.payback)}</span></div>
-    <div class="hint" style="margin-top:8px">「市场」= 收盘赔率去水后的概率，不是模型预测；命中按真实赛果统计。
-      欧赔 = 500 平均欧赔的赛前存档，与竞彩收盘价不是同一套盘；没采集到就留「–」。</div>
+        ${noHit ? `<span class="tag warn">不计入统计</span>` : jcHitTag(m.hit)}</span></div>
+    <div class="row"><span class="k">竞彩让球数</span><span class="v num">${lineTxt}</span></div>
+    <div class="row"><span class="k">平均返还比例</span><span class="v num">${pct(m.payback)}</span></div>
+    ${paybackYuan === null ? "" : `<div class="hint" style="margin-top:2px">长期平均每投 100 元，大约能拿回 ${paybackYuan} 元。这是赔率里已经扣掉的成本，不是这一场的收益。</div>`}
+    <div class="hint" style="margin-top:8px">这里的百分比，是把比赛前最终赔率换算成三项合计 100% 得到的市场看法，不是模型预测；比赛结果出来后按真实赛果统计对错。
+      欧洲平均赔率是另一个来源（500 网站）保存的赛前赔率，和竞彩赔率不是同一家；没抓到就显示「–」。</div>
     ${noHit ? `<div class="hint" style="margin-top:6px">这场${
       status === "cancelled" ? "官方取消/无效" : "延期"
-    }，没有正常赛果，不计入命中统计${
+    }，没有正常比赛结果，不计入统计${
       status === "postponed" ? "；补赛出结果后会自动更新" : ""
     }。</div>` : miss}
   </div>`;
+}
+
+function modelGroupText(group) {
+  const s = String(group || "").trim();
+  if (!s) return "–";
+  if (s.toUpperCase() === "GLOBAL") return "国际比赛模型";
+  if (s.toUpperCase() === "MARKET") return "市场赔率模型";
+  if (/^L_\d+$/i.test(s)) return "联赛模型";
+  return s;
 }
 
 function jcModelHtml(md, cov) {
   // 查询失败 ≠ 没跑过模型：必须说「读取失败」，不能落进「未跑模型」的空态。
   if (!md && cov && cov.error) {
     return `<div class="blk">
-      <h3>XGBoost 模型</h3>
-      <div class="row"><span class="k">模型记录</span><span class="v">读取失败</span></div>
+      <h3>数据模型</h3>
+      <div class="row"><span class="k">模型预测记录</span><span class="v">读取失败</span></div>
     </div>`;
   }
   if (!md) {
     return `<div class="blk">
-      <h3>XGBoost 模型</h3>
-      <div class="row"><span class="k">模型记录</span><span class="v">无</span></div>
+      <h3>数据模型</h3>
+      <div class="row"><span class="k">模型预测记录</span><span class="v">无</span></div>
     </div>`;
   }
   const p = md.prob || {};
@@ -4222,23 +4256,23 @@ function jcModelHtml(md, cov) {
   const llmHit = l.win_correct === null || l.win_correct === undefined
     ? "" : jcHitTag(l.win_correct === 1);
   return `<div class="blk">
-    <h3>XGBoost 模型 · 真实记录</h3>
+    <h3>数据模型 · 当时真实预测</h3>
     <div class="probs">${probs}</div>
-    <div class="row"><span class="k">模型最看好</span>
+    <div class="row"><span class="k">模型最看好的结果</span>
       <span class="v">${pick} ${pickHit}</span></div>
-    <div class="row"><span class="k">预期进球 λ</span>
+    <div class="row"><span class="k">预期进球数（主 / 客）</span>
       <span class="v num">${md.lambda ? `${fnum(md.lambda.home)} / ${fnum(md.lambda.away)}` : "–"}</span></div>
-    <div class="row"><span class="k">大小球 2.5</span>
+    <div class="row"><span class="k">大小球（2.5 球）</span>
       <span class="v num">${md.over25 ? `大 ${pct(md.over25.over)} / 小 ${pct(md.over25.under)}` : "–"}</span></div>
-    <div class="row"><span class="k">模型净胜球</span><span class="v">${esc(md.handicap || "–")}</span></div>
-    <div class="row" style="display:block"><span class="k">最可能比分 Top3</span>
+    <div class="row"><span class="k">模型预测净胜球</span><span class="v">${esc(md.handicap || "–")}</span></div>
+    <div class="row" style="display:block"><span class="k">最可能比分前 3</span>
       <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${top3 || '<span class="hint">–</span>'}</div></div>
-    <div class="row"><span class="k">LLM 方向</span>
+    <div class="row"><span class="k">AI 分析方向</span>
       <span class="v">${esc(l.win || "–")}
         <span style="color:var(--acc)">${esc(l.win_pct || "")}</span> ${llmHit}</span></div>
-    <div class="hint" style="margin-top:8px">真实预测 ·
-      ${esc(md.model_group || "–")} · 匹配键：${md.match_source === "match_num" ? "场次编号+日期" : "中文队名+日期"}。
-      LLM 对错位按 LLM 头，不是上面的概率头。</div>
+    <div class="hint" style="margin-top:8px">当时真实预测 ·
+      ${esc(modelGroupText(md.model_group))} · 对应方式：${md.match_source === "match_num" ? "场次编号+日期" : "中文队名+日期"}。
+      AI 文字分析的对错单独统计，和上面的概率预测不是同一项。</div>
   </div>`;
 }
 
@@ -4267,7 +4301,7 @@ function renderJcHistoryCard(r, cov) {
   // 技术小标签全部收进展开内容。延期/取消仍保留，避免没比分时看不出状态。
   const tail = [
     finished ? "" : jcResultTag(r.result, status),
-    m ? `<span class="tag">市场热门 ${esc(m.fav_label)}</span>` : "",
+    m ? `<span class="tag">赔率最看好 ${esc(m.fav_label)}</span>` : "",
   ].join("");
 
   // 与「全部」历史、单场预测同一套 renderRecord 卡片。
@@ -4294,7 +4328,7 @@ function renderJcHistoryCard(r, cov) {
       <span class="tag acc">${esc(r.league || "–")}</span>
       ${r.num ? `<span class="tag">${esc(r.num)}</span>` : ""}
       ${finished ? "" : jcResultTag(r.result, status)}
-      ${m ? `<span class="tag">市场热门 ${esc(m.fav_label)}</span>` : ""}
+      ${m ? `<span class="tag">赔率最看好 ${esc(m.fav_label)}</span>` : ""}
       ${evalLine}
     </summary>`;
   const cardCls = lc ? "card hist-mc" : "card";
@@ -4360,7 +4394,7 @@ function jcPlaysStatsCore(block) {
   const tags = (block.plays || []).filter(p => p.n).map(p => {
     const rate = rateOf(p);
     const cls = rate >= 0.6 ? "ok" : rate >= 0.3 ? "warn" : "bad";
-    return `<span class="five-stat ${cls}" title="命中率 ${pct(rate, 0)}">`
+    return `<span class="five-stat ${cls}" title="猜中比例 ${pct(rate, 0)}">`
       + `${esc(p.label)} <b>${pct(rate, 0)}</b>`
       + `<i>（${p.n} 场中 ${hitOf(p)} 场）</i></span>`;
   }).join("");
@@ -4375,7 +4409,7 @@ function jcPlaysStatsBlock(block, opts) {
   const { tags } = jcPlaysStatsCore(block);
   const coverage = block.with_snapshot
     ? `${opts.coveragePrefix || ""}${block.with_snapshot} 场${
-        opts.coverageSuffix || "有赛前定版"}` : "";
+        opts.coverageSuffix || "有赛前锁定记录"}` : "";
   // 延期/取消没有正常赛果，单独标出，不能混进「待结算」或分母。
   const postponed = block.postponed || 0;
   const postTxt = postponed ? `延期/取消 ${postponed} 场` : "";
@@ -4390,8 +4424,8 @@ function jcPlaysStatsBlock(block, opts) {
     const body = snaps
       ? (opts.noResultText
           ? opts.noResultText(snaps, why)
-          : `有 ${snaps} 场赛前定版${why ? `，${why}` : ""}，暂时没有可计分的赛果；补赛出结果后会自动补算。`)
-      : (opts.emptyNoSnapshot || "无（该日期没有赛前定版）");
+          : `有 ${snaps} 场赛前锁定记录${why ? `，${why}` : ""}，暂时没有可计分的赛果；补赛出结果后会自动补算。`)
+      : (opts.emptyNoSnapshot || "无（该日期没有赛前锁定记录）");
     return `<section class="${cls}">
       <div class="five-stats-head"><b>${esc(title)}</b>${
         headHint ? `<span class="hint">${esc(headHint)}</span>` : ""}</div>
@@ -4422,10 +4456,10 @@ function jcPlaysStatsHtml(st) {
     title: "昨日五项玩法命中情况",
     dayText,
     coveragePrefix: "昨日 ",
-    emptyNoSnapshot: "昨天没有可统计的场次：只统计停售前 30 分钟已经定稿的预测。",
+    emptyNoSnapshot: "昨天没有可统计的场次：只统计停售前 30 分钟已经锁定的预测。",
     noResultText: (snaps, why) =>
-      `昨天有 ${snaps} 场赛前定版${why ? `，${why}` : ""}，暂时没有可计分的赛果；延期场次补赛出结果后会自动补算。`,
-    note: `统计方式：投注截止前 30 分钟自动预测并定版；
+      `昨天有 ${snaps} 场赛前锁定记录${why ? `，${why}` : ""}，暂时没有可计分的赛果；延期场次补赛出结果后会自动补算。`,
+    note: `统计方式：投注截止前 30 分钟自动预测并锁定；
       延期/取消的场次，补赛出结果后会自动补算。
       每项按赛前给出的推荐选项核对，实际结果落在推荐内就算中。`,
   });
@@ -4435,24 +4469,24 @@ function jcPlaysStatsHtml(st) {
 function jcDayPlaysStatsHtml(block) {
   const isReplay = (block || {}).basis === "history_replay";
   return jcPlaysStatsBlock(block || {}, {
-    title: isReplay ? "五项玩法命中情况（历史复算）" : "五项玩法命中情况",
+    title: isReplay ? "五项玩法命中情况（按最终赔率倒推）" : "五项玩法命中情况",
     cls: "five-stats-day",
-    coveragePrefix: isReplay ? "历史复算 " : "",
-    coverageSuffix: isReplay ? "（收盘回放）" : "有赛前定版",
+    coveragePrefix: isReplay ? "按最终赔率倒推 " : "",
+    coverageSuffix: isReplay ? "（不是赛前预测）" : "有赛前锁定记录",
     emptyNoSnapshot: isReplay
-      ? "无（没有可复算的历史数据）" : "无（该日期没有赛前定版）",
+      ? "无（没有可倒推的历史数据）" : "无（该日期没有赛前锁定记录）",
     noResultText: isReplay
-      ? (snaps, why) => `历史复算 ${snaps} 场${why ? `，${why}` : ""}，暂时没有可计分的赛果；补赛出结果后会自动补算。`
+      ? (snaps, why) => `按最终赔率倒推 ${snaps} 场${why ? `，${why}` : ""}，暂时没有可计分的赛果；补赛出结果后会自动补算。`
       : null,
   });
 }
 
 /* 全页只写一次的统计口径说明。 */
 function jcPlaysStatsNoteHtml() {
-  return `<div class="five-stats-note five-stats-page-note">统计方式：有赛前 T-30 定版的日期按定版卡统计；
-    没有定版的历史日期按收盘赔率 / 模型 λ 历史复算，并标注「历史复算」，两套样本不混算；
+  return `<div class="five-stats-note five-stats-page-note">统计方式：有赛前 30 分钟锁定记录的日期，按当时锁定的预测统计；
+    没有锁定记录的历史日期，用比赛前最终赔率倒推，并标注「按最终赔率倒推」，两套数据不混在一起算；
     延期/取消的场次，补赛出结果后会自动补算。
-    每项按赛前给出的推荐选项核对，实际结果落在推荐内就算中。</div>`;
+    每项按赛前给出的推荐选项核对，实际结果落在推荐内就算猜中。</div>`;
 }
 
 function paintJcHistoryBody(body) {
@@ -4599,7 +4633,7 @@ function sfcBacktestHtml(d) {
   const prize = b.prize_level ? ` · ${esc(b.prize_level)}（不折算奖金）` : "";
   // 赔率来源统一说“赛前收盘赔率”：Pinnacle/庄家盘这些名字会员看不懂。
   const srcLabel = /pinnacle|庄家/i.test(String(b.source_label || ""))
-    ? "赛前收盘赔率" : (b.source_label || "赛前收盘赔率");
+    ? "赛前最终赔率" : (b.source_label || "赛前最终赔率");
   // 覆盖 = 14 场都有选号，本来就是 14/14；expected_hits 是概率加权的预计命中场数。
   const coverN = ms.length || 14;
   return `<div class="sfc-backtest">${head}
@@ -4637,7 +4671,7 @@ function sfcOfficialIssueHtml(d) {
         · <b>${esc(o.notes)}</b> 注 / <b>¥${yuan(o.cost)}</b>
         · ${esc(dist)}</div>
       <div class="sfc-note">明细「赛前」列就是这张票的选号（${
-        lateNos.length ? "停售前选号 + 停售后补预测，不按赛果修改" : "停售前已定版，不按赛果修改"}）。
+        lateNos.length ? "停售前选号 + 停售后补预测，不按赛果修改" : "停售前已锁定，不按赛果修改"}）。
         对赛果 <b>✓${st.right} · ✗${st.wrong}</b>${
           st.postponed ? ` · 延期 ${st.postponed}` : ""}${
           st.pending ? ` · 未出 ${st.pending}` : ""}。
@@ -4804,7 +4838,7 @@ function renderSfcUndrawn(list) {
     return `<section class="card rev sfc-latest sfc-undrawn" data-issue="${esc(d.issue)}">
       <div class="rh">
         <span class="iss">未开奖推荐 · 第 ${esc(d.issue)} 期</span>
-        <span class="tag warn">赛前定版</span>
+        <span class="tag warn">赛前锁定</span>
         ${d.late ? `<span class="tag">停售后更新</span>` : ""}
         <span class="off">停售 ${esc(fmtDate(d.sale_end))}</span>
         <span class="off">开奖 ${esc(fmtDate(d.draw_time))}</span>
@@ -4824,7 +4858,7 @@ function renderSfcUndrawn(list) {
       <div class="sfc-note">${
         lateNos.length
           ? "这张票在停售后更新过：标「补」的场次不是当时预测，其余为停售前原票；开奖后进入复盘对结果，不会按赛果修改。"
-          : "这是停售前公布的原票，已定版；开奖后进入复盘对结果，不会按赛果修改。"}</div>
+          : "这是停售前公布的原票，已经锁定；开奖后只对结果复盘，不会按赛果修改。"}</div>
     </section>`;
   }).join("");
 }
@@ -4900,7 +4934,7 @@ function renderSfcCurrent(d) {
       </div>
       ${closed
         ? isAdmin
-          ? `<div class="sfc-note">本期已停售；你仍可点上方「预测14」用收盘赔率补跑，跑完发布最终版。</div>`
+          ? `<div class="sfc-note">本期已停售；你仍可点上方「预测14」用赛前最终赔率补跑，跑完发布最终版。</div>`
           : `<div class="sfc-note">请稍后刷新；临近停售仍看不到，请联系客服。</div>`
         : isAdmin
           ? `<div class="sfc-note">点上方「预测14」跑完后，再发布公共结果。</div>`
@@ -4931,13 +4965,13 @@ function renderSfcCurrent(d) {
   const t = d.ticket;
   const notes = [];
   if ((d.lam_nos || []).length) {
-    notes.push(`第 ${_sfcNoList(d.lam_nos)} 场 prob 头平局异常，已用同一份预测的 λ 推 1x2。`);
+    notes.push(`第 ${_sfcNoList(d.lam_nos)} 场模型的平局概率异常，已用同一份预测的进球预期重新推算胜平负。`);
   }
   if ((d.fallback_nos || []).length) {
     notes.push(`第 ${_sfcNoList(d.fallback_nos)} 场没有预测，用赛事盘补位（最多允许 1 场）。`);
   }
   if ((d.weak_nos || []).length) {
-    notes.push(`第 ${_sfcNoList(d.weak_nos)} 场 prob 头偏弱且没有 λ 可修，票面可信度较低。`);
+    notes.push(`第 ${_sfcNoList(d.weak_nos)} 场模型概率偏弱，也没有进球预期可参考，票面可信度较低。`);
   }
   if ((d.late_pred_nos || []).length) {
     notes.push(`第 ${_sfcNoList(d.late_pred_nos)} 场是停售后补预测，不是当时预测；票面已标「补」。`);
@@ -5123,7 +5157,7 @@ function renderSfcLatest(d) {
       : t.odds_src === "jc" ? "赛事盘" : t.odds_src || "–");
   const basisNote = isOfficial
     ? `按停售前公布给会员的原票复盘（版本 v${esc(t.official_version || (latest.official || {}).version || "–")}），不是赛后重算；复式长期期望为负，本卡不是购彩建议。${esc(covTxt)}`
-    : `按赛前收盘赔率回算，不是当时实票；复式长期期望为负，本卡不是购彩建议。${esc(covTxt)}`;
+    : `按赛前最终赔率倒推，不是当时实票；复式长期期望为负，本卡不是购彩建议。${esc(covTxt)}`;
   const ticketBlock = `
     ${sfcTicketLine(t, actual)}
     ${sfcTicketChips(t, latest.matches,

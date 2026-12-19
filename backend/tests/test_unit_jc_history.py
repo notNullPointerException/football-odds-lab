@@ -2,7 +2,7 @@
 """jc_history_service 纯函数单测（不碰 DB）。"""
 import json
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 from app.services import jc_history_service as h
@@ -45,6 +45,52 @@ class StatusOfTest(unittest.TestCase):
         self.assertEqual(h.status_of(None, None, today.isoformat()), "pending")
         self.assertEqual(
             h.status_of(None, None, (today + timedelta(days=1)).isoformat()), "pending")
+
+    def test_kickoff_passed_without_result_is_awaiting_result(self):
+        # 13:00 开球，2.5h 内仍算未完赛；到 15:30 还没赛果 = 赛果未出。
+        now = datetime(2026, 12, 19, 16, 0)
+        self.assertEqual(
+            h.status_of(None, None, "2026-12-19",
+                        kickoff_at="2026-12-19 13:00", now=now),
+            "awaiting_result")
+        self.assertEqual(
+            h.status_of("", None, "2026-12-19",
+                        kickoff_at="2026-12-19 13:00",
+                        now=datetime(2026, 12, 19, 15, 29)),
+            "pending")
+        self.assertEqual(
+            h.status_of(None, None, "2026-12-19",
+                        kickoff_at="2026-12-19 13:00",
+                        now=datetime(2026, 12, 19, 15, 30)),
+            "awaiting_result")
+        # 开球前的今天场次仍是未完赛
+        self.assertEqual(
+            h.status_of(None, None, "2026-12-19",
+                        kickoff_at="2026-12-19 20:00",
+                        now=datetime(2026, 12, 19, 16, 0)),
+            "pending")
+        # 官方明确文字彩果优先，不能被开球时间改写成「赛果未出」
+        self.assertEqual(
+            h.status_of("延期", None, "2026-12-19",
+                        kickoff_at="2026-12-19 13:00", now=now),
+            "postponed")
+        # 有比分就是 finished
+        self.assertEqual(
+            h.status_of("0:0", None, "2026-12-19",
+                        kickoff_at="2026-12-19 13:00", now=now),
+            "finished")
+
+    def test_awaiting_result_requires_kickoff_else_legacy(self):
+        now = datetime(2026, 12, 19, 16, 0)
+        # 没有开球时间：过去的日期仍按旧口径=延期，不凭空猜。
+        self.assertEqual(h.status_of(None, None, "2026-12-18", now=now),
+                         "postponed")
+        self.assertEqual(h.status_of(None, None, "2026-12-19", now=now),
+                         "pending")
+        # 无法解析的开球时间同样退回旧口径
+        self.assertEqual(h.status_of(None, None, "2026-12-19",
+                                     kickoff_at="不是时间", now=now),
+                         "pending")
 
 
 class NormalizeTest(unittest.TestCase):

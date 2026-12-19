@@ -17,6 +17,7 @@ import re
 import threading
 import time
 from datetime import datetime
+from html import unescape
 
 from prediction.errors import (   # 失败要带原因，别让调用方只拿到 None
     PredictError,
@@ -449,8 +450,147 @@ def _fetch_team_recent_via_api(team_id: int) -> str:
         return "无"
 
 
-def _fetch_lineups_text(fixture_id: int, home_id: int, away_id: int) -> str:
-    """拉取确认首发；未公布时返回阵容不确定提示。"""
+_POS_REPLACEMENT_ORDER = {
+    "G": ("G",),
+    "D": ("D", "M", "F"),
+    "M": ("M", "D", "F"),
+    "F": ("F", "M", "D"),
+}
+
+
+def _pick_bench_replacement(position, bench, used: set[int]):
+    """从上一场替补席按位置优先挑一个补位；门将只由门将补。
+
+    bench 是 fixture_lineups 的替补行（需有 player_position/player_name），
+    used 记录本轮已经用掉的替补下标，避免同一人补两个位置。
+    """
+    order = _POS_REPLACEMENT_ORDER.get(
+        (position or "").strip().upper(), ("D", "M", "F"))
+    for want in order:
+        for idx, p in enumerate(bench):
+            if idx in used or not p.player_name:
+                continue
+            if (p.player_position or "").strip().upper() == want:
+                used.add(idx)
+                return p
+    return None
+
+
+def _projected_lineups_text(db, fixture: dict | None,
+                            unavailable: dict[int, set[int]] | None = None) -> str:
+    """官方首发未公布时，用每队最近一场有阵容数据的比赛生成「预计首发」。
+
+    只读本地 fixture_lineups（赛程同步已落库），不再额外打 API。文本以
+    「预计首发」开头并明确写「非官方确认」，避免前端和 LLM 把它当确认名单。
+    unavailable 是本场确认缺阵（伤停/停赛）的球员 id，按队剔除并注明人数。
+    缺阵位置优先用该队上一场替补席的同位置球员补位（不额外打 API，也不让
+    LLM 编人）；替补席不足或门将没有替补时如实少列，不拿场上球员凑门将。
+    找不到任何可参考的上一场阵容时返回空串，由调用方走原来的兜底提示。
+    """
+    if db is None or not fixture:
+        return ""
+    try:
+        lines = []
+        out_map = unavailable or {}
+        total_removed = 0
+        total_filled = 0
+        for side, team_id, team_name in (
+            ("主队", fixture.get("home_id"), fixture.get("home_name")),
+            ("客队", fixture.get("away_id"), fixture.get("away_name")),
+        ):
+            if not team_id:
+                continue
+            # 只按索引列 home_id/date、away_id/date 各取最近 5 场，再用
+            # fixture_id 索引确认这场确实有该队的首发数据，避免扫全表。
+            ref = db.execute(text("""
+                SELECT * FROM (
+                    (SELECT f.id, f.date
+                     FROM fixtures f
+                     WHERE f.home_id = :tid AND f.date < :d
+                       AND f.status_short IN ('FT','AET','PEN')
+                     ORDER BY f.date DESC LIMIT 5)
+                    UNION ALL
+                    (SELECT f.id, f.date
+                     FROM fixtures f
+                     WHERE f.away_id = :tid AND f.date < :d
+                       AND f.status_short IN ('FT','AET','PEN')
+                     ORDER BY f.date DESC LIMIT 5)
+                ) f
+                WHERE EXISTS (
+                    SELECT 1 FROM fixture_lineups fl
+                    WHERE fl.fixture_id = f.id AND fl.team_id = :tid
+                      AND COALESCE(fl.is_substitute, 0) = 0
+                )
+                ORDER BY f.date DESC LIMIT 1
+            """), {"tid": team_id, "d": fixture.get("date")}).fetchone()
+            if not ref:
+                continue
+            players = db.execute(text("""
+                SELECT player_id, player_name, player_position, formation
+                FROM fixture_lineups
+                WHERE fixture_id = :fid AND team_id = :tid
+                  AND COALESCE(is_substitute, 0) = 0
+                ORDER BY id LIMIT 11
+            """), {"fid": ref.id, "tid": team_id}).fetchall()
+            formation = next((p.formation for p in players if p.formation), "未知阵型")
+            out_ids = out_map.get(team_id) or set()
+            bench = db.execute(text("""
+                SELECT player_id, player_name, player_position
+                FROM fixture_lineups
+                WHERE fixture_id = :fid AND team_id = :tid
+                  AND COALESCE(is_substitute, 0) = 1
+                ORDER BY id
+            """), {"fid": ref.id, "tid": team_id}).fetchall()
+            bench = [b for b in bench
+                     if b.player_name
+                     and not (b.player_id is not None and b.player_id in out_ids)]
+            used_bench: set[int] = set()
+            names = []
+            removed = 0
+            filled = 0
+            for p in players:
+                if p.player_id is not None and p.player_id in out_ids:
+                    removed += 1
+                    rep = _pick_bench_replacement(p.player_position, bench, used_bench)
+                    if rep:
+                        filled += 1
+                        pos = f"{rep.player_position}/替" if rep.player_position else "替"
+                        names.append(f"{unescape(rep.player_name)}({pos})")
+                    continue
+                if not p.player_name:
+                    continue
+                pos = f"({p.player_position})" if p.player_position else ""
+                names.append(f"{unescape(p.player_name)}{pos}")
+            if not names:
+                continue
+            total_removed += removed
+            total_filled += filled
+            lines.append(f"{side} {team_name or ''} {formation}: " + ", ".join(names))
+        if not lines:
+            return ""
+        note = ""
+        if total_removed:
+            if total_filled == total_removed:
+                note = (f"，已剔除伤停/停赛 {total_removed} 人，"
+                        "并由上一场替补补位")
+            else:
+                note = (f"，已剔除伤停/停赛 {total_removed} 人，"
+                        f"替补席不足仅补位 {total_filled} 人")
+        return (f"预计首发（参考上一场，非官方确认{note}；"
+                "官方名单通常在赛前 1 小时左右公布）:\n"
+                + "\n".join(lines))
+    except Exception as e:
+        logger.debug(f"预计首发生成失败 fixture={fixture.get('id')}: {e}")
+        return ""
+
+
+def _fetch_lineups_text(fixture_id: int, home_id: int, away_id: int,
+                        db=None, fixture: dict | None = None,
+                        unavailable: dict[int, set[int]] | None = None) -> str:
+    """拉取确认首发；未公布/取不到时优先回退到上一场的「预计首发」。
+
+    unavailable 透传给预计首发，用来剔除本场确认伤停/停赛的球员。
+    """
     try:
         import httpx
         # trust_env=False: 绕开系统代理直连，理由见 app/core/apifootball.py docstring
@@ -464,6 +604,9 @@ def _fetch_lineups_text(fixture_id: int, home_id: int, away_id: int) -> str:
         r.raise_for_status()
         data = r.json().get("response", [])
         if not data:
+            projected = _projected_lineups_text(db, fixture, unavailable)
+            if projected:
+                return projected
             return "未获取到确认首发。国家队/世界杯阵容轮换、临场战术和球员状态不确定，必须降低置信度。"
 
         lines = []
@@ -483,10 +626,16 @@ def _fetch_lineups_text(fixture_id: int, home_id: int, away_id: int) -> str:
                 lines.append(f"{side} {team.get('name', '')} {formation}: " + ", ".join(starters))
 
         if not lines:
+            projected = _projected_lineups_text(db, fixture, unavailable)
+            if projected:
+                return projected
             return "已查询阵容接口，但未得到有效首发名单。按阵容未确认处理，降低置信度。"
         return "确认首发:\n" + "\n".join(lines)
     except Exception as e:
         logger.debug(f"首发阵容获取失败 fixture={fixture_id}: {e}")
+        projected = _projected_lineups_text(db, fixture, unavailable)
+        if projected:
+            return projected
         return "首发阵容获取失败。按阵容未确认处理，特别是世界杯/国家队赛事必须降低置信度。"
 
 
@@ -817,8 +966,13 @@ def _fetch_squad_numbers(team_id) -> dict[int, int]:
         return {}
 
 
-def _fetch_injuries_text(fixture_id: int, home_id: int, away_id: int) -> str:
+def _fetch_injuries_data(fixture_id: int, home_id: int, away_id: int
+                         ) -> tuple[str, dict[int, set[int]]]:
     """拉取该场比赛双方伤停/停赛名单，按主客队分组。
+
+    返回 (展示文本, {team_id: {确认缺阵球员 id}})。第二个返回值只含
+    Injured/Suspended/Missing Fixture 或 status=Out 的球员；Doubtful/
+    Questionable 仍保留（可能上场），用于剔除「预计首发」里的缺阵球员。
 
     显示名优先用 players.name_zh / teams.name_zh（缺失的批量翻译并回写），
     号码从 /players/squads 取（/injuries 本身不含球衣号码）。
@@ -836,7 +990,7 @@ def _fetch_injuries_text(fixture_id: int, home_id: int, away_id: int) -> str:
         r.raise_for_status()
         data = r.json().get("response", [])
         if not data:
-            return "该场比赛暂无伤停数据"
+            return "该场比赛暂无伤停数据", {}
 
         # API 偶尔返回重复条目，按 (team_id, player_id) 去重
         seen: set[tuple] = set()
@@ -864,7 +1018,7 @@ def _fetch_injuries_text(fixture_id: int, home_id: int, away_id: int) -> str:
             })
 
         if not by_team:
-            return "该场比赛暂无伤停数据"
+            return "该场比赛暂无伤停数据", {}
 
         entries = [e for items in by_team.values() for e in items]
         try:
@@ -902,10 +1056,33 @@ def _fetch_injuries_text(fixture_id: int, home_id: int, away_id: int) -> str:
                     parts.append(_INJ_STATUS_ZH.get(e["status"], e["status"]))
                 names.append(" - ".join(parts))
             lines.append(f"{side}{team_name}: " + " | ".join(names))
-        return "伤停名单:\n" + "\n".join(lines)
+
+        # 只有确认缺阵的才剔除；Doubtful/Questionable 可能上场，保留
+        unavailable: dict[int, set[int]] = {}
+        for tid, items in by_team.items():
+            out_ids: set[int] = set()
+            for e in items:
+                status = str(e.get("status") or "").strip().lower()
+                typ = str(e.get("type") or "").strip()
+                if status == "out" or (
+                    typ in ("Injured", "Suspended", "Missing Fixture")
+                    and status not in ("doubtful", "questionable")
+                ):
+                    try:
+                        out_ids.add(int(e.get("pid")))
+                    except (TypeError, ValueError):
+                        pass
+            if out_ids:
+                unavailable[tid] = out_ids
+        return "伤停名单:\n" + "\n".join(lines), unavailable
     except Exception as e:
         logger.debug(f"伤停获取失败 fixture={fixture_id}: {e}")
-        return "伤停数据获取失败。若有核心球员缺阵将影响判断，注意降低置信度。"
+        return "伤停数据获取失败。若有核心球员缺阵将影响判断，注意降低置信度。", {}
+
+
+def _fetch_injuries_text(fixture_id: int, home_id: int, away_id: int) -> str:
+    """兼容旧调用：只返回伤停展示文本。"""
+    return _fetch_injuries_data(fixture_id, home_id, away_id)[0]
 
 
 def _build_llm_prompt(fixture: dict, xgb_result: dict, odds: dict | None,
@@ -1042,8 +1219,12 @@ def predict_fixture(fixture_id: int, db=None) -> dict | None:
         away_stats = _fetch_team_recent_via_api(fixture['away_id'])
         home_standings = _fetch_standings_text(db, fixture['home_id'], fixture['league_id'], fixture['season'])
         away_standings = _fetch_standings_text(db, fixture['away_id'], fixture['league_id'], fixture['season'])
-        lineups_text = _fetch_lineups_text(fixture_id, fixture['home_id'], fixture['away_id'])
-        injuries_text = _fetch_injuries_text(fixture_id, fixture['home_id'], fixture['away_id'])
+        # 伤停先拉，预计首发才能剔除本场确认缺阵的球员
+        injuries_text, unavailable_ids = _fetch_injuries_data(
+            fixture_id, fixture['home_id'], fixture['away_id'])
+        lineups_text = _fetch_lineups_text(fixture_id, fixture['home_id'], fixture['away_id'],
+                                           db=db, fixture=fixture,
+                                           unavailable=unavailable_ids)
 
         # 5. 五项玩法概率（纯本地计算，失败不影响主预测）
         plays = None

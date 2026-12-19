@@ -38,7 +38,12 @@ _SCORE_RE = re.compile(r"^\s*(\d+)\s*:\s*(\d+)\s*$")
 # 其他文字（延期/推迟…）和过去的空比分都可能补赛，同步任务会回头重抓。
 CANCEL_SCORE_TEXTS = frozenset({"取消", "无效场次"})
 _STATUS_LABELS = {"finished": "已完赛", "postponed": "延期",
-                  "cancelled": "取消", "pending": "未完赛"}
+                  "cancelled": "取消", "pending": "未完赛",
+                  "awaiting_result": "赛果未出"}
+
+# 已开球超过这个时长仍没有官方比分/赛果：用户看到「赛果未出」，
+# 不再笼统写「未完赛」。只影响展示，命中统计仍按有没有赛果算。
+AWAITING_RESULT_MINUTES = 150
 
 _SIDE_KEYS = ("h", "d", "a")
 _SIDE_LABELS = {"h": "主胜", "d": "平局", "a": "客胜"}
@@ -497,6 +502,21 @@ def _date_of(v) -> date | None:
         return None
 
 
+def _dt_of(v) -> datetime | None:
+    """开球时间 -> datetime；只有日期或解析失败返回 None。"""
+    if isinstance(v, datetime):
+        return v
+    if isinstance(v, date):
+        return datetime.combine(v, datetime.min.time())
+    s = str(v or "").strip().replace("T", " ")
+    if len(s) >= 16:
+        try:
+            return datetime.strptime(s[:16], "%Y-%m-%d %H:%M")
+        except ValueError:
+            return None
+    return None
+
+
 # 竞彩场次号的星期前缀（周一…周日）-> Python weekday()。
 _WEEKDAY_CN = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4,
                "六": 5, "日": 6, "天": 6}
@@ -574,26 +594,35 @@ def _attach_history_times(plays, match_num, match_date, kickoff=None) -> None:
         plays.setdefault("kickoff_at", kick)
 
 
-def status_of(score, result=None, match_date=None) -> str:
-    """竞彩场次状态：finished / postponed / cancelled / pending。
+def status_of(score, result=None, match_date=None, kickoff_at=None,
+              now=None) -> str:
+    """竞彩场次状态：finished / awaiting_result / postponed / cancelled / pending。
 
     判定只看落库字段，不额外抓上游：
       · 有 3/1/0 或合法比分 -> finished
       · 官方文字彩果「取消/无效场次」 -> cancelled（退票，不会补赛）
       · 其他文字彩果 -> postponed（如「延期」，补赛后上游给回比分）
+      · 已开球 ≥AWAITING_RESULT_MINUTES 仍无比分 -> awaiting_result（赛果未出）
       · 过去日期仍无比分 -> postponed（多为延期或抓取延迟，同步任务会回头补）
       · 今天/未来仍无比分 -> pending（未完赛）
 
-    🔴 历史页的「延期」只是显示状态，不参与命中统计；补赛结果同步回来后，
-    score/result 会被 upsert 覆盖成真实赛果，状态自然变回 finished。
+    kickoff_at 只有从 T-30 定版/真实预测里拿得到时才传；拿不到就保持旧的
+    日期口径，不硬猜开球时间。awaiting_result 只改变展示，不参与命中统计；
+    补赛/晚到的官方赛果同步回来后，score/result 被 upsert 覆盖，状态自然
+    变回 finished。
     """
     s = str(score or "").strip()
     if result in _SIDE_OF_RESULT or _SCORE_RE.match(s):
         return "finished"
     if s:
         return "cancelled" if s in CANCEL_SCORE_TEXTS else "postponed"
+    current = now or datetime.now()
+    kickoff = _dt_of(kickoff_at)
+    if kickoff is not None and current >= kickoff + timedelta(
+            minutes=AWAITING_RESULT_MINUTES):
+        return "awaiting_result"
     d = _date_of(match_date)
-    if d is not None and d < date.today():
+    if d is not None and d < current.date():
         return "postponed"
     return "pending"
 
@@ -984,8 +1013,15 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
 
         data = []
         for r in rows:
-            status = status_of(r["score"], r["result"], r["match_date"])
-            model = models.get(int(r["match_id"]))
+            mid = int(r["match_id"])
+            model = models.get(mid)
+            frozen_plays = frozen.get(mid)
+            # 开球时间优先取 T-30 定版，其次真实预测卡；两处都没有就保持
+            # 旧的日期口径（过去空比分=延期，今天/未来=未完赛）。
+            kickoff = ((frozen_plays or {}).get("kickoff_at")
+                       or (((model or {}).get("plays") or {}).get("kickoff_at")))
+            status = status_of(r["score"], r["result"], r["match_date"],
+                               kickoff_at=kickoff)
             # 真实预测卡也展示比赛日期 + 推算的停售时间；开球时间在
             # _page_models 里能从 fixture/predictions 拿到时才带。
             if model and model.get("plays"):
@@ -1013,10 +1049,10 @@ def list_matches(page: int = 1, page_size: int = 20, start: str | None = None,
                 "market": market_block(r["odds_home"], r["odds_draw"], r["odds_away"],
                                        r["result"]),
                 # 欧赔存档（500 平均欧赔，赛前最后一次抓到的值）；没有为 None。
-                "eu": eu_map.get(int(r["match_id"])),
+                "eu": eu_map.get(mid),
                 "model": model,
                 # 赛前 T-30 定版五项；有就优先于真实预测/收盘回放展示。
-                "frozen": frozen.get(int(r["match_id"])),
+                "frozen": frozen_plays,
             })
         return {"page": page, "page_size": page_size, "total": total,
                 "summary": summary, "data": data,

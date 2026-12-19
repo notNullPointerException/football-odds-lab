@@ -26,6 +26,16 @@ JC_EASY = {"had": {"h": 1.25, "d": 5.2, "a": 9.0,
 JC_HARD = {"had": {"h": 2.35, "d": 3.3, "a": 3.0,
                    "devig": [0.39, 0.28, 0.33]},
            "hhad": {"line": -1, "side": "home"}}
+# 新门槛（2026-12-19）：只有难度分 ≥0.90 才复式；HARD 基础分约 0.89，
+# 必须再带上这些极端但合法的赛前信息才够「高」。
+HARD_CTX = dict(
+    injuries_text="伤停名单\n主队: A|B|C|D\n客队: E|F|G|H",
+    lineups_text="暂无确认首发",
+    context={"rest_days_home": 0, "rest_days_away": 5,
+             "xg5_home": 1.5, "xg5_away": 1.5,
+             "h2h": [{"result": "W"}, {"result": "D"}, {"result": "L"}]},
+    home_stats="5胜3平2负", away_stats="5胜3平2负",
+    home_standings="排名3", away_standings="排名3")
 
 
 class DistributionTest(unittest.TestCase):
@@ -85,6 +95,35 @@ class DistributionTest(unittest.TestCase):
         p = j.build_plays(EASY)
         self.assertEqual(p["hhad"]["line_source"], "model")
         self.assertIn("模型参考", p["hhad"]["line_text"])
+
+    def test_hhad_blends_market_probs_when_odds_available(self):
+        # 纯模型（只有让球线、没有让球赔率）
+        pure = j.build_plays(HARD, {"had": JC_HARD["had"],
+                                    "hhad": {"line": -1}})
+        self.assertEqual(pure["hhad"]["market_weight"], 0.0)
+        pure_probs = _by_key(pure["hhad"]["options"])
+        # 同一场有竞彩让球赔率 -> 50/50 融合
+        odds = {"h": 3.2, "d": 3.4, "a": 2.1}
+        blend = j.build_plays(HARD, {"had": JC_HARD["had"],
+                                     "hhad": {"line": -1, **odds}})
+        self.assertEqual(blend["hhad"]["market_weight"],
+                         j.HHAD_MARKET_WEIGHT)
+        inv = [1.0 / odds[k] for k in ("h", "d", "a")]
+        total = sum(inv)
+        market = [x / total for x in inv]
+        w = j.HHAD_MARKET_WEIGHT
+        got = _by_key(blend["hhad"]["options"])
+        for i, key in enumerate(("home", "draw", "away")):
+            want = (1 - w) * pure_probs[key] + w * market[i]
+            self.assertAlmostEqual(got[key], want, places=3, msg=key)
+        self.assertAlmostEqual(_sum(blend["hhad"]["options"]), 1.0, places=3)
+
+    def test_hhad_blend_requires_official_line(self):
+        # 有让球赔率但没给官方让球线：线是模型猜的，不能拿市场概率混。
+        p = j.build_plays(HARD, {"had": JC_HARD["had"],
+                                 "hhad": {"h": 3.2, "d": 3.4, "a": 2.1}})
+        self.assertEqual(p["hhad"]["line_source"], "model")
+        self.assertEqual(p["hhad"]["market_weight"], 0.0)
 
     def test_ttg_sums_one_and_has_eight_buckets(self):
         p = j.build_plays(HARD, JC_HARD)
@@ -162,25 +201,26 @@ class ComboTest(unittest.TestCase):
         self.assertIsNotNone(p["crs"]["combo"])
 
     def test_strong_favorite_stays_single_even_if_difficulty_high(self):
-        # 强热门 + 伤停/首发/均衡近况，难度分可能是「高」，
-        # 但 82% 主胜仍然不做复式 —— 强弱够分明。
-        p = j.build_plays(
-            EASY, JC_EASY,
-            injuries_text="伤停名单\n主队: A|B|C\n客队: D|E",
-            lineups_text="暂无确认首发",
-            context={"rest_days_home": 3, "rest_days_away": 7,
-                     "xg5_home": 1.5, "xg5_away": 1.4,
-                     "h2h": [{"result": "W"}, {"result": "D"}, {"result": "L"}]},
-            home_stats="5胜3平2负", away_stats="4胜4平2负",
-            home_standings="排名3", away_standings="排名5")
+        # 模型认为很接近、市场却是 80% 主胜：难度分可以被伤停/均衡数据推到「高」，
+        # 但最大赛果 80% ≥55%，仍然不做复式 —— 强弱够分明。
+        p = j.build_plays(HARD, JC_EASY, **HARD_CTX)
         self.assertEqual(p["difficulty"]["label"], "高")
+        self.assertGreaterEqual(p["difficulty"]["favorite"], j.COMBO_MAX_FAV)
         for key in ("had", "hhad", "ttg", "hafu"):
             self.assertIsNone(p[key]["combo"], key)
         self.assertIsNotNone(p["crs"]["combo"])
 
+    def test_medium_match_gets_no_combo_under_new_threshold(self):
+        # 难度分约 0.89 < 0.90：按用户 2026-12-19 口径，不能出复式。
+        p = j.build_plays(HARD, JC_HARD)
+        self.assertNotEqual(p["difficulty"]["label"], "高")
+        for key in ("had", "hhad", "ttg", "hafu"):
+            self.assertIsNone(p[key]["combo"], key)
+
     def test_single_option_over_62pct_gets_no_combo(self):
         # 让球线很深时某个选项可能 80%+，2 选复式没有意义
-        p = j.build_plays(HARD, {"hhad": {"line": -2, "side": "home"}})
+        p = j.build_plays(HARD, {"hhad": {"line": -2, "side": "home"}},
+                          **HARD_CTX)
         top = max(o["prob"] for o in p["hhad"]["options"])
         if top >= j.COMBO_MAX_TOP:
             self.assertIsNone(p["hhad"]["combo"])
@@ -188,7 +228,7 @@ class ComboTest(unittest.TestCase):
             self.assertIsNotNone(p["hhad"]["combo"])
 
     def test_close_match_gets_two_choice_combos(self):
-        p = j.build_plays(HARD, JC_HARD)
+        p = j.build_plays(HARD, JC_HARD, **HARD_CTX)
         self.assertEqual(p["difficulty"]["label"], "高")
         for key in ("had", "hhad", "ttg", "hafu"):
             combo = p[key]["combo"]
@@ -198,11 +238,30 @@ class ComboTest(unittest.TestCase):
             self.assertLessEqual(combo["probability"], 1.0)
 
     def test_combo_probability_is_sum_of_picked(self):
-        p = j.build_plays(HARD, JC_HARD)
+        p = j.build_plays(HARD, JC_HARD, **HARD_CTX)
         probs = _by_key(p["had"]["options"])
         combo = p["had"]["combo"]
         self.assertAlmostEqual(combo["probability"],
                                sum(probs[k] for k in combo["keys"]), places=4)
+
+    def test_combo_takes_top_two_by_probability(self):
+        # 2026-12-19 用户澄清：双选不强制包含平/让平，按概率取前二。
+        p = j.build_plays(HARD, JC_HARD, **HARD_CTX)
+        for key in ("had", "hhad"):
+            opts = p[key]["options"]
+            combo = p[key]["combo"]
+            self.assertIsNotNone(combo, key)
+            top2 = sorted(opts, key=lambda o: -o["prob"])[:2]
+            self.assertEqual(set(combo["keys"]),
+                             {o["key"] for o in top2}, key)
+
+    def test_combo_may_skip_draw(self):
+        # 市场 HAD 39/28/33：概率前二是主胜+客胜，双选就该是「胜负」，
+        # 不能为了包含平局去选概率更低的一对。
+        p = j.build_plays(HARD, JC_HARD, **HARD_CTX)
+        combo = p["had"]["combo"]
+        self.assertEqual(combo["keys"], ["home", "away"])
+        self.assertEqual(combo["label"], "胜负复式")
 
     def test_no_guarantee_wording(self):
         text = str(j.build_plays(HARD, JC_HARD))
@@ -298,6 +357,17 @@ class HelperTest(unittest.TestCase):
         self.assertAlmostEqual(got[0], 0.5)
         self.assertIsNone(j._market_had(None))
         self.assertIsNone(j._market_had({"had": {"devig": [None, None, None]}}))
+
+    def test_market_hhad_devig_or_odds(self):
+        got = j._market_hhad({"hhad": {"devig": [0.4, 0.3, 0.3]}})
+        self.assertAlmostEqual(sum(got), 1.0)
+        self.assertAlmostEqual(got[1], 0.3)
+        got = j._market_hhad({"hhad": {"h": 3.0, "d": 3.0, "a": 3.0}})
+        self.assertAlmostEqual(got[0], 1 / 3)
+        self.assertIsNone(j._market_hhad(None))
+        self.assertIsNone(j._market_hhad({"hhad": {"line": -1}}))
+        self.assertIsNone(j._market_hhad(
+            {"hhad": {"devig": [None, None, None]}}))
 
 
 class DegradeTest(unittest.TestCase):

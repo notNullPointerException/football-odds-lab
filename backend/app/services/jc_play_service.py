@@ -14,10 +14,16 @@
     1.169 -> 0.890；联赛模型 λ 已接近实际，不校准），再按胜平负目标概率
     做组内校准，避免同一场五个玩法互相打架。模型仍负责比分形状。
     模型不再负责 1X2 概率。
+  · 有竞彩让球盘时，让胜/让平/让负 = 0.5×模型矩阵 + 0.5×市场去水。
+    市场让球盘已经把伤停/首发/积分/欧战/国家队等信息定价进去；151 场回测
+    Brier 0.6093 -> 0.6055、LogLoss 1.0182 -> 1.0108，top1 51.7% 不变、
+    top2 81.5% -> 80.8%。没有市场让球盘时才退回纯模型矩阵。
   · 难度 = 模型/市场概率接近度 + 主客场 + 伤停/首发 + 近况/休息/xG/交锋/排名，
     缺数据的因子自动剔除，权重重新归一。
-  · 难度高且没有一边倒（最大赛果 <62%）才给 2 选复式；
+  · 只有难度分 ≥0.90（约最难的 13%~15%）且最大赛果 <55% 才给 2 选复式；
     单个选项已经 ≥62% 的玩法不组复式；波胆固定 2 个。
+  · 双选按概率取前二，不强制包含平/让平：平/让平概率进前二时自然入选，
+    两个端项概率更高时就出「胜+负」或「让胜+让负」。
 """
 from __future__ import annotations
 
@@ -28,9 +34,10 @@ from typing import Any
 MAX_GOALS = 10          # 比分矩阵上限；尾部概率并进 7+ 球
 HT_SHARE = 0.45         # 上半场进球占比；下半场通常略多
 DIFF_MID = 0.52         # 难度中/低分界（按真实 predictions 分布校准）
-DIFF_HIGH = 0.70        # 难度高/中分界
-COMBO_MAX_FAV = 0.62    # 单一赛果 ≥62% = 强弱够分明，不做复式（强热门场景）
+DIFF_HIGH = 0.90        # 难度高/中分界；只有最难的 ~13%~15% 才允许复式
+COMBO_MAX_FAV = 0.55    # 最大赛果 ≥55% 就不算「很难」，不做复式
 COMBO_MAX_TOP = 0.62    # 单个选项 ≥62% 时，2 选复式覆盖不到有效信息，也不做
+HHAD_MARKET_WEIGHT = 0.5  # 有竞彩让球盘时，市场去水概率的融合权重
 OUTCOMES = ("home", "draw", "away")
 LABEL = {"home": "胜", "draw": "平", "away": "负"}
 
@@ -232,6 +239,20 @@ def _market_had(jc: dict | None) -> list[float] | None:
         return _norm3([1.0 / _f(had.get(k)) for k in ("h", "d", "a")])
     except ZeroDivisionError:
         return None
+
+
+def _market_hhad(jc: dict | None) -> list[float] | None:
+    """竞彩让球盘去水概率；没有 hhad 赔率返回 None。"""
+    hhad = (jc or {}).get("hhad") or {}
+    devig = hhad.get("devig")
+    if isinstance(devig, (list, tuple)) and len(devig) == 3:
+        got = _norm3([_f(x) for x in devig])
+        if got:
+            return got
+    odds = [hhad.get(k) for k in ("h", "d", "a")]
+    if not all(_f(x) > 0 for x in odds):
+        return None
+    return _norm3([1.0 / _f(x) for x in odds])
 
 
 def _hhad_line(xgb: dict, jc: dict | None) -> tuple[float, str]:
@@ -546,7 +567,7 @@ def _difficulty(target: list[float], model_target: list[float],
     if rest_factor is not None and rest_factor >= 0.6:
         reasons.append("休息天数差距大")
     if xg_balance is not None and xg_balance >= 0.75:
-        reasons.append("xG 接近")
+        reasons.append("预期进球接近")
     if h2h_balance is not None and h2h_balance >= 0.75:
         reasons.append("交锋接近")
     if rank_balance is not None and rank_balance >= 0.75:
@@ -648,13 +669,16 @@ def build_plays(xgb: dict, jc: dict | None = None,
     away_favorite = fav_idx == 2 and target[2] > 0.40
     injuries, injury_known = _count_injuries(injuries_text)
     lineup_unknown = any(x in str(lineups_text or "")
-                         for x in ("未获取到确认首发", "暂无", "未获取"))
+                         for x in ("未获取到确认首发", "暂无", "未获取",
+                                   "预计首发", "非官方确认"))
     diff = _difficulty(target, model_target, market, away_favorite,
                        injuries, injury_known,
                        lineup_unknown, home_stats, away_stats,
                        home_standings, away_standings, context)
     # 难度高只是一半条件；再要求「没有一边倒」才给复式 ——
     # 强热门（如 82% 主胜）哪怕伤停多、难度分高，也不做复式。
+    # 2026-12-19 用户口径：复式只留给真正很难的比赛，门槛从 0.70/62%
+    # 收紧到 0.90/55%；线上 100 场样本里约 13 场还能出复式。
     use_combo = bool(diff["combo"]) and max(target) < COMBO_MAX_FAV
     diff["favorite"] = round(max(target), 4)
     diff["combo"] = use_combo
@@ -665,12 +689,29 @@ def build_plays(xgb: dict, jc: dict | None = None,
                                             ("away", "客胜")))]
     if not had_available:
         had_opts = []
-    had_combo = _combo(had_opts, "胜平复式") if (use_combo and had_available) else None
+    had_combo = (_combo(had_opts, "胜平复式")
+                 if (use_combo and had_available) else None)
     if had_combo:
         had_combo["label"] = _had_label(had_combo)
 
     line, line_src = _hhad_line(xgb, jc)
     hhad_probs = _group(matrix, line)
+    market_hhad = _market_hhad(jc)
+    hhad_market_weight = 0.0
+    # 只有竞彩给了让球线才融合：市场赔率对应的是官方那条线，
+    # 模型自己猜线时赔率可能属于另一条线，混了就是拿错盘。
+    if market_hhad and line_src == "jc":
+        # 市场让球盘已把伤停/首发/积分/欧战等定价进去；模型只保留比分形状。
+        # 回测见模块 docstring；没有市场盘时 hhad_market_weight 保持 0。
+        w = HHAD_MARKET_WEIGHT
+        hhad_probs = {
+            k: (1.0 - w) * hhad_probs[k] + w * market_hhad[i]
+            for i, k in enumerate(OUTCOMES)
+        }
+        s = sum(hhad_probs.values())
+        if s > 0:
+            hhad_probs = {k: v / s for k, v in hhad_probs.items()}
+        hhad_market_weight = w
     hhad_opts = [_opt(k, l, hhad_probs[k])
                  for k, l in (("home", "让胜"), ("draw", "让平"), ("away", "让负"))]
     hhad_combo = _combo(hhad_opts, "让球复式") if use_combo else None
@@ -712,6 +753,7 @@ def build_plays(xgb: dict, jc: dict | None = None,
             "line": line,
             "line_text": _line_text(line, line_src),
             "line_source": line_src,
+            "market_weight": hhad_market_weight,
             "options": hhad_opts,
             "combo": hhad_combo,
         },

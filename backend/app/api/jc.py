@@ -463,7 +463,8 @@ async def jc_history(request: Request, response: Response,
                # v5: 每个日期块带 daily_plays（按开球日的 T-30 定版统计）。
                # v6: 无 T-30 的历史日期改用收盘回放复算，标注 history_replay。
                # v7: 历史卡补比赛日期/停售时间；旧口径快照不再计入定版统计。
-               "sort": "league_v7_history_times"}
+               # v8: 开球 ≥2.5h 仍无赛果显示「赛果未出」（awaiting_result）。
+               "sort": "league_v8_awaiting_result"}
     # 关键词搜索基数高、复用低，不写缓存，避免把正常的翻页缓存挤掉。
     cached = None if q else history_cache_service.get_json("jc:page", filters)
     if cached is not None:

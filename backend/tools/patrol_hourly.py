@@ -600,6 +600,156 @@ def check_system(runner: Runner) -> None:
         runner.add("系统", "时间同步", False, f"{type(e).__name__}: {e}")
 
 
+def check_vendors(runner: Runner) -> None:
+    """外部订阅/额度告警（用户 2026-12-19 要求到期/没额度发邮箱）。
+
+    - API-Football /status：日额度用尽、Key/订阅失效、3 天内到期、当日用量 >=90%。
+    - LLM：生产方舟等 OpenAI 兼容端点没有公开余额接口，用 /models 探 Key；
+      DeepSeek 直连时额外查 /user/balance，余额 < 5 元告警。
+    """
+    from app.core.config import settings
+
+    # ---- API-Football ----
+    t0 = time.time()
+    try:
+        resp = httpx.get(
+            settings.api_football_base_url.rstrip("/") + "/status",
+            headers={"x-apisports-key": settings.api_football_key},
+            timeout=20.0, trust_env=False,
+        )
+        ms = int((time.time() - t0) * 1000)
+        data = json_or_none(resp) or {}
+        errors = data.get("errors") or {}
+        if resp.status_code != 200:
+            runner.add("外部服务", "API-Football 订阅/额度", False,
+                       f"HTTP {resp.status_code}: {short(resp.text, 200)}",
+                       ms=ms, status=resp.status_code)
+        elif errors:
+            hard, soft = [], []
+            # 额度报错有多种来源：Pro 用尽（7500/天）与订阅到期降级 Free
+            # （100/天）返回的 errors.requests 文案一模一样，必须看响应头区分。
+            limit_raw = resp.headers.get("x-ratelimit-requests-limit")
+            try:
+                day_limit = int(limit_raw) if limit_raw is not None else None
+            except ValueError:
+                day_limit = None
+            for key, msg in errors.items():
+                msg = short(msg, 160)
+                if key == "requests":
+                    if day_limit is not None and day_limit <= 100:
+                        hard.append(
+                            f"Pro 订阅已到期/账号已降级 Free（日额度 {day_limit} 次/天），"
+                            "请到 dashboard.api-football.com 续费"
+                        )
+                    elif day_limit is not None and day_limit < 7500:
+                        hard.append(
+                            f"今日额度已用尽，且当前套餐日额度仅 {day_limit} 次/天，"
+                            "请确认订阅"
+                        )
+                    else:
+                        hard.append("今日日额度已用尽（北京时间次日 08:00 重置）")
+                elif key in ("token", "access", "subscription", "plan", "key"):
+                    hard.append(f"订阅/Key 异常: {msg}")
+                elif key == "rateLimit":
+                    soft.append(f"分钟级限流: {msg}")
+                else:
+                    hard.append(f"{key}: {msg}")
+            runner.add("外部服务", "API-Football 订阅/额度",
+                       not hard, "；".join(hard or soft), ms=ms,
+                       status=resp.status_code)
+        else:
+            resp_list = data.get("response") or []
+            info = resp_list[0] if resp_list and isinstance(resp_list[0], dict) else {}
+            sub = info.get("subscription") or {}
+            req = info.get("requests") or {}
+            problems, details = [], []
+            if sub.get("active") is False:
+                problems.append("订阅未激活")
+            end = str(sub.get("end") or "")[:10]
+            if end:
+                details.append(f"订阅到 {end}")
+                try:
+                    days = (datetime.strptime(end, "%Y-%m-%d").date()
+                            - now_cst().date()).days
+                    if days <= 3:
+                        problems.append(f"订阅将在 {days} 天内到期")
+                except ValueError:
+                    pass
+            current, limit_day = req.get("current"), req.get("limit_day")
+            # Free 档也是 active=true，光看 subscription.active 发现不了降级；
+            # 日额度 100 是 Free 的硬标志（Pro 7500）。
+            if isinstance(limit_day, int) and 0 < limit_day <= 100:
+                problems.append(f"当前为 Free 档（{limit_day} 次/天），Pro 可能已到期，请续费")
+            if isinstance(current, int) and isinstance(limit_day, int) and limit_day > 0:
+                details.append(f"今日用量 {current}/{limit_day}")
+                if current / limit_day >= 0.9:
+                    problems.append(f"今日额度已用 {current / limit_day:.0%}")
+            runner.add("外部服务", "API-Football 订阅/额度", not problems,
+                       "；".join(problems + details) if (problems or details) else "正常",
+                       ms=ms, status=resp.status_code)
+    except Exception as e:
+        ms = int((time.time() - t0) * 1000)
+        runner.add("外部服务", "API-Football 订阅/额度", False,
+                   f"{type(e).__name__}: {short(e, 200)}", ms=ms)
+
+    # ---- LLM ----
+    t0 = time.time()
+    base = str(getattr(settings, "deepseek_base_url", "") or "").rstrip("/")
+    key = str(getattr(settings, "deepseek_api_key", "") or "")
+    model = str(getattr(settings, "deepseek_model", "") or "")
+    if not base:
+        runner.add("外部服务", "LLM Key/余额", False, "未配置 LLM 地址")
+        return
+    try:
+        if "api.deepseek.com" in base:
+            resp = httpx.get(base + "/user/balance",
+                             headers={"Authorization": f"Bearer {key}"},
+                             timeout=20.0, trust_env=False)
+            ms = int((time.time() - t0) * 1000)
+            data = json_or_none(resp) or {}
+            if resp.status_code != 200:
+                runner.add("外部服务", "DeepSeek Key/余额", False,
+                           f"HTTP {resp.status_code}: {short(resp.text, 200)}",
+                           ms=ms, status=resp.status_code)
+                return
+            infos = data.get("balance_infos") or []
+            balance, currency = None, "CNY"
+            if infos and isinstance(infos[0], dict):
+                currency = infos[0].get("currency") or currency
+                try:
+                    balance = float(infos[0].get("total_balance"))
+                except (TypeError, ValueError):
+                    balance = None
+            if not data.get("is_available", False):
+                runner.add("外部服务", "DeepSeek Key/余额", False,
+                           "账户不可用（欠费或 Key 失效）",
+                           ms=ms, status=resp.status_code)
+            elif balance is not None and balance < 5:
+                runner.add("外部服务", "DeepSeek Key/余额", False,
+                           f"余额偏低：{balance:.2f} {currency}",
+                           ms=ms, status=resp.status_code)
+            else:
+                runner.add("外部服务", "DeepSeek Key/余额", True,
+                           (f"余额 {balance:.2f} {currency}"
+                            if balance is not None else "可用"),
+                           ms=ms, status=resp.status_code)
+        else:
+            # 火山方舟等 OpenAI 兼容端点：没有公开余额接口，用 /models 探 Key。
+            resp = httpx.get(base + "/models",
+                             headers={"Authorization": f"Bearer {key}"},
+                             timeout=20.0, trust_env=False)
+            ms = int((time.time() - t0) * 1000)
+            ok = resp.status_code == 200
+            detail = (f"Key 可用（{model}）" if ok
+                      else f"HTTP {resp.status_code}: {short(resp.text, 200)}")
+            runner.add("外部服务", "LLM Key/余额", ok, detail,
+                       ms=ms, status=resp.status_code)
+    except Exception as e:
+        ms = int((time.time() - t0) * 1000)
+        runner.add("外部服务", "LLM Key/余额", False,
+                   f"{type(e).__name__}: {short(e, 200)}", ms=ms)
+
+
 def check_admin_token(runner: Runner) -> tuple[str | None, dict | None]:
     from app.api.auth import create_token
     from app.db.session import SessionLocal
@@ -1078,6 +1228,7 @@ def run_patrol() -> int:
 
     try:
         check_system(runner)
+        check_vendors(runner)
         check_pages(runner, guest)
         check_public(runner, public, nginx)
         check_security(runner, nginx, public)
