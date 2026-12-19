@@ -476,6 +476,47 @@ def _pick_bench_replacement(position, bench, used: set[int]):
     return None
 
 
+def _valid_zh_name(zh, raw=None) -> bool:
+    """译名是否可用：必须含中文，不能原样回英文/中英混杂。
+
+    国内媒体常用「C罗」「B席」「H·盖努什」这类一个首字母开头的译名，
+    这类放行；「普雷布sl」这种中文后面拖拉丁字母的坏译名拒绝。
+    """
+    zh = str(zh or "").strip()
+    if not zh or not re.search(r"[一-鿿]", zh):
+        return False
+    if raw is not None and zh == str(raw or "").strip():
+        return False
+    if re.search(r"[A-Za-z]", zh):
+        return bool(re.fullmatch(r"[A-Z][·.\-]?[一-鿿·.\- ]+", zh))
+    return True
+
+
+def _lineup_name_label(name, zh, pos) -> str:
+    """首发显示名：英文名(中文名)(位置)。
+
+    中文名取不到 / 翻译失败时只显示英文名，不输出空括号；位置沿用原格式。
+    例：Raphinha(拉菲尼亚)(F)、Raphinha(F)。
+    """
+    raw = unescape(str(name or "")).strip()
+    if not raw:
+        return ""
+    zh = str(zh or "").strip()
+    if _valid_zh_name(zh, raw):
+        raw = f"{raw}({zh})"
+    pos = str(pos or "").strip()
+    return f"{raw}({pos})" if pos else raw
+
+
+def _resolve_lineup_names(players: list[dict]) -> dict[int, str]:
+    """批量解析首发球员中文名；任何异常都退回空表，保证还能出英文名单。"""
+    try:
+        return _resolve_player_names(players)
+    except Exception as e:
+        logger.debug(f"首发球员中文名解析失败，保留英文: {e}")
+        return {}
+
+
 def _projected_lineups_text(db, fixture: dict | None,
                             unavailable: dict[int, set[int]] | None = None) -> str:
     """官方首发未公布时，用每队最近一场有阵容数据的比赛生成「预计首发」。
@@ -490,10 +531,10 @@ def _projected_lineups_text(db, fixture: dict | None,
     if db is None or not fixture:
         return ""
     try:
-        lines = []
         out_map = unavailable or {}
         total_removed = 0
         total_filled = 0
+        team_blocks = []
         for side, team_id, team_name in (
             ("主队", fixture.get("home_id"), fixture.get("home_name")),
             ("客队", fixture.get("away_id"), fixture.get("away_name")),
@@ -545,7 +586,7 @@ def _projected_lineups_text(db, fixture: dict | None,
                      if b.player_name
                      and not (b.player_id is not None and b.player_id in out_ids)]
             used_bench: set[int] = set()
-            names = []
+            chosen = []
             removed = 0
             filled = 0
             for p in players:
@@ -555,17 +596,33 @@ def _projected_lineups_text(db, fixture: dict | None,
                     if rep:
                         filled += 1
                         pos = f"{rep.player_position}/替" if rep.player_position else "替"
-                        names.append(f"{unescape(rep.player_name)}({pos})")
+                        chosen.append((rep.player_id, unescape(rep.player_name), pos))
                     continue
                 if not p.player_name:
                     continue
-                pos = f"({p.player_position})" if p.player_position else ""
-                names.append(f"{unescape(p.player_name)}{pos}")
-            if not names:
+                chosen.append((p.player_id, unescape(p.player_name),
+                               p.player_position or ""))
+            if not chosen:
                 continue
             total_removed += removed
             total_filled += filled
-            lines.append(f"{side} {team_name or ''} {formation}: " + ", ".join(names))
+            team_blocks.append((side, team_name, formation, chosen))
+        if not team_blocks:
+            return ""
+
+        # 一次批量查/翻译双方球员，避免每队各调一次 LLM；失败只退回英文名。
+        lookup = [{"pid": pid, "name": name}
+                  for _, _, _, players in team_blocks
+                  for pid, name, _ in players
+                  if pid is not None and name]
+        zh_names = _resolve_lineup_names(lookup)
+        lines = []
+        for side, team_name, formation, players in team_blocks:
+            names = [n for n in (_lineup_name_label(name, zh_names.get(pid), pos)
+                                 for pid, name, pos in players) if n]
+            if names:
+                lines.append(f"{side} {team_name or ''} {formation}: "
+                             + ", ".join(names))
         if not lines:
             return ""
         note = ""
@@ -609,7 +666,8 @@ def _fetch_lineups_text(fixture_id: int, home_id: int, away_id: int,
                 return projected
             return "未获取到确认首发。国家队/世界杯阵容轮换、临场战术和球员状态不确定，必须降低置信度。"
 
-        lines = []
+        team_blocks = []
+        lookup = []
         for team_entry in data:
             team = team_entry.get("team") or {}
             tid = team.get("id")
@@ -619,11 +677,22 @@ def _fetch_lineups_text(fixture_id: int, home_id: int, away_id: int,
             for item in team_entry.get("startXI") or []:
                 player = item.get("player") or {}
                 name = player.get("name")
-                pos = player.get("pos")
-                if name:
-                    starters.append(f"{name}{f'({pos})' if pos else ''}")
+                pid = player.get("id")
+                if not name:
+                    continue
+                starters.append((pid, name, player.get("pos")))
+                if pid is not None:
+                    lookup.append({"pid": pid, "name": name})
             if starters:
-                lines.append(f"{side} {team.get('name', '')} {formation}: " + ", ".join(starters))
+                team_blocks.append((side, team.get("name", ""), formation, starters))
+
+        zh_names = _resolve_lineup_names(lookup)
+        lines = []
+        for side, team_name, formation, starters in team_blocks:
+            names = [n for n in (_lineup_name_label(name, zh_names.get(pid), pos)
+                                 for pid, name, pos in starters) if n]
+            if names:
+                lines.append(f"{side} {team_name} {formation}: " + ", ".join(names))
 
         if not lines:
             projected = _projected_lineups_text(db, fixture, unavailable)
@@ -671,7 +740,8 @@ def _competition_context(fixture: dict) -> str:
 
 
 _INJ_TYPE_ZH = {"Injured": "伤停", "Suspended": "停赛",
-                "Missing Fixture": "缺阵", "Questionable": "存疑"}
+                "Missing Fixture": "缺阵", "Questionable": "存疑",
+                "Out": "缺阵", "Doubtful": "存疑"}
 _INJ_STATUS_ZH = {"Out": "缺席", "Doubtful": "存疑", "Questionable": "存疑"}
 
 # 进程内球员中文名缓存（英文名 -> 中文名）。DB 里有的优先用 DB，
@@ -707,7 +777,11 @@ def _load_name_zh_from_db(pids: list[int]) -> dict[int, str]:
 
 
 def _save_player_name_zh(updates: dict[int, str]) -> None:
-    """把新翻译出的中文名写回 players.name_zh，只填空值，不覆盖已有译名。"""
+    """把新翻译出的中文名写回 players.name_zh。
+
+    只填空值，不覆盖已有好译名；但允许修复含小写拉丁字母的历史坏译名
+    （如「普雷布sl」）——国内常用「C罗」「B席」不受影响。
+    """
     if not updates:
         return
     db = None
@@ -716,7 +790,8 @@ def _save_player_name_zh(updates: dict[int, str]) -> None:
         for pid, zh in updates.items():
             db.execute(
                 text("update players set name_zh=:zh "
-                     "where id=:id and (name_zh is null or name_zh='')"),
+                     "where id=:id and (name_zh is null or name_zh='' "
+                     "or name_zh regexp '[a-z]')"),
                 {"zh": zh, "id": pid},
             )
         db.commit()
@@ -819,8 +894,9 @@ def _translate_names_once(wanted: list[str], entity: str = "球员",
                 if k not in wanted or not isinstance(v, str):
                     continue
                 zh = re.sub(r"^(?:[A-Za-z]\.\s*)+", "", v.strip()).strip()
-                # 只接受真的含中文的译名，防止模型原样回英文
-                if zh and zh != k and re.search(r"[一-鿿]", zh):
+                # 拒绝原样回英文和「普雷布sl」这类中英混杂坏译名；
+                # 「C罗」「B席」这类一个首字母开头的国内常用译名放行。
+                if _valid_zh_name(zh, k):
                     out[k] = zh
                     mem[k] = zh
         return out
@@ -865,6 +941,9 @@ def _resolve_player_names(entries: list[dict]) -> dict[int, str]:
         return {}
 
     zh = _load_name_zh_from_db(sorted(by_pid))
+    # DB 里也可能存着历史坏译名（中英混杂）；展示前拦掉，缺的重新翻译。
+    zh = {pid: z for pid, z in zh.items()
+          if _valid_zh_name(z, by_pid.get(pid))}
     missing = [pid for pid in by_pid if pid not in zh]
     if not missing:
         return zh

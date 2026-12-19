@@ -63,13 +63,16 @@ def single_info(pg):
             const b=td.querySelector('.single-badge');
             const cs=getComputedStyle(td), bs=b?getComputedStyle(b):null;
             const rect=b?b.getBoundingClientRect():null;
+            const tdRect=td.getBoundingClientRect();
             if (!b || b.textContent.trim() !== '单') badBadge++;
             if (!cs.boxShadow.includes('inset') || !cs.boxShadow.includes('255, 95, 109')) badBox++;
             cells.push({num:m.match_num, pool:k, label:td.dataset.label,
               shadow:cs.boxShadow, badgeText:b?.textContent.trim(),
               badgeTitle:b?.title, badgePos:bs?.position,
               badgeColor:bs?.color, badgeBorder:bs?.borderTopColor,
-              badgeBox:rect?{w:+rect.width.toFixed(1),h:+rect.height.toFixed(1)}:null});
+              badgeBox:rect?{w:+rect.width.toFixed(1),h:+rect.height.toFixed(1)}:null,
+              badgeOffset:rect?{left:+(rect.left-tdRect.left).toFixed(1),
+                                top:+(rect.top-tdRect.top).toFixed(1)}:null});
           }
         }
         if (r.classList.contains('jc-single')) rowOutline++;
@@ -99,6 +102,11 @@ def assert_single(pg, where):
           all(str(c.get("badgeTitle") or "").startswith("单关：") for c in cells), info)
     check(where + "「单」浮在赔率格上，不挤动赔率",
           all(c.get("badgePos") == "absolute" for c in cells), info)
+    # 2026-12-19 用户要求：单关角标靠左，不再挂右侧。
+    check(where + "「单」在赔率格左上角",
+          all(0 <= (c.get("badgeOffset") or {}).get("left", 999) <= 20
+              and -15 <= (c.get("badgeOffset") or {}).get("top", 999) <= 0
+              for c in cells), info)
 
 
 def hhad_only_check(pg):

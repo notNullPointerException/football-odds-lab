@@ -241,13 +241,19 @@ def run(port, profile, width, mobile):
               and "未获取到确认首发" not in empty_lineup["text"],
               empty_lineup["text"][-160:])
         projected_text = ("预计首发（参考上一场，非官方确认）:\n"
-                          "主队 主队名 4-3-3: A(G), B(D), C(M)\n"
-                          "客队 客队名 4-2-3-1: D(G), E(D)")
+                          "主队 主队名 4-3-3: A(张三)(G), B(D), C(M)\n"
+                          "客队 客队名 4-2-3-1: D(李四)(G), E(D)")
         projected = render(pg, EASY_PLAYS, llm={"lineups": projected_text})
+        check(f"{width}px 预计首发默认展开",
+              projected["lineupOpen"] is True, projected["lineupOpen"])
         check(f"{width}px 预计首发显示球员和阵型",
               "预计首发" in projected["text"] and "非官方确认" in projected["text"]
               and "参考上一场阵容" in projected["text"]
-              and "A(G)" in projected["text"] and "D(G)" in projected["text"],
+              and "A(张三)(G)" in projected["text"]
+              and "D(李四)(G)" in projected["text"],
+              projected["text"][-220:])
+        check(f"{width}px 翻译失败只显示英文、不留空括号",
+              "B(D)" in projected["text"] and "B()" not in projected["text"],
               projected["text"][-220:])
         check(f"{width}px 预计首发不冒充确认名单",
               "首发名单" not in projected["text"], projected["text"][-160:])
@@ -299,6 +305,25 @@ def run(port, profile, width, mobile):
         }})()""")
         check(f"{width}px 历史卡片保持旧渲染", "方向 / 信心" in legacy and "五项" not in legacy,
               legacy[:120])
+
+        # 胜负14「完整预测」卡：showLineup 也要出预计首发，并默认展开
+        sfc_line = pg.js(f"""(() => {{
+          const rec = normalizePredict({{win_home:0.5, win_draw:0.3, win_away:0.2,
+            lambda_home:1.4, lambda_away:1.1, over25_prob:0.5, top3:[],
+            llm:{{win:'主胜', win_pct:'55%', score:'2-1', brief:'文字',
+                  lineups:{json.dumps(projected_text, ensure_ascii=False)},
+                  injuries:'伤停名单:\\n主队: C. Player - Injured - Ankle Injury'}}}},
+            {{id:1}});
+          const host = document.createElement('div');
+          host.innerHTML = renderRecord(rec, {{showLineup:true}});
+          const d = host.querySelector('details.lineup-block');
+          return {{text: host.textContent.replace(/\\s+/g,' ').trim(),
+                   open: d ? d.open : null}};
+        }})()""")
+        check(f"{width}px 胜负14完整预测展示预计首发且默认展开",
+              "预计首发" in sfc_line["text"]
+              and "A(张三)(G)" in sfc_line["text"] and sfc_line["open"] is True,
+              (sfc_line["open"], sfc_line["text"][-180:]))
 
         # 单场路径传 showPlays：旧的方向/信心/Top3/大小球必须消失
         single = pg.js(f"""(() => {{

@@ -40,6 +40,15 @@ class SchedulerJobSignatureTest(unittest.TestCase):
         self.assertIs(TASK_MAP["sfc_review"][1], sfc_review_job)
         self.assertIs(TASK_MAP["sfc_review_watch"][1], review_watch_job)
 
+    def test_every_default_task_triggerable(self):
+        # 两个注册表必须一一对应：任何调度任务都要能在管理端手动触发。
+        # lineup_refresh 上线时就是漏了这里，定时能跑、手动触发 404。
+        from app.api.scheduler import TASK_MAP
+        for task_id, spec in _DEFAULT_TASKS.items():
+            with self.subTest(task=task_id):
+                self.assertIn(task_id, TASK_MAP)
+                self.assertIs(TASK_MAP[task_id][1], spec["fn"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1340,6 +1340,19 @@ def _team_side(fixture, team_id) -> str:
     return ""
 
 
+def _resolve_fact_player_names(entries: list[dict]) -> dict[int, str]:
+    """复盘事实里的球员名转中文；失败退回英文，不影响复盘生成。"""
+    if not entries:
+        return {}
+    try:
+        # 复用预测链路的 DB 优先 + DeepSeek 批量翻译 + 回写 players.name_zh
+        from prediction.predict import _resolve_player_names
+        return _resolve_player_names(entries)
+    except Exception as e:
+        logger.debug(f"复盘球员名翻译失败，保留英文: {e}")
+        return {}
+
+
 def _event_side(fixture, ev) -> str:
     if not fixture:
         return ""
@@ -1379,6 +1392,29 @@ def _build_facts(db, fixture_id: int, base: dict, q: list[float] | None,
     players = db.query(FixturePlayerStat).filter(
         FixturePlayerStat.fixture_id == fixture_id).all()
 
+    # 事件/首发/评分里的球员名都是上游英文；复盘摘要直接引用这些名字，
+    # 所以先统一译成中文（DB 有 name_zh 的走缓存，缺的批量翻译并回写）。
+    name_entries = []
+    for ev in events:
+        if ev.player_name:
+            name_entries.append({"pid": ev.player_id, "name": ev.player_name})
+        if ev.assist_name:
+            name_entries.append({"pid": ev.assist_id, "name": ev.assist_name})
+    for x in lineups:
+        if x.player_name:
+            name_entries.append({"pid": x.player_id, "name": x.player_name})
+    for p in players:
+        if p.player_name:
+            name_entries.append({"pid": p.player_id, "name": p.player_name})
+    name_zh = _resolve_fact_player_names(name_entries)
+
+    def pname(pid, name):
+        try:
+            z = name_zh.get(int(pid)) if pid is not None else None
+        except (TypeError, ValueError):
+            z = None
+        return z or name
+
     ev_out = []
     for ev in events:
         if ev.type not in ("Goal", "Card", "Subst", "Var"):
@@ -1391,8 +1427,8 @@ def _build_facts(db, fixture_id: int, base: dict, q: list[float] | None,
             "detail": ev.detail,
             "team": "home" if side == "home" else ("away" if side == "away" else None),
             "team_name": ev.team_name,
-            "player": ev.player_name,
-            "assist": ev.assist_name,
+            "player": pname(ev.player_id, ev.player_name),
+            "assist": pname(ev.assist_id, ev.assist_name),
         })
     ev_out = ev_out[:40]
 
@@ -1404,9 +1440,13 @@ def _build_facts(db, fixture_id: int, base: dict, q: list[float] | None,
         if not team_rows:
             continue
         formation = next((x.formation for x in team_rows if x.formation), None)
-        xi = [{"no": x.player_number, "name": x.player_name, "pos": x.player_position}
+        xi = [{"no": x.player_number,
+               "name": pname(x.player_id, x.player_name),
+               "pos": x.player_position}
               for x in team_rows if not x.is_substitute]
-        subs = [{"no": x.player_number, "name": x.player_name, "pos": x.player_position}
+        subs = [{"no": x.player_number,
+                 "name": pname(x.player_id, x.player_name),
+                 "pos": x.player_position}
                 for x in team_rows if x.is_substitute]
         lineup_out[side] = {"formation": formation, "startXI": xi[:11], "subs": subs[:12]}
 
@@ -1446,7 +1486,7 @@ def _build_facts(db, fixture_id: int, base: dict, q: list[float] | None,
         if minutes is None or minutes <= 0:
             continue
         players_out[side].append({
-            "name": p.player_name,
+            "name": pname(p.player_id, p.player_name),
             "rating": rating,
             "minutes": int(minutes),
             "goals": goals.get("total"),
@@ -1586,7 +1626,7 @@ def _fallback_summary(m: dict) -> str:
         head = (f"赛前最热{top}没中，票面用{sel}兜住了{act}（{score}）。")
     hl = _fact_highlights(m.get("facts") or {})
     tail = ("关键事实：" + "；".join(hl) + "。") if hl else "这场没有抓到事件/首发等关键数据，数据不足，不猜原因。"
-    return head + tail + "DeepSeek 复盘暂未生成，以上仅为事实摘要。"
+    return head + tail + "以上是根据比赛数据整理的事实，供复盘参考。"
 
 
 def _review_prompt(batch: list[dict]) -> str:

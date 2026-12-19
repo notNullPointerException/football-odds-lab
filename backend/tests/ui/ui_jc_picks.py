@@ -528,9 +528,35 @@ def mobile():
         pg.close()
 
 
+def tab_persist():
+    """刷新后留在原 tab：竞彩默认、切到胜负14/历史后刷新不跳回竞彩。"""
+    pg = Page(9339, "/tmp/jc-tab-persist")
+    try:
+        pg.goto("/")
+        pg.wait("!!document.querySelector('nav button[data-tab=sfc]')", 20)
+        check("首次访问默认竞彩", pg.js("!document.getElementById('tab-jc').hidden"))
+        pg.js("document.querySelector('nav button[data-tab=sfc]').click(); 1")
+        check("切到胜负14场", pg.wait("!document.getElementById('tab-sfc').hidden", 10))
+        pg.goto("/")
+        check("刷新后仍停留在胜负14场",
+              bool(pg.wait("!document.getElementById('tab-sfc').hidden"
+                           " && document.querySelector('nav button[data-tab=sfc]')"
+                           "?.classList.contains('on')", 20)))
+        pg.js("document.querySelector('nav button[data-tab=history]').click(); 1")
+        check("切到历史分析", pg.wait("!document.getElementById('tab-history').hidden", 10))
+        pg.goto("/")
+        check("刷新后仍停留在历史分析",
+              bool(pg.wait("!document.getElementById('tab-history').hidden"
+                           " && document.querySelector('nav button[data-tab=history]')"
+                           "?.classList.contains('on')", 20)))
+    finally:
+        pg.close()
+
+
 def main():
     desktop()
     mobile()
+    tab_persist()
     fails = [r for r in results if not r[1]]
     print("\n==== 结果：%d 通过 / %d 失败 ====" % (len(results) - len(fails), len(fails)))
     for n, ok, d in fails:

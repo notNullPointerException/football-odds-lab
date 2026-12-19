@@ -504,7 +504,7 @@
     box-shadow:inset 0 0 0 2px rgba(255,95,109,.8);
     background:rgba(255,95,109,.035)}
   #jc-out td.jc-single-cell:hover{background:rgba(255,95,109,.07)}
-  #jc-out td.jc-single-cell>.single-badge{position:absolute;top:-10px;right:10px;
+  #jc-out td.jc-single-cell>.single-badge{position:absolute;top:-10px;left:10px;
     margin:0;z-index:1;background:var(--bg)}
   .single-badge{display:inline-flex;align-items:center;justify-content:center;
                 min-width:19px;height:19px;margin-left:6px;padding:0 5px;border-radius:4px;
@@ -1415,13 +1415,41 @@ async function retryTunnel() {
   scheduleTunnelRetry();
 }
 
+/* 一次请求失败不等于整站掉线：手机刷新、切后台或弱网会把在途请求掐断，
+   若每次都弹全屏「连接暂时中断」并强制刷新，用户看到的就是「一刷新就中断」。
+   先探 /api/health，只有健康检查也失败才全屏提示；并发失败共用同一次探测。 */
+let healthProbe = null;
+function probeServerHealth(timeoutMs = 2000) {
+  if (healthProbe) return healthProbe;
+  healthProbe = (async () => {
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const r = await fetch("/api/health", {
+        cache: "no-store", signal: ctrl ? ctrl.signal : undefined,
+      });
+      const ct = (r.headers.get("content-type") || "").toLowerCase();
+      if (!r.ok || !ct.includes("application/json")) return false;
+      const b = await r.json().catch(() => null);
+      return !!(b && b.status === "ok");
+    } catch (e) {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+      // 短暂复用：同一轮并发失败的请求只打一次 health。
+      setTimeout(() => { healthProbe = null; }, 1200);
+    }
+  })();
+  return healthProbe;
+}
+
 async function api(path, opts) {
   const t0 = performance.now();
   let res;
   try {
     res = await fetch(path, withAuth(opts));
   } catch (e) {
-    showTunnelFallback("网络连接失败");
+    if (!(await probeServerHealth())) showTunnelFallback("网络连接失败");
     const friendly = "网络连接失败，请稍后重试；如持续无法访问，请联系客服处理";
     const err = new Error(friendly);
     err.gateway = true;
@@ -1435,7 +1463,7 @@ async function api(path, opts) {
                     /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(text);
   if (looksHtml) {
     const detail = "服务器暂时无法连接，请稍后重试；如持续无法访问，请联系客服处理";
-    showTunnelFallback(detail);
+    if (!(await probeServerHealth())) showTunnelFallback(detail);
     const err = new Error(detail);
     err.status = res.status; err.ms = ms; err.body = text;
     err.gateway = true; err.detail = detail;
@@ -1583,19 +1611,21 @@ function resultBar(b, r) {
      伤停名单:
      主队None: A. McCarthy - 缺阵 - Red Card | ...
    或「该场比赛暂无伤停数据」「伤停数据获取失败…」。
-   reason 是 API 原文（英文），这里翻成中文再显示；球员名保留原文。
+   reason 是 API 原文（英文），这里翻成中文再显示；球员名后端已优先译成中文。
    没有名单时渲染一个空的「–」行。 */
 const INJ_REASON_ZH = {
-  "Injury": "受伤", "Off the roster": "未进报名名单", "Inactive": "未激活",
-  "Red Card": "红牌停赛", "Yellow Cards": "累积黄牌停赛", "Suspended": "停赛",
-  "International duty": "国家队征召", "Lacking Match Fitness": "缺乏比赛状态",
-  "Illness": "疾病", "Health problems": "健康问题", "Heart Problems": "心脏问题",
-  "Jumpers Knee": "跳膝（髌腱炎）", "Knock": "碰撞伤", "Concussion": "脑震荡",
-  "Hernia": "疝气", "Rest": "轮休", "Contusion": "挫伤", "Muscle Bruise": "肌肉挫伤",
-  "Loan agreement": "租借条款限制", "Broken Leg": "腿部骨折",
+  "Injury": "受伤", "Off the roster": "未进报名名单", "Off the Roster": "未进报名名单",
+  "Inactive": "未激活", "Red Card": "红牌停赛", "Yellow Cards": "累积黄牌停赛",
+  "Suspended": "停赛", "Sprained Ankle": "脚踝扭伤", "International duty": "国家队征召",
+  "Lacking Match Fitness": "缺乏比赛状态", "Illness": "疾病", "Health problems": "健康问题",
+  "Heart Problems": "心脏问题", "Jumpers Knee": "跳膝（髌腱炎）", "Knock": "碰撞伤",
+  "Concussion": "脑震荡", "Hernia": "疝气", "Rest": "轮休", "Contusion": "挫伤",
+  "Muscle Bruise": "肌肉挫伤", "Loan agreement": "租借条款限制", "Broken Leg": "腿部骨折",
   "Coach's decision": "教练决定", "Surgery": "手术", "Fitness": "体能问题",
   "Personal Reasons": "个人原因", "Unknown": "未知", "Covid-19": "新冠",
 };
+const INJ_REASON_CI = Object.fromEntries(
+  Object.entries(INJ_REASON_ZH).map(([k, v]) => [k.toLowerCase(), v]));
 const INJ_TYPE_ZH = {
   "Injured": "伤停", "Suspended": "停赛", "Missing Fixture": "缺阵",
   "Questionable": "存疑", "Out": "缺阵", "Doubtful": "存疑",
@@ -1606,11 +1636,12 @@ const INJ_PART_ZH = {
   hip: "髋", "achilles tendon": "跟腱", hand: "手", finger: "手指", ribs: "肋骨",
   heel: "脚跟", back: "背", neck: "颈部", "lower-body": "下肢", abdominal: "腹部",
   head: "头部", eye: "眼部", toe: "脚趾", wrist: "手腕", elbow: "肘部", arm: "手臂",
+  shin: "胫骨", tooth: "牙",
 };
 function injTextZh(s) {
   const k = String(s || "").trim();
   if (!k) return "";
-  if (INJ_REASON_ZH[k]) return INJ_REASON_ZH[k];
+  if (INJ_REASON_CI[k.toLowerCase()]) return INJ_REASON_CI[k.toLowerCase()];
   // 「Knee Injury / Thigh Problems / Abdominal strain」按部位拆开翻；
   // 没收录的部位保留原文，别硬翻成错误的伤情。
   const m = k.match(/^(.+?)\s+(Injury|Problems|strain)$/i);
@@ -1691,7 +1722,9 @@ function lineupBlockHtml(l) {
       <div class="lineup-players">${t.players.map(esc).join(" · ")}</div>
     </div>`).join("")
     : `<div class="hint" style="padding:8px 12px">首发名单通常在赛前 1 小时左右公布。这场预测跑得早，当时还没有官方名单；临场请以官方公布为准。</div>`;
-  return `<details class="blk lineup-block">
+  // 预计首发默认展开：用户最先要看的就是「谁上」，不再多点一次。
+  // 官方确认名单仍保持折叠，避免把大段确认名单顶到卡片最前面。
+  return `<details class="blk lineup-block"${parsed.projected ? " open" : ""}>
     <summary><span>${title}</span><span class="caret">▸</span></summary>
     ${body}
   </details>`;
@@ -2011,6 +2044,7 @@ function renderRecord(d, opts = {}) {
       </div>
 
       <div style="display:grid;gap:14px;align-content:start">
+        ${opts.showLineup && l.engine !== "history" && l.lineups ? lineupBlockHtml(l) : ""}
         ${opts.hideInjury || l.engine === "history" ? "" : injuryBlockHtml(l)}
         <div class="blk">
           <h3>${esc(llmTitle)}</h3>
@@ -2060,6 +2094,25 @@ function renderRecord(d, opts = {}) {
 }
 
 /* ---------------- Tab 切换 ---------------- */
+/* 刷新后留在原页面：竞彩/胜负14/历史/管理各自记住，别每次回竞彩。
+   预测页不记（刷新后没有场次和结果，留着反而像空白页）。 */
+const ACTIVE_TAB_KEY = "ai-football:active-tab";
+const PERSIST_TABS = new Set(["jc", "sfc", "history", "admin"]);
+function readSavedTab() {
+  try {
+    const t = localStorage.getItem(ACTIVE_TAB_KEY);
+    return PERSIST_TABS.has(t) ? t : "jc";
+  } catch (e) {
+    return "jc";
+  }
+}
+function saveActiveTab(name) {
+  if (!PERSIST_TABS.has(name)) return;
+  try { localStorage.setItem(ACTIVE_TAB_KEY, name); } catch (e) { /* 隐身模式忽略 */ }
+}
+function syncNavActive() {
+  $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === activeTab));
+}
 let activeTab = "jc";
 /* 盘口自动刷新：页面可见且停留在竞彩/胜负14 时，每 2 分钟静默拉一次。
    只是「到点检查」，真正请求仍受各 tab 的 inflight 锁和弹窗/预测状态保护。 */
@@ -2096,7 +2149,12 @@ function switchTab(name) {
     const token = localStorage.getItem("token");
     if (!token) { switchTab("jc"); return; }
     if (window.loadAdminUsers) window.loadAdminUsers();
+    // 启动脚本执行时 admin 脚本还没加载完，等下一轮事件循环再拉用户。
+    else setTimeout(() => {
+      if (window.loadAdminUsers) window.loadAdminUsers();
+    }, 0);
   }
+  saveActiveTab(name);
   activeTab = name;
   // 切回来时如果盘口已经超过 2 分钟没拉，立刻补一次；没超过就等定时检查。
   refreshVisibleOdds();
@@ -3346,7 +3404,7 @@ function sfcFullInlineRow(tr, m) {
       <div style="display:flex;justify-content:flex-end;margin-bottom:6px">
         <button class="ghost" type="button" data-full-close>收起</button>
       </div>
-      ${renderRecord(rec, { prefix: `第 ${m.no} 场`, hideResult: true })}
+      ${renderRecord(rec, { prefix: `第 ${m.no} 场`, hideResult: true, showLineup: true })}
     </td>`;
   tr.parentNode.insertBefore(row, tr.nextSibling);
   row.querySelector("[data-full-close]").onclick = () => {
@@ -4964,42 +5022,48 @@ function renderSfcCurrent(d) {
 
   const t = d.ticket;
   const notes = [];
-  if ((d.lam_nos || []).length) {
-    notes.push(`第 ${_sfcNoList(d.lam_nos)} 场模型的平局概率异常，已用同一份预测的进球预期重新推算胜平负。`);
-  }
-  if ((d.fallback_nos || []).length) {
-    notes.push(`第 ${_sfcNoList(d.fallback_nos)} 场没有预测，用赛事盘补位（最多允许 1 场）。`);
-  }
-  if ((d.weak_nos || []).length) {
-    notes.push(`第 ${_sfcNoList(d.weak_nos)} 场模型概率偏弱，也没有进球预期可参考，票面可信度较低。`);
-  }
-  if ((d.late_pred_nos || []).length) {
-    notes.push(`第 ${_sfcNoList(d.late_pred_nos)} 场是停售后补预测，不是当时预测；票面已标「补」。`);
+  // 模型兜底/异常明细只给管理员看；会员只关心票面和“哪些是补的”。
+  if (isAdmin) {
+    if ((d.lam_nos || []).length) {
+      notes.push(`第 ${_sfcNoList(d.lam_nos)} 场模型的平局概率异常，已用同一份预测的进球预期重新推算胜平负。`);
+    }
+    if ((d.fallback_nos || []).length) {
+      notes.push(`第 ${_sfcNoList(d.fallback_nos)} 场没有预测，用赛事盘补位（最多允许 1 场）。`);
+    }
+    if ((d.weak_nos || []).length) {
+      notes.push(`第 ${_sfcNoList(d.weak_nos)} 场模型概率偏弱，也没有进球预期可参考，票面可信度较低。`);
+    }
+    if ((d.late_pred_nos || []).length) {
+      notes.push(`第 ${_sfcNoList(d.late_pred_nos)} 场是停售后补预测，不是当时预测；票面已标「补」。`);
+    }
+  } else if ((d.late_pred_nos || []).length) {
+    notes.push("带「补」的场次为停售后补预测，其余为停售前原票。");
   }
   const pAll = Number(t.p_all ?? d.p_all);
   const pAllTxt = Number.isFinite(pAll)
     ? (pAll * 100 >= 0.01 ? `${(pAll * 100).toFixed(2)}%` : "<0.01%")
     : "–";
-  const at = d.pred_at ? `预测时间 ${esc(fmtDate(d.pred_at))}` : "预测时间未知";
-  const pub = d.published_at ? `生成时间 ${esc(fmtDate(d.published_at))}` : "";
-  const ver = d.version ? `版本 v${esc(d.version)}` : "";
+  // 预测/生成时间、版本号是管理员排查用的，不对会员展示。
+  const at = isAdmin && d.pred_at ? `预测时间 ${esc(fmtDate(d.pred_at))}` : "";
+  const pub = isAdmin && d.published_at ? `生成时间 ${esc(fmtDate(d.published_at))}` : "";
+  const ver = isAdmin && d.version ? `版本 v${esc(d.version)}` : "";
   const metaLine = [at, pub, ver].filter(Boolean).join(" · ");
-  const previewNote = d.preview
-    ? "当前是管理员预览；倒计时结束后所有会员看到这份结果。"
-    : (d.locked
-        ? (isAdmin
+  const previewNote = isAdmin
+    ? (d.preview
+        ? "当前是管理员预览；倒计时结束后所有会员看到这份结果。"
+        : (d.locked
             ? "本期已停售；自动任务已停止，你重跑后发布的版本就是最终版。"
-            : "本期已停售，当前为最新版本。")
-        : "所有会员共享这一份结果；停售前管理员重跑后会覆盖更新。");
+            : "所有会员共享这一份结果；停售前管理员重跑后会覆盖更新。"))
+    : "";
   return `<section class="card rev sfc-latest" data-issue="${esc(issue)}">
     ${head}
     ${d.preview ? `<div class="sfc-countdown" id="sfc-countdown">--:--:--</div>` : ""}
     ${sfcTicketLine(t, null)}
     ${sfcTicketChips(t, [], d.late_pred_nos)}
     <div class="sfc-ticket-line">模型全中概率 <b>${pAllTxt}</b>（14 场覆盖概率连乘，不是命中承诺）</div>
-    <div class="sfc-note">${metaLine}</div>
+    ${metaLine ? `<div class="sfc-note">${metaLine}</div>` : ""}
     ${notes.length ? `<div class="sfc-note">${notes.map(esc).join("<br>")}</div>` : ""}
-    <div class="sfc-note">${previewNote}</div>
+    ${previewNote ? `<div class="sfc-note">${previewNote}</div>` : ""}
     <div class="sfc-note">复式长期期望为负，本卡是覆盖方案，不是购彩建议。</div>
   </section>`;
 }
@@ -5473,9 +5537,12 @@ $("#h-q").onkeydown = ev => {
   if (ev.key === "Enter") { clearTimeout(hqTimer); loadHistory(1); }
 };
 
-/* ---------------- 启动：默认落在赛事页（每天的入口） ---------------- */
+/* ---------------- 启动：恢复上次停留的页面（首次访问仍是竞彩） ---------------- */
 // showNet removed
-loadJc(false);
+const bootTab = readSavedTab();
+switchTab(bootTab);
+// 竞彩是默认 tab，switchTab 会把它当成「未切换」而不记浏览，这里补一次。
+if (bootTab === "jc") trackClick("浏览：" + tabLabel("jc"), "nav");
 // 盘口自动刷新：每 15 秒检查一次，到 2 分钟才真正发请求；后台标签页不跑。
 setInterval(refreshVisibleOdds, 15000);
 document.addEventListener("visibilitychange", () => {
@@ -5491,8 +5558,6 @@ setTimeout(() => {
   if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 4000 });
   else run();
 }, 1800);
-// 默认落地页本身也是一次「浏览」：只看竞彩、从不切菜单的用户不能是空白。
-trackClick("浏览：" + tabLabel("jc"), "nav");
 
 document.getElementById("reg-plan-sel")?.addEventListener("change", e => {
   const prices = {week:188, month:588, quarter:1488, year:4888};
@@ -6840,6 +6905,12 @@ document.getElementById("adm-users")?.addEventListener("click", ev => {
         switchTab(b.dataset.tab);
       };
     });
+    // 菜单是异步重建的，默认会把竞彩设成选中；恢复用户刷新前停留的 tab。
+    syncNavActive();
+    // 上次停在管理页但当前账号已无管理菜单（掉权限/换账号）：别把空页留在前台。
+    if (activeTab === "admin" && !nav.querySelector('button[data-tab="admin"]')) {
+      switchTab("jc");
+    }
   } catch(e) { console.error("load menus failed", e); }
 })();
 </script>

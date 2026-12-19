@@ -600,6 +600,20 @@ def check_system(runner: Runner) -> None:
         runner.add("系统", "时间同步", False, f"{type(e).__name__}: {e}")
 
 
+def _status_info(data: dict) -> dict:
+    """API-Football /status 的 response 兼容 list（文档示例）与 dict（现网返回）。
+
+    2026-12-19 续费 Pro 后接口返回 `response: {account, subscription, requests}`，
+    旧代码直接 `resp_list[0]` 会抛 KeyError: 0，导致巡检误报。
+    """
+    resp_data = data.get("response")
+    if isinstance(resp_data, list):
+        return resp_data[0] if resp_data and isinstance(resp_data[0], dict) else {}
+    if isinstance(resp_data, dict):
+        return resp_data
+    return {}
+
+
 def check_vendors(runner: Runner) -> None:
     """外部订阅/额度告警（用户 2026-12-19 要求到期/没额度发邮箱）。
 
@@ -658,8 +672,7 @@ def check_vendors(runner: Runner) -> None:
                        not hard, "；".join(hard or soft), ms=ms,
                        status=resp.status_code)
         else:
-            resp_list = data.get("response") or []
-            info = resp_list[0] if resp_list and isinstance(resp_list[0], dict) else {}
+            info = _status_info(data)
             sub = info.get("subscription") or {}
             req = info.get("requests") or {}
             problems, details = [], []

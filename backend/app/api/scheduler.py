@@ -24,6 +24,10 @@ from app.services.sfc_review_service import sfc_review_job, review_watch_job
 from app.services.history_job_service import history_daily_job, history_retry_job
 from app.services.draw_result_service import draw_result_job
 from app.services.audit_service import audit_cleanup_job
+from app.services.lineup_refresh_service import lineup_refresh_job
+from app.services.bet_journal_service import weekly_review_job
+from app.services.sfc_publish_service import sfc_publish_job
+from app.services.jc_play_snapshot_service import job as jc_play_freeze_job
 
 router = APIRouter()
 
@@ -36,6 +40,8 @@ TASK_MAP = {
     "fixture_live":  ("赛程实时同步", sync_live_fixtures),
     "backfill_pred": ("预测结果回填", backfill_results),
     "auto_predict":  ("赛前自动预测", auto_predict),
+    "lineup_refresh": ("预计首发/伤停刷新", lineup_refresh_job),
+    "bet_review":     ("竞彩周复盘", weekly_review_job),
     "odds_watch":      ("赔率快照(傍晚)", odds_watch_job),
     "odds_watch_late": ("赔率快照(夜间)", odds_watch_job),
     # 🔴 这个字典和 services/scheduler.py 的 _DEFAULT_TASKS 是【两个独立的注册表】，
@@ -48,6 +54,8 @@ TASK_MAP = {
     "sfc_predict_eve": ("胜负彩赛前预测(晚间)", sfc_predict_job),
     "sfc_review":      ("胜负彩上一期复盘", sfc_review_job),
     "sfc_review_watch": ("胜负彩复盘巡检", review_watch_job),
+    "sfc_publish":     ("胜负14公共结果(赛前1小时)", sfc_publish_job),
+    "jc_play_freeze":  ("竞彩五项定版(停售前30分钟)", jc_play_freeze_job),
     "history_daily":   ("历史数据同步/回放(午间)", history_daily_job),
     "history_retry":   ("历史数据同步/回放(补跑)", history_retry_job),
     "draw_result_sync": ("竞彩/胜负14开奖结果落库", draw_result_job),
